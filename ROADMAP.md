@@ -8,10 +8,12 @@ The first milestone is an installable developer preview. A working chat window a
 - [ ] Verify a two-turn conversation against the packaged in-process [Agent adapter](https://github.com/devtonic0/devtonic-agent) without a CLI or external daemon. Check cancellation and project changes.
 - [ ] Build and launch a Linux package, a Windows installer and a macOS app from clean runners. Document target architectures, verification and signing status.
 - [ ] Provide first-run provider discovery and a safe handoff for unconfigured profiles. Keep credentials out of the prompt and logs.
+  - Local preview: optional launch-supplied IDs, manual overrides, an offline Agent setup guide and sanitized setup failures tested with Tk fixtures. Account discovery and live provider verification are not part of this preview.
 
 ## Workspace
 
 - [ ] Show running and queued work with meaningful, accessible progress, explicit wait states and a separate final reply.
+  - Local preview: tested current prompt, text-only elapsed time, session and reply waits, paused follow-ups, stop and route-bound retry with an injected session. Packaged Agent integration is still pending.
 - [ ] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
 - [ ] Support project-scoped read and edit tools with explicit approvals, denial, cancellation and review of resulting changes. Never silently enable unrestricted tools.
 - [ ] Add usage and pricing, project progress, file search and per-run Git review; verify the same workflows in packaged builds.

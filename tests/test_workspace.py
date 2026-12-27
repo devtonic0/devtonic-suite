@@ -4,10 +4,15 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from devtonic_suite.workspace import Workspace
+
+
+requires_gui = unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'),
+                                   'requires a display')
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -96,6 +101,110 @@ class WorkspaceTests(unittest.TestCase):
             kind, text = self.result()
             self.assertEqual(kind, 'error')
             self.assertNotIn('private debug data', text)
+
+    @requires_gui
+    def test_gui_first_run_uses_only_explicit_runtime_ids_and_allows_override(self):
+        from devtonic_suite.app import App
+        root = self.window()
+        hints = {'DEVTONIC_SUITE_PROVIDER': 'local-test', 'DEVTONIC_SUITE_MODEL': 'org/model:small'}
+        with patch('os.getenv', side_effect=hints.get) as read:
+            ui = App(root, self.factory)
+        self.assertEqual((ui.provider.get(), ui.model.get()), ('local-test', 'org/model:small'))
+        self.assertEqual({args[0][0] for args in read.call_args_list}, hints.keys())
+        self.assertIn('folder', ui.status.get().lower())
+        self.factory.assert_not_called()
+        ui.choose(self.path)
+        ui.model.set('other-model')
+        self.agent.ask.return_value = 'ok'
+        ui.input.insert('1.0', 'hello')
+        ui.submit.invoke()
+        self.drain_gui(ui)
+        self.factory.assert_called_once_with(project_root=self.path.resolve(), provider='local-test',
+                                             model='other-model')
+
+    @requires_gui
+    def test_gui_rejects_partial_or_unsafe_defaults_and_preserves_draft(self):
+        from devtonic_suite.app import App
+        for value in (None, 'https://invalid.example', '${PRIVATE}', 'org/sk-' + 'example',
+                      'model\nextra', 'x' * 300):
+            with self.subTest(value=value):
+                hints = {'DEVTONIC_SUITE_PROVIDER': 'test', 'DEVTONIC_SUITE_MODEL': value}
+                with patch('os.getenv', side_effect=hints.get):
+                    ui = App(self.window(), self.factory)
+                self.assertEqual((ui.provider.get(), ui.model.get()), ('', ''))
+                ui.choose(self.path)
+                ui.input.insert('1.0', 'keep draft')
+                ui.submit.invoke()
+                self.assertIn('Agent setup', ui.status.get())
+                self.assertEqual(ui.input.get('1.0', 'end-1c'), 'keep draft')
+                ui.provider.set('local')
+                ui.model.set('https://invalid.example')
+                ui.submit.invoke()
+                self.assertNotIn('invalid.example', ui.status.get())
+                self.assertNotIn('keep draft', ui.transcript.get('1.0', 'end'))
+                self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_id_fields_reject_key_shaped_pastes(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        for field in ui.controls[1:3]:
+            field.delete(0, 'end')
+            field.insert(0, 'sk-' + 'example')
+            self.assertEqual(field.get(), '')
+            field.insert(0, 'valid-name')
+            self.assertEqual(field.get(), 'valid-name')
+
+    @requires_gui
+    def test_gui_missing_adapter_and_keyboard_setup_handoff_need_no_session(self):
+        from devtonic_suite.app import App
+        root = self.window()
+        with patch('importlib.util.find_spec', return_value=None) as probe:
+            ui = App(root)
+            ui.choose(self.path)
+            ui.provider.set('test')
+            ui.model.set('test-model')
+        probe.assert_called_once_with('devtonic')
+        self.assertIn('adapter', ui.status.get().lower())
+        self.assertIn('Agent setup', ui.transcript.get('1.0', 'end'))
+        ui.input.insert('1.0', 'private draft')
+        self.assertTrue(root.bind('<F1>'))
+        self.assertTrue(ui.input.bind('<Tab>'))
+        self.assertTrue(ui.input.bind('<Shift-Tab>'))
+        with patch('devtonic_suite.app.messagebox.showinfo') as guide:
+            ui.setup_button.invoke()
+        guide.assert_called_once()
+        text = guide.call_args.args[1]
+        self.assertIn('https://github.com/devtonic0/devtonic-agent', text)
+        self.assertIn('profile', text)
+        self.assertNotIn('private draft', text)
+        self.assertFalse(ui.workspace.busy)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'private draft')
+
+    @requires_gui
+    def test_gui_route_observers_do_not_retain_a_closed_window(self):
+        from devtonic_suite.app import App
+
+        def check_retired():
+            gc.collect()
+            self.assertIsNone(reference())
+
+        self.addCleanup(check_retired)  # Run after this case's Toplevel is destroyed.
+        ui = App(self.window(), self.factory)
+        reference = weakref.ref(ui)
+        ui.choose(self.path)
+
+    def test_setup_errors_distinguish_access_from_missing_adapter_without_details(self):
+        self.factory.side_effect = [ImportError('private import'), PermissionError('private account'),
+                                    ValueError('private config')]
+        for hint in ('Install Devtonic Agent', 'access', 'provider'):
+            self.workspace.send(self.path, 'model', 'provider', 'hello')
+            kind, message = self.result()
+            self.assertEqual(kind, 'error')
+            self.assertIn(hint, message)
+            self.assertIn('Agent setup', message)
+            self.assertNotIn('private', message)
+        self.agent.ask.assert_not_called()
 
     @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
     def test_gui_roundtrip(self):
@@ -239,14 +348,160 @@ class WorkspaceTests(unittest.TestCase):
         ui.send()
         return ui, release
 
-    def drain_gui(self, ui):
+    def wait_gui(self, ui, condition):
         for _ in range(400):
             ui.root.update()
             self.gui_error.assert_not_called()
-            if not ui.workspace.busy:
+            if condition():
                 return
             time.sleep(.01)
-        self.fail('queue did not settle')
+        self.fail('GUI did not reach the expected state')
+
+    def drain_gui(self, ui):
+        self.wait_gui(ui, lambda: not ui.workspace.busy)
+
+    @requires_gui
+    def test_gui_progress_waits_for_session_and_discards_a_stopped_turn(self):
+        from devtonic_suite.app import App
+        entered, release = threading.Event(), threading.Event()
+
+        def open_delayed(**route):
+            entered.set()
+            release.wait(5)
+            return self.agent
+
+        ui = App(self.window(), open_delayed)
+        ui.choose(self.path)
+        ui.model.set('m')
+        ui.provider.set('p')
+        ui.input.insert('1.0', 'first\nline')
+        ui.submit.invoke()
+        try:
+            self.assertTrue(entered.wait(2))
+            self.assertIn('Opening session', ui.status.get())
+            self.assertIn('first line', ui.current.get())
+            self.assertTrue(ui.root.bind('<Escape>'))
+            ui.stop_button.invoke()
+            self.assertIn('Stopping', ui.status.get())
+            self.assertTrue(ui.workspace.busy)
+            self.assertEqual(ui.stop_button.cget('state'), 'disabled')
+        finally:
+            release.set()
+            self.drain_gui(ui)
+        self.agent.ask.assert_not_called()
+        self.assertIn('Stopped', ui.status.get())
+        self.assertTrue(ui.retry_button.winfo_manager())
+
+    @requires_gui
+    def test_gui_live_clock_queue_selection_and_per_prompt_reset(self):
+        with patch('devtonic_suite.app.monotonic', return_value=100) as clock:
+            ui, release = self.queued_gui()
+            try:
+                ui.input.insert('1.0', 'third')
+                ui.submit.invoke()
+                ui.queued.selection_clear(0, 'end')
+                ui.queued.selection_set(1)
+                self.assertIn('Waiting for reply', ui.status.get())
+                self.assertIn('wait', ui.current.get())
+                self.assertNotIn('later', ui.current.get())
+                self.assertEqual(ui.queue_label.cget('text'), '2 queued')
+                self.assertIn('00:00', ui.elapsed.get())
+                clock.return_value = 165
+                self.wait_gui(ui, lambda: '01:05' in ui.elapsed.get())
+                self.assertEqual(ui.queued.curselection(), (1,))
+                self.assertNotIn('%', ui.elapsed.get())
+                self.assertNotIn('01:05', ui.transcript.get('1.0', 'end'))
+            finally:
+                release.set()
+                self.drain_gui(ui)
+        self.assertIn('00:00', ui.elapsed.get())
+        self.assertEqual(ui.current.get(), '')
+        self.assertEqual(ui.status.get(), 'Reply received')
+        self.assertEqual(ui.transcript.get('1.0', 'end').count('done: third'), 1)
+        ui.reset()
+        self.assertEqual(ui.elapsed.get(), '')
+
+    @requires_gui
+    def test_gui_explicit_retry_preserves_draft_and_paused_queue(self):
+        ui, release = self.queued_gui()
+        ui.stop_button.invoke()
+        release.set()
+        self.drain_gui(ui)
+        ui.input.insert('1.0', 'unsent')
+        self.assertIn('Stopped', ui.status.get())
+        self.assertNotIn('late reply', ui.transcript.get('1.0', 'end'))
+        self.agent.ask.side_effect = [PermissionError('private account'), 'retried', 'next reply']
+        ui.retry_button.invoke()
+        ui.retry_button.invoke()  # A second click must not start overlapping work.
+        self.drain_gui(ui)
+        self.assertIn('failed', ui.status.get())
+        self.assertIn('wait', ui.current.get())
+        self.assertNotIn('private account', ui.transcript.get('1.0', 'end'))
+        self.assertIn('Agent setup', ui.transcript.get('1.0', 'end'))
+        self.assertEqual(ui.workspace.pending, ('later',))
+        self.assertTrue(ui.workspace.paused)
+        ui.retry_button.invoke()
+        self.drain_gui(ui)
+        self.assertFalse(ui.retry_button.winfo_manager())
+        self.assertIn('retried', ui.transcript.get('1.0', 'end'))
+        self.assertTrue(ui.workspace.paused)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'unsent')
+        ui.resume_button.invoke()
+        self.drain_gui(ui)
+        self.assertEqual(self.agent.ask.call_args_list, [call('wait')] * 3 + [call('later')])
+        self.factory.assert_called_once()
+
+    @requires_gui
+    def test_gui_retry_cannot_cross_route_or_conversation(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.model.set('m')
+        ui.provider.set('p')
+        self.agent.ask.side_effect = RuntimeError('private details')
+        other = self.path / 'other'
+        other.mkdir()
+        for change in (lambda: ui.provider.set('p2'), lambda: ui.model.set('m2'),
+                       ui.reset, lambda: ui.choose(other)):
+            ui.input.insert('1.0', 'again')
+            ui.submit.invoke()
+            self.drain_gui(ui)
+            self.assertTrue(ui.retry_button.winfo_manager())
+            change()
+            self.assertFalse(ui.retry_button.winfo_manager())
+            self.assertEqual(ui.current.get(), '')
+            ui.retry_button.invoke()
+            self.assertFalse(ui.workspace.busy)
+        self.assertEqual(self.agent.ask.call_count, 4)
+        self.assertNotIn('again', ui.transcript.get('1.0', 'end'))
+
+    def test_retry_rechecks_route_and_preserves_priority_over_paused_queue(self):
+        ws = self.workspace
+        project = self.path / 'project'
+        project.mkdir()
+        self.agent.ask.side_effect = ValueError('private')
+        ws.send(project, 'm', 'p', 'wait')
+        ws.enqueue('later')
+        self.assertEqual(self.result()[0], 'error')
+        for route in ((self.path, 'm', 'p'), (project, 'other', 'p'), (project, 'm', 'other')):
+            with self.assertRaises(ValueError):
+                ws.retry(*route)
+        project.rmdir()
+        with self.assertRaises(ValueError):
+            ws.retry(project, 'm', 'p')
+        project.mkdir()
+        entered, release = self.block_turn()
+        self.assertEqual(ws.retry(project, 'm', 'p'), 'wait')
+        self.assertTrue(entered.wait(3))
+        ws.enqueue('urgent', interrupt=True)
+        self.assertIsNone(ws.start_next())
+        release.set()
+        self.assertEqual(self.result()[0], 'stopped')
+        self.assertEqual(ws.start_next(), 'urgent')
+        self.assertEqual(self.result()[0], 'answer')
+        self.assertTrue(ws.paused)
+        self.assertIsNone(ws.start_next())
+        self.assertEqual(ws.pending, ('later',))
 
     @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
     def test_gui_failed_interrupt_clears_accepted_draft_and_holds_queue(self):

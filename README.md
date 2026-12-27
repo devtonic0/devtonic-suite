@@ -26,13 +26,21 @@ Activate the Agent environment with `source .venv/bin/activate` on Linux or macO
 python -m devtonic_suite
 ```
 
-The installed GUI entry point is `devtonic-suite`. The window opens without credentials. To send a turn, configure a provider in the agent environment first. Use **Open folder**, enter your **provider name** and **model ID**, then choose **Send** or press **Enter**. Do not enter API keys into these fields. Your provider can receive prompt and project data. Local UI does not guarantee local inference.
+The installed GUI entry point is `devtonic-suite`. The window opens without credentials.
+
+1. Choose **Agent setup** or press **F1** for the local guide. If the adapter is missing, check that Suite and the matching Agent fork are installed together. Configure provider access in **Agent**, in the profile you use with Suite. The guide doesn't launch anything, change settings or check your account. Never put a key in Suite or in chat.
+2. Use **Open folder** to choose a trusted project. Check the **provider name** and **model ID**. Enter them if blank. You can use **Tab** and **Shift+Tab** to leave the composer and navigate the controls.
+3. Press **Enter** or choose **Send**. Your provider may receive prompt and project data. Local UI does not guarantee local inference.
+
+**Optional launch defaults:** A launcher can supply `DEVTONIC_SUITE_PROVIDER` and `DEVTONIC_SUITE_MODEL` as a pair of public IDs. These are Suite hints, not an account lookup. Missing, malformed or key-like pairs are ignored. Both fields remain editable before sending; Suite neither reads a profile to populate them nor saves edits to Agent.
 
 ## Chat controls
 
 - Press **Enter** to send, or **Shift+Enter** for a new line. While a turn is running, **Enter** or **Queue** adds a follow-up. Prompts run in order. Remove any pending prompt before it starts.
+- The header shows the current prompt, whether Suite is opening the session or waiting for a reply, and elapsed minutes and seconds. There is no animated progress bar or completion estimate. Pending prompts stay in the queue until they start. Replies appear in the transcript.
 - **Interrupt & send** (**Ctrl+Enter**, or **⌘+Enter** on Mac) stops the current turn and puts your new prompt ahead of earlier follow-ups. It waits for the current turn to end. It cannot undo actions already taken.
-- **Stop** leaves any remaining queue paused. Use **Resume queue** to continue. Failures also pause the queue. Queued prompts stay in memory. The selected project, provider and model stay locked until the queue is empty. Closing the window discards unsent prompts.
+- **Stop** or **Esc** waits for the turn to exit and discards its late reply. Stop and errors leave follow-ups paused. Use **Resume queue** to continue. Queued prompts stay in memory. The project, provider and model stay locked while running or queued. Closing discards unsent prompts.
+- **Retry** sends the same prompt again after an error or ordinary stop. It can incur another charge. It leaves your draft and any paused follow-ups alone. Starting another prompt, editing the route or resetting the conversation clears the retry. If cancellation itself fails, Suite waits for the turn to finish, discards its reply and does not offer a one-click retry.
 - **New conversation** clears the display and starts a new session. It does not erase provider or runtime records.
 - **Open folder** resets the conversation to avoid carrying chat context between projects. A changed provider or model starts a new agent session on the next turn.
 

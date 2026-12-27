@@ -46,6 +46,18 @@ This preview edits one existing UTF-8 text file at a time, up to **256 KiB** inc
 
 Suite refuses home and system roots, links, hidden entries, common secret, key and profile paths, and recognizable credential text. These checks can miss disguised secrets or exclude ordinary files. Use only trusted projects without sensitive data. See [file boundaries and save limits](ARCHITECTURE.md#local-files).
 
+## Review files (F6)
+
+Ordinary chat stays text-only. A file review is a **separate, one-time message**, not permission to browse, run commands or apply changes. Use a trusted project and a provider you trust with the entire selection. The provider may retain the message.
+
+1. Finish chat and clear the queue. Set the provider and model, then write a draft in chat **without pressing Enter**. Open a saved text file in **Files & editor** (F2). Press **F6** from chat or the editor and choose **Add open file**. Repeat for other files, or select one and choose **Remove**. Browsing and opening files never add them automatically.
+2. Choose **Preview prompt**. Check the provider and model, instructions, your draft, every relative path and the full file text. This is the message Suite gives Agent, not a preview of the provider's internal request. Agent controls the endpoint. If anything is sensitive or unexpected, **Cancel**. Otherwise check **I checked the full contents and destination**, then **Send once**. Suite checks the saved versions again. A changed file needs a fresh review. File reviews can't be queued or retried with **Retry**.
+3. Treat the answer as untrusted. Select a proposal, then **Show diff**. **Reject** drops just that change. **Accept & save** writes just that file, checks the result and updates a matching clean editor. A conflict or a failed verification isn't a successful save: check the file on disk. There is no force option. Malformed or unsafe responses are discarded in full.
+4. **Cancel** or **Esc** in Review drops remaining proposals or stops an active review. Closing Review also discards pending decisions. This cannot recall a sent request or undo earlier approvals. Once a save begins, wait for verification. Plain prompts queued during review are separate; finish the decisions before resuming the queue.
+5. Under **Verified saves**, choose the turn and file. **Saved diff** compares the file as sent with the verified result, including if you already had local changes before sending. **Compare now** compares that result with the current file on disk. Neither uses Git HEAD, the index or unsaved editor text. The last 20 verified file changes stay in conversation memory, even if you close Review. **New conversation**, changing projects or exiting clears them.
+
+Use up to four files, each up to 32 KiB of normalized UTF-8 text and 1,024 line breaks, and an 8 KiB draft. The editor guards still apply. No Progress files, new paths, deletes or renames. Secret filters are extra checks, not a guarantee. **Accept & save is Linux-only** in this preview and refuses files with extended attributes or ACLs. Other platforms can preview and reject, not apply. See [review limits](ARCHITECTURE.md#confirmed-file-review).
+
 ## Project progress (F5)
 
 Choose **Open folder** → **Progress**. This is the project's backlog, not a plan for the current prompt. A new conversation leaves it alone. Suite never creates items from chat or sends this list to the agent.
@@ -71,7 +83,7 @@ Use up to 1,000 single-line titles of 240 characters each, within the editor's 2
 - The header shows the current prompt, whether Suite is opening the session or waiting for a reply, and elapsed minutes and seconds. There is no animated progress bar or completion estimate. Pending prompts stay in the queue until they start. Replies appear in the transcript.
 - **Interrupt & send** (**Ctrl+Enter**, or **⌘+Enter** on Mac) stops the current turn and puts your new prompt ahead of earlier follow-ups. It waits for the current turn to end. It cannot undo actions already taken.
 - **Stop** or **Esc** waits for the turn to exit and discards its late reply. Stop and errors leave follow-ups paused. Use **Resume queue** to continue. Queued prompts stay in memory. The project, provider and model stay locked while running or queued. Closing discards unsent prompts.
-- **Retry** sends the same prompt again after an error or ordinary stop. It can incur another charge. It leaves your draft and any paused follow-ups alone. Starting another prompt, editing the route or resetting the conversation clears the retry. If cancellation itself fails, Suite waits for the turn to finish, discards its reply and does not offer a one-click retry.
+- **Retry** sends the same ordinary chat prompt again after an error or ordinary stop. It can incur another charge. It leaves your draft and any paused follow-ups alone. Starting another prompt, editing the route or resetting the conversation clears the retry. If cancellation itself fails, Suite waits for the turn to finish, discards its reply and does not offer a one-click retry.
 - **New conversation** clears the display and starts a new session. It does not erase provider or runtime records.
 - **Open folder** resets the conversation to avoid carrying chat context between projects. A changed provider or model starts a new agent session on the next turn.
 

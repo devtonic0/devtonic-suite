@@ -159,11 +159,7 @@ class Editor:
             self.document = result
             self.text.configure(state='normal')
             if operation == 'read':
-                self.text.delete('1.0', 'end')
-                self.text.insert('1.0', result.text)
-                self.text.mark_set('insert', '1.0')
-                self.text.see('1.0')
-                self.text.edit_reset()
+                self._replace_buffer(result)
             self.text.edit_separator()
             self.text.edit_modified(False)
             self._title()
@@ -173,6 +169,30 @@ class Editor:
             status = 'Opened' if operation == 'read' else 'No changes' if unchanged else 'Saved'
             self.status.set(f'{status} · {encoding} · {ending}')
         self._controls()
+
+    def _replace_buffer(self, document):
+        self.text.delete('1.0', 'end')
+        self.text.insert('1.0', document.text)
+        self.text.mark_set('insert', '1.0')
+        self.text.see('1.0')
+        self.text.edit_reset()
+        self.text.edit_modified(False)
+
+    def lock_for_review(self):
+        if self.dirty or self.busy or self.confirming:
+            return False
+        self.busy = 'review'
+        self._controls()
+        return True
+
+    def finish_review(self, before, saved):
+        self.busy = None
+        self._controls()
+        if saved and self.document == before and not self.dirty:
+            self.document = saved
+            self._replace_buffer(saved)
+            self._title()
+            self.status.set('Updated from the verified review save.')
 
     def browse(self, directory):
         self._run('list', self.project.listing, directory)
@@ -236,7 +256,7 @@ class Editor:
             self.confirming = False
 
     def close(self):
-        if self.busy == 'save':
+        if self.busy in ('save', 'review'):
             self.status.set('Saving… Wait for the result, then close again.')
             return False
         if not self._discard_ok():

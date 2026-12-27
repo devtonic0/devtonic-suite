@@ -4,6 +4,8 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
+from .project import ProjectError
+
 
 def open_session(**kwargs):
     from devtonic.session import Session
@@ -18,6 +20,8 @@ class Workspace:
         self._stop = Event()
         self._asking = Event()
         self._session = None
+        self.reviewing = False
+        self._review_session = None
         self._key = None
         self._prompt = None
         self._pending = []
@@ -76,13 +80,24 @@ class Workspace:
             self._key = key
         self._start(prompt.strip())
 
-    def _start(self, prompt):
+    def send_review(self, request):
+        """One confirmed request, never a queued prompt or retry candidate."""
+        if self.busy or self._pending:
+            raise RuntimeError('Finish or clear the current queue first.')
+        key = (request.project.root, request.model, request.provider)
+        if key != self._key:
+            self.reset()
+            self._key = key
+        self._start(None, request)
+
+    def _start(self, prompt, request=None):
         self.busy = True
+        self.reviewing = request is not None
         self.cancel_failed = False
         self._prompt = prompt
         self._asking.clear()
         self._stop.clear()
-        Thread(target=self._ask, args=(self._key, prompt), name='devtonic-turn', daemon=True).start()
+        Thread(target=self._ask, args=(self._key, prompt, request), name='devtonic-turn', daemon=True).start()
 
     def retry(self, root, model, provider):
         if not self.can_retry:
@@ -133,10 +148,43 @@ class Workspace:
         self._start(prompt)
         return prompt
 
-    def _ask(self, key, prompt):
+    def _review(self, request):
+        # A regular session would send these files again in subsequent history.
+        stale = ('error', 'Selected files changed or unavailable. Reload and review again.')
+        try:
+            request.recheck()
+        except ProjectError:
+            return stale
+        if self._stop.is_set():
+            return 'stopped', 'Turn stopped.'
+        session = self._review_session = self.factory(project_root=request.project.root,
+                                                      model=request.model, provider=request.provider)
+        try:
+            message = request.message
+            try:
+                request.recheck()  # Session setup can take time.
+            except ProjectError:
+                return stale
+            if self._stop.is_set():
+                return 'stopped', 'Turn stopped.'
+            self._asking.set()
+            answer = session.ask(message)
+            try:
+                return 'review', request.parse(answer)
+            except ProjectError as exc:
+                return 'error', str(exc)
+        finally:
+            self._review_session = None
+            with suppress(Exception):
+                session.close()
+
+    def _ask(self, key, prompt, request):
         root, model, provider = key
         result = ('error', 'No answer returned. Check the provider and try again.')
         try:
+            if request is not None:
+                result = self._review(request)
+                return
             if self._session is None:
                 self._session = self.factory(project_root=root, model=model, provider=provider)
             if not self._stop.is_set():
@@ -165,9 +213,10 @@ class Workspace:
         if self._stop.is_set():
             return
         self._stop.set()
-        if self._session is not None:
+        session = self._review_session if self.reviewing else self._session
+        if session is not None:
             try:
-                self._session.cancel()
+                session.cancel()
             except Exception:
                 # The draft is already queued. Hold it without exposing adapter
                 # details or freeing the slot before ask() actually returns.
@@ -181,11 +230,12 @@ class Workspace:
         except Empty:
             return None
         self.busy = False
+        self.reviewing = False
         if self._stop.is_set():
             result = ('stopped', 'Turn finished. Reply discarded.' if self.cancel_failed else 'Turn stopped.')
         # Only the completed worker can free the slot. Session.ask preserves
         # successful history across cancellations; don't discard that session.
-        if result[0] == 'error' or (result[0] == 'stopped' and not self._replacing):
+        if result[0] in ('error', 'review') or (result[0] == 'stopped' and not self._replacing):
             self.paused = True
         if not self._pending:
             self.paused = False

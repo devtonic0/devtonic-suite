@@ -292,6 +292,50 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), b'hello')
         self.assertEqual(sorted(f.read_bytes() for f in self.root.iterdir()), [b'hello', b'not ours'])
 
+    def test_review_has_no_fallback_when_metadata_cannot_be_checked(self):
+        doc = self.files.read('note.txt')
+        with patch.object(os, 'listxattr', None, create=True), patch('os.replace') as replace:
+            with self.assertRaises(project.ProjectError):
+                self.files.save(doc, 'review', reviewed=True)
+            replace.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), b'hello')
+
+    @unittest.skipUnless(project.review_writes_supported(), 'needs descriptor metadata checks')
+    def test_review_refuses_extended_attributes_and_inherited_acls(self):
+        doc = self.files.read('note.txt')
+        for attrs in (['user.test'], ['system.posix_acl_access'], OSError('sensitive details')):
+            for existing in (True, False):
+                with self.subTest(existing=existing), patch('os.listxattr', side_effect=(
+                        [attrs] if existing else [[], attrs])) as check:
+                    with self.assertRaises(project.ProjectError) as raised:
+                        self.files.save(doc, 'changed', reviewed=True)
+                    self.assertNotIn('sensitive details', str(raised.exception))
+                    self.assertIsInstance(check.call_args.args[0], int)
+                    self.assertEqual(self.file.read_bytes(), b'hello')
+                    self.assertEqual(list(self.root.iterdir()), [self.file])
+
+    @unittest.skipUnless(project.review_writes_supported(), 'needs descriptor metadata checks')
+    def test_review_verifies_mode_even_if_platform_ignores_chmod(self):
+        self.file.chmod(0o750)
+        doc = self.files.read('note.txt')
+        with patch('os.fchmod'), self.assertRaises(project.ProjectError):
+            self.files.save(doc, 'changed', reviewed=True)
+        self.assertEqual(self.file.read_bytes(), b'hello')
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+
+    @unittest.skipUnless(project.review_writes_supported(), 'needs descriptor metadata checks')
+    def test_review_never_publishes_a_same_size_change_to_the_staged_contents(self):
+        doc = self.files.read('note.txt')
+
+        def changed(_):
+            tmp, = set(self.root.iterdir()) - {self.file}
+            tmp.write_bytes(b'different')
+
+        with patch('os.fsync', side_effect=changed), self.assertRaises(project.ProjectError):
+            self.files.save(doc, 'suggested', reviewed=True)
+        self.assertEqual(self.file.read_bytes(), b'hello')
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+
     def test_reselect_after_root_replacement(self):
         self.root.rename(self.home / 'previous')
         self.root.mkdir()

@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
+from devtonic_suite.project import review_writes_supported
 from devtonic_suite.workspace import Workspace
 
 
@@ -86,6 +87,101 @@ class WorkspaceTests(unittest.TestCase):
         self.workspace.send(other, 'model', 'local', 'new')
         self.result()
         self.assertEqual(self.factory.call_count, 3)
+
+    def review_request(self):
+        from devtonic_suite.project import Project
+        from devtonic_suite.review import Request
+        project = Project(self.path)
+        self.file = self.path / 'note.txt'
+        self.file.write_bytes(b'one explicit file')
+        return Request(project, 'test', 'demo', 'improve this', (project.read('note.txt'),))
+
+    def test_review_is_one_shot_even_inside_existing_chat_and_pauses_followups(self):
+        request = self.review_request()
+        separate = Mock()
+        separate.ask.return_value = json.dumps({'answer': 'check this', 'edits': [{'path': 'note.txt', 'text': 'edit'}]})
+        self.factory.side_effect = [self.agent, separate]
+        self.agent.ask.return_value = 'plain'
+        ws = self.workspace
+        ws.send(self.path, 'demo', 'test', 'before')
+        self.assertEqual(self.result(), ('answer', 'plain'))
+        ws.send_review(request)
+        self.assertTrue(ws.reviewing)
+        ws.enqueue('after')
+        with self.assertRaises(RuntimeError):
+            ws.send_review(request)
+        kind, reply = self.result()
+        self.assertEqual((kind, reply.answer), ('review', 'check this'))
+        self.assertIn('+edit', reply.changes[0].diff)
+        self.assertFalse(ws.reviewing or ws.can_retry)
+        self.assertEqual(self.file.read_bytes(), b'one explicit file')
+        self.assertTrue(ws.paused)
+        self.assertIsNone(ws.start_next())
+        with self.assertRaises(RuntimeError):
+            ws.send_review(request)
+        self.assertEqual(ws.start_next(resume=True), 'after')
+        self.assertEqual(self.result(), ('answer', 'plain'))
+        self.assertEqual(self.factory.call_args_list, [call(project_root=self.path, provider='test', model='demo')] * 2)
+        separate.ask.assert_called_once_with(request.message)
+        separate.close.assert_called_once_with()
+        self.agent.close.assert_not_called()
+        self.assertEqual(self.agent.ask.call_args_list, [call('before'), call('after')])
+
+    def test_review_rechecks_disk_after_session_setup_without_asking_or_retry(self):
+        request = self.review_request()
+        def delayed(**kwargs):
+            self.file.write_bytes(b'changed during setup')
+            return self.agent
+        self.factory.side_effect = delayed
+        self.workspace.send_review(request)
+        kind, detail = self.result()
+        self.assertEqual(kind, 'error')
+        self.assertIn('changed', detail)
+        self.agent.close.assert_called_once()
+        self.workspace.send_review(request)
+        self.assertEqual(self.result()[0], 'error')
+        self.factory.assert_called_once()
+        self.agent.ask.assert_not_called()
+        self.assertFalse(self.workspace.can_retry)
+
+    def test_review_rejects_bad_output_without_returning_raw_data_or_enabling_retry(self):
+        request = self.review_request()
+        self.agent.ask.side_effect = [RuntimeError('sensitive details'), 'sensitive details', '', None]
+        for _ in range(4):
+            self.workspace.send_review(request)
+            kind, text = self.result()
+            self.assertEqual(kind, 'error')
+            self.assertNotIn('sensitive', text)
+            self.assertIsNone(self.workspace.retry(self.path, 'demo', 'test'))
+        self.assertEqual(self.agent.close.call_count, 4)
+
+    def test_review_stop_only_cancels_the_review_and_discards_late_changes(self):
+        request = self.review_request()
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def wait(_):
+            entered.set()
+            release.wait(4)
+            return json.dumps({'answer': 'late', 'edits': [{'path': 'note.txt', 'text': 'edit'}]})
+        separate = Mock()
+        separate.ask.side_effect = wait
+        self.agent.ask.return_value = 'regular'
+        self.factory.side_effect = [self.agent, separate]
+        ws = self.workspace
+        ws.send(self.path, 'demo', 'test', 'before')
+        self.result()
+        ws.send_review(request)
+        self.assertTrue(entered.wait(3))
+        ws.stop()
+        self.assertIsNone(ws.receive())
+        self.assertTrue(ws.busy)
+        separate.cancel.assert_called_once_with()
+        self.agent.cancel.assert_not_called()
+        release.set()
+        self.assertEqual(self.result()[0], 'stopped')
+        self.assertFalse(ws.can_retry)
+        separate.close.assert_called_once_with()
+        self.assertEqual(self.file.read_bytes(), b'one explicit file')
 
     def test_stop_never_delivers_a_late_answer_to_a_new_turn(self):
         entered, release = threading.Event(), threading.Event()
@@ -782,6 +878,398 @@ class WorkspaceTests(unittest.TestCase):
         editor.items.selection_set(index)
         editor.open_button.invoke()
         self.wait_gui(ui, lambda: not editor.busy)
+
+    def file_review(self):
+        ui, ed = self.editor_gui()
+        ui.provider.set('local')
+        ui.model.set('demo/one')
+        ui.input.insert('1.0', 'revise')
+        self.open_item(ui, 'note.txt')
+        self.assertTrue(ui.root.bind('<F6>'), 'review must be reachable from chat')
+        self.assertTrue(ed.window.bind('<F6>'))
+        ui.review_button.invoke()
+        panel = ui.review
+        panel.window.withdraw()
+        self.assertFalse(panel.documents)
+        self.assertEqual(panel.send_button['state'], 'disabled')
+        self.agent.ask.return_value = json.dumps({'answer': 'my suggestion', 'edits': [
+            {'path': 'note.txt', 'text': 'reviewed α\n'}]})
+        return ui, ed, panel
+
+    def preview_file(self, panel):
+        panel.add_button.invoke()
+        panel.preview_button.invoke()
+        self.assertEqual(panel.send_button['state'], 'disabled')
+        panel.confirm_button.invoke()
+        self.assertEqual(panel.send_button['state'], 'normal')
+        return panel.body.get('1.0', 'end-1c')
+
+    def propose(self, ui, panel):
+        wire = self.preview_file(panel)
+        panel.send_button.invoke()
+        self.drain_gui(ui)
+        self.assertEqual(self.agent.ask.call_args.args[0], wire)
+        self.assertEqual(panel.accept_button['state'], 'disabled')
+        self.assertIn('my suggestion', panel.body.get('1.0', 'end'))
+        panel.diff_button.invoke()
+        self.assertIn('+reviewed α', panel.body.get('1.0', 'end'))
+
+    @requires_gui
+    def test_gui_review_exact_confirmation_cancel_and_ordinary_send_never_attach_implicitly(self):
+        ui, ed, panel = self.file_review()
+        panel.add_button.invoke()
+        self.open_item(ui, 'other.txt')
+        panel.add_button.invoke()
+        self.assertEqual(len(panel.documents), 2)
+        panel.files.current(1)
+        panel.remove_button.invoke()
+        panel.preview_button.invoke()
+        self.assertEqual(panel.body['state'], 'disabled')
+        self.assertIn('local', panel.destination.get())
+        self.assertIn('demo/one', panel.destination.get())
+        wire = panel.body.get('1.0', 'end-1c')
+        self.assertIn('one.* two.*\n', wire)
+        self.assertNotIn('new file', wire)
+        self.assertNotIn(str(self.path), wire)
+        panel.send_button.invoke()
+        ui.submit.invoke()
+        self.factory.assert_not_called()
+        panel.cancel_button.invoke()
+        self.assertFalse(panel.documents)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'revise')
+        self.assertNotIn('one.*', panel.body.get('1.0', 'end'))
+        self.agent.ask.return_value = 'plain response'
+        ui.submit.invoke()
+        self.drain_gui(ui)
+        self.agent.ask.assert_called_once_with('revise')
+        self.assertEqual(ed.document.path, Path('other.txt'))
+
+    @requires_gui
+    def test_gui_review_failed_add_invalidates_previous_confirmation(self):
+        ui, ed, panel = self.file_review()
+        self.preview_file(panel)
+        panel.add_button.invoke()  # Even a failed duplicate selection retires consent.
+        self.assertFalse(panel.confirmed.get())
+        self.assertEqual(panel.send_button['state'], 'disabled')
+        panel.send_button.invoke()
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_review_consent_invalidated_by_draft_route_dirty_buffer_and_disk_change(self):
+        ui, ed, panel = self.file_review()
+        self.preview_file(panel)
+        ui.input.insert('end', ' differently')
+        panel.send_button.invoke()
+        self.assertEqual(panel.send_button['state'], 'disabled')
+        panel.cancel_button.invoke()
+        self.preview_file(panel)
+        ui.model.set('different')
+        ui.model.set('demo/one')
+        panel.send_button.invoke()
+        self.assertFalse(panel.documents)
+        self.preview_file(panel)
+        ed.text.insert('end', 'unsaved')
+        panel.send_button.invoke()
+        self.assertIn('editor', panel.status.get().lower())
+        self.factory.assert_not_called()
+        panel.cancel_button.invoke()
+        panel.add_button.invoke()
+        self.assertFalse(panel.documents)
+        with patch('tkinter.messagebox.askyesno', return_value=True):
+            ed.reload_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.preview_file(panel)
+        (self.path / 'note.txt').write_bytes(b'external')
+        panel.send_button.invoke()
+        self.drain_gui(ui)
+        self.assertFalse(ui.workspace.can_retry)
+        self.assertIn('changed', ui.transcript.get('1.0', 'end'))
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_review_sensitive_draft_bad_reply_and_nonselected_target_never_surface(self):
+        ui, ed, panel = self.file_review()
+        ui.input.insert('end', ' pass' + 'word: fixture')
+        panel.add_button.invoke()
+        panel.preview_button.invoke()
+        self.assertEqual(panel.send_button['state'], 'disabled')
+        self.assertNotIn('fixture', panel.body.get('1.0', 'end') + panel.status.get())
+        self.factory.assert_not_called()
+        panel.cancel_button.invoke()
+        ui.input.delete('1.0', 'end')
+        for target, text in (('other.txt', 'unapproved'), ('note.txt', 'api_' + 'key: fixture')):
+            ui.input.insert('1.0', 'revise')
+            self.agent.ask.return_value = json.dumps({'answer': 'raw answer', 'edits': [{'path': target, 'text': text}]})
+            self.preview_file(panel)
+            panel.send_button.invoke()
+            self.drain_gui(ui)
+            self.assertFalse(ui.workspace.can_retry)
+            self.assertEqual(panel.accept_button['state'], 'disabled')
+            visible = panel.body.get('1.0', 'end') + ui.transcript.get('1.0', 'end') + panel.status.get()
+            for hidden in ('fixture', 'raw answer', 'unapproved', 'one.* two.*'):
+                self.assertNotIn(hidden, visible)
+        self.assertEqual((self.path / 'other.txt').read_bytes(), b'new file')
+
+    @requires_gui
+    def test_gui_review_reject_one_cancel_remaining_and_expire_old_turn(self):
+        ui, ed, panel = self.file_review()
+        original = self.agent.ask.return_value
+        self.agent.ask.return_value = json.dumps({'answer': 'two suggestions', 'edits': [
+            {'path': 'note.txt', 'text': 'edit one'}, {'path': 'other.txt', 'text': 'edit two'}]})
+        panel.add_button.invoke()
+        self.open_item(ui, 'other.txt')
+        self.preview_file(panel)
+        panel.send_button.invoke()
+        self.drain_gui(ui)
+        self.assertEqual(len(panel.changes), 2)
+        panel.diff_button.invoke()
+        panel.reject_button.invoke()
+        self.assertEqual(len(panel.changes), 1)
+        self.assertEqual(panel.accept_button['state'], 'disabled')
+        panel.diff_button.invoke()
+        self.assertIn('+edit two', panel.body.get('1.0', 'end'))
+        panel.cancel_button.invoke()
+        self.assertFalse(panel.changes)
+        self.open_item(ui, 'note.txt')
+        ui.input.insert('1.0', 'second request')
+        self.agent.ask.return_value = original
+        self.propose(ui, panel)
+        ui.provider.set('elsewhere')
+        panel.accept_button.invoke()
+        self.assertFalse(panel.changes)
+        self.assertFalse(ui.saved_reviews)
+        self.assertEqual((self.path / 'note.txt').read_bytes(), b'one.* two.*\r\n')
+        self.assertEqual((self.path / 'other.txt').read_bytes(), b'new file')
+
+    @requires_gui
+    def test_gui_review_stop_discard_and_no_replay_into_queue(self):
+        ui, ed, panel = self.file_review()
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def wait(text):
+            if text == 'later':
+                return 'plain reply'
+            entered.set()
+            release.wait(4)
+            return self.agent.ask.return_value
+        self.agent.ask.side_effect = wait
+        wire = self.preview_file(panel)
+        panel.send_button.invoke()
+        self.assertTrue(entered.wait(2))
+        ui.input.insert('1.0', 'later')
+        ui.submit.invoke()
+        panel.cancel_button.invoke()
+        self.agent.cancel.assert_called_once_with()
+        self.assertTrue(ui.workspace.stopping)
+        self.assertFalse(panel.changes)
+        release.set()
+        self.drain_gui(ui)
+        self.assertTrue(ui.workspace.paused)
+        self.assertFalse(ui.workspace.can_retry)
+        ui.resume_button.invoke()
+        self.drain_gui(ui)
+        self.assertEqual(self.agent.ask.call_args_list, [call(wire), call('later')])
+        self.assertNotIn('my suggestion', ui.transcript.get('1.0', 'end'))
+        self.assertFalse(panel.changes or ui.saved_reviews)
+
+    @requires_gui
+    def test_gui_review_no_accept_on_unsupported_platform(self):
+        ui, ed, panel = self.file_review()
+        with patch('devtonic_suite.review_view.review_writes_supported', return_value=False):
+            self.propose(ui, panel)
+            self.assertIn('unavailable', panel.status.get())
+            self.assertEqual(panel.accept_button['state'], 'disabled')
+            panel.reject_button.invoke()
+        self.assertFalse(panel.changes or ui.saved_reviews)
+
+    @requires_gui
+    @unittest.skipUnless(review_writes_supported(), 'review writes need POSIX metadata support')
+    def test_gui_review_keyboard_approval_cannot_drift_to_a_later_selection(self):
+        ui, ed, panel = self.file_review()
+        panel.add_button.invoke()
+        self.open_item(ui, 'other.txt')
+        self.preview_file(panel)
+        self.agent.ask.return_value = json.dumps({'answer': 'two', 'edits': [
+            {'path': 'note.txt', 'text': 'first'}, {'path': 'other.txt', 'text': 'second'}]})
+        panel.send_button.invoke()
+        self.drain_gui(ui)
+        panel.diff_button.invoke()
+        self.assertIn('+first', panel.body.get('1.0', 'end'))
+        # Button keyboard events need a mapped widget. Keep it off-screen.
+        panel.window.overrideredirect(True)
+        panel.window.geometry('730x520+12000+12000')
+        panel.window.deiconify()
+        self.wait_gui(ui, panel.accept_button.winfo_viewable)
+        # Tk can delay the class binding's command until after the selection changes.
+        panel.accept_button.event_generate('<<Invoke>>')
+        panel.files.current(1)
+        panel.files.event_generate('<<ComboboxSelected>>')
+        panel.diff_button.invoke()
+        self.wait_gui(ui, lambda: bool(ui.saved_reviews))
+        self.assertEqual((self.path / 'note.txt').read_bytes(), b'first')
+        self.assertEqual((self.path / 'other.txt').read_bytes(), b'new file')
+        self.assertEqual(len(panel.changes), 1)
+
+    @requires_gui
+    @unittest.skipUnless(review_writes_supported(), 'review writes need POSIX metadata support')
+    def test_gui_review_accept_verified_changes_and_compare_without_reconstructing_history(self):
+        ui, ed, panel = self.file_review()
+        self.propose(ui, panel)
+        path = self.path / 'note.txt'
+        self.assertEqual(path.read_bytes(), b'one.* two.*\r\n')
+        panel.accept_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertEqual(path.read_bytes(), 'reviewed α\r\n'.encode())
+        self.assertEqual(ed.text.get('1.0', 'end-1c'), 'reviewed α\n')
+        self.assertFalse(ed.dirty or panel.changes)
+        receipt, = ui.saved_reviews
+        self.assertEqual(receipt.turn, 1)
+        self.assertIn('Verified', ui.transcript.get('1.0', 'end'))
+        self.assertNotIn('reviewed α', ui.transcript.get('1.0', 'end'))
+        ui.close_review()
+        path.write_bytes(b'later work\n')
+        ui.review_button.invoke()
+        panel = ui.review
+        panel.window.withdraw()
+        with patch.object(ui.files, 'read', side_effect=AssertionError):
+            panel.saved_button.invoke()
+            self.assertIn('Saved', panel.heading.get())
+            self.assertEqual(panel.body.get('1.0', 'end-1c'), receipt.diff)
+        panel.compare_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertIn('working tree', panel.heading.get())
+        self.assertIn('+later work', panel.body.get('1.0', 'end'))
+        self.assertNotIn('later work', receipt.diff)
+        path.unlink()
+        panel.compare_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertNotIn('later work', panel.body.get('1.0', 'end'))
+        self.assertNotIn('reviewed α', panel.body.get('1.0', 'end'))
+        panel.saved_button.invoke()
+        self.assertEqual(panel.body.get('1.0', 'end-1c'), receipt.diff)
+        ui.reset()
+        self.assertFalse(ui.saved_reviews or ui.review)
+        self.assertIs(ui.editor, ed)
+
+    @requires_gui
+    @unittest.skipUnless(review_writes_supported(), 'review writes need POSIX metadata support')
+    def test_gui_review_history_selects_exact_turn_and_retires_old_project_comparison(self):
+        ui, ed, panel = self.file_review()
+        self.propose(ui, panel)
+        panel.accept_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        ui.input.insert('1.0', 'again')
+        self.agent.ask.return_value = json.dumps({'answer': 'second', 'edits': [
+            {'path': 'note.txt', 'text': 'final\n'}]})
+        self.preview_file(panel)
+        panel.send_button.invoke()
+        self.drain_gui(ui)
+        panel.diff_button.invoke()
+        panel.accept_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertEqual([r.turn for r in ui.saved_reviews], [2, 1])
+        self.assertIn('-reviewed α', panel.body.get('1.0', 'end'))
+        panel.history.current(1)
+        panel.history.event_generate('<<ComboboxSelected>>')
+        self.assertIn('Turn 1', panel.heading.get())
+        self.assertNotIn('final', panel.body.get('1.0', 'end'))
+        other = self.path / 'second'
+        other.mkdir()
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        read = ui.files.read
+
+        def slow(*args):
+            entered.set()
+            release.wait(4)
+            try:
+                return read(*args)
+            finally:
+                done.set()
+
+        with patch.object(ui.files, 'read', side_effect=slow):
+            try:
+                panel.compare_button.invoke()
+                self.assertTrue(entered.wait(2))
+                ui.choose(other)
+                self.assertIsNone(panel.job.poll)
+                ui.review_button.invoke()
+                ui.review.window.withdraw()
+            finally:
+                release.set()
+                self.assertTrue(done.wait(2))
+        ui.root.update()
+        self.assertFalse(ui.saved_reviews)
+        self.assertEqual(ui.review.compare_button['state'], 'disabled')
+        self.assertNotIn('final', ui.review.body.get('1.0', 'end'))
+
+    @requires_gui
+    @unittest.skipUnless(review_writes_supported(), 'review writes need POSIX metadata support')
+    def test_gui_review_dirty_and_external_edits_block_accept_and_project_switch_invalidates(self):
+        ui, ed, panel = self.file_review()
+        self.propose(ui, panel)
+        ed.text.insert('end', 'my unsaved change')
+        panel.accept_button.invoke()
+        self.assertFalse(panel.job.busy)
+        self.assertIn('editor', panel.status.get().lower())
+        other = self.path / 'second'
+        other.mkdir()
+        with patch('tkinter.messagebox.askyesno', return_value=False):
+            ui.choose(other)
+        self.assertIs(ui.review, panel)
+        self.assertTrue(ed.dirty)
+        with patch('tkinter.messagebox.askyesno', return_value=True):
+            ui.close_editor()
+        path = self.path / 'note.txt'
+        path.write_bytes(b'external edit')
+        panel.accept_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertIn('changed', panel.status.get().lower())
+        self.assertFalse(ui.saved_reviews)
+        self.assertEqual(path.read_bytes(), b'external edit')
+        ui.choose(other)
+        self.assertFalse(panel.window.winfo_exists())
+        self.assertFalse(ui.saved_reviews or ui.review)
+        self.assertFalse(list(other.iterdir()))
+
+    @requires_gui
+    @unittest.skipUnless(review_writes_supported(), 'review writes need POSIX metadata support')
+    def test_gui_review_apply_serializes_editor_and_retains_close_guards(self):
+        ui, ed, panel = self.file_review()
+        self.propose(ui, panel)
+        entered, release = threading.Event(), threading.Event()
+        other = self.path / 'other'
+        other.mkdir()
+        def slow(_):
+            entered.set()
+            release.wait(5)
+        with patch('os.fsync', side_effect=slow) as sync:
+            try:
+                panel.accept_button.invoke()
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(ed.text['state'], 'disabled')
+                self.assertEqual(panel.cancel_button['state'], 'disabled')
+                panel.accept_button.invoke()
+                # A deferred selection event must not detach the accepted proposal.
+                panel.files.event_generate('<<ComboboxSelected>>')
+                ui.choose(other)
+                ui.close_editor()
+                ui.close_review()
+                ui.reset()
+                ui.close()
+                ui.root.update()
+                self.assertFalse(ui.closing)
+                self.assertIs(ui.editor, ed)
+                self.assertIs(ui.review, panel)
+                self.assertEqual(ui.project, self.path)
+                self.assertFalse(ui.saved_reviews)
+            finally:
+                release.set()
+                self.wait_gui(ui, lambda: not panel.job.busy)
+            sync.assert_called_once()
+        self.assertEqual(len(ui.saved_reviews), 1)
+        self.assertEqual(ed.text['state'], 'normal')
+        ui.choose(other)
+        self.assertFalse(ui.saved_reviews or ui.review)
 
     @requires_gui
     def test_gui_browse_find_save_and_reload_without_a_session(self):

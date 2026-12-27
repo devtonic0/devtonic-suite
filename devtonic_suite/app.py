@@ -8,6 +8,7 @@ from tkinter.scrolledtext import ScrolledText
 from .editor import Editor
 from .progress_view import ProgressWindow
 from .project import Project, ProjectError
+from .review_view import ReviewWindow
 from .runtime import agent_missing, id_text, route_defaults, valid_route
 from .usage_view import UsageWindow
 from .widgets import BG, BLUE, FIELD, GREEN, MUTED, PANEL, TEXT, bind_traversal, button
@@ -24,6 +25,8 @@ class App:
         self.editor = None
         self.backlog = None
         self.usage = None
+        self.review = None
+        self.saved_reviews = []
         self.closing = False
         self.confirming_close = False
         root.title('Devtonic Suite')
@@ -94,8 +97,12 @@ class App:
                  font='TkFixedFont').grid(row=0, column=1, sticky='e')
         tk.Label(header, textvariable=self.current, fg=TEXT, bg=BG, width=1,
                  anchor='w').grid(row=1, column=0, sticky='ew')
+        self.review_button = button(header, 'Review files  F6', self.show_review)
+        self.review_button.configure(state='disabled')
+        self.review_button.grid(row=1, column=1, sticky='e')
+        root.bind('<F6>', self.show_review)
         self.retry_button = button(header, 'Retry', self.retry)
-        self.retry_button.grid(row=1, column=1, sticky='e')
+        self.retry_button.grid(row=1, column=2, sticky='e', padx=(6, 0))
         root.bind('<Escape>', self.stop)
         bottom = tk.Frame(body, bg=BG)
         bottom.pack(side='bottom', fill='x')
@@ -165,6 +172,8 @@ class App:
     def route_changed(self, *_):
         if self.workspace.busy or self.workspace.pending:
             return
+        if self.review and not self.review.job.busy:
+            self.review.clear('Destination changed. Start a fresh review.')
         self.workspace.discard_retry()
         self.retry_button.grid_remove()
         self.current.set('')
@@ -197,18 +206,20 @@ class App:
         self.project = files.root
         self.files_button.configure(state='normal')
         self.progress_button.configure(state='normal')
+        self.review_button.configure(state='normal')
         self.folder.set(str(self.project))
         self.folder_view.xview_moveto(1)
         self.reset()
 
     def show_files(self, _event=None):
-        if self.files is None or self.closing or self.confirming_close:
+        if self.files is None or self.closing or self.confirming_close or self.applying:
             return 'break'
         if self.editor is None:
             self.editor = Editor(self.root, self.files)
             self.editor.window.protocol('WM_DELETE_WINDOW', self.close_editor)
             self.editor.window.bind('<Escape>', self.stop)
             self.editor.window.bind('<F1>', self.setup)
+            self.editor.window.bind('<F6>', self.show_review)
         else:
             self.editor.window.deiconify()
             self.editor.window.lift()
@@ -220,6 +231,29 @@ class App:
                 return False
             self.editor = None
         return True
+
+    @property
+    def applying(self):
+        return self.review is not None and self.review.job.busy == 'apply'
+
+    def show_review(self, _event=None):
+        if self.files is not None and not self.closing and not self.confirming_close:
+            if self.review is None:
+                self.review = ReviewWindow(self)
+            else:
+                self.review.window.deiconify()
+                self.review.window.lift()
+        return 'break'
+
+    def close_review(self):
+        if self.applying:
+            self.review.status.set('Saving… Wait for verification before closing.')
+            return
+        if self.review:
+            if self.workspace.reviewing:
+                self.stop()
+            self.review.window.destroy()
+            self.review = None
 
     def show_usage(self, _event=None):
         if self.closing or self.confirming_close:
@@ -257,6 +291,9 @@ class App:
 
     def close_project_windows(self):
         # Neither buffer is discarded if the second confirmation is declined.
+        if self.applying:
+            self.status.set('Wait for review verification before leaving the project.')
+            return False
         if self.backlog and not self.backlog.can_close():
             return False
         if not self.close_editor():
@@ -264,9 +301,15 @@ class App:
         if self.backlog:
             self.backlog.window.destroy()
             self.backlog = None
+        self.close_review()
         return True
 
     def reset(self):
+        if self.applying:
+            return
+        self.close_review()
+        self.saved_reviews.clear()
+        self.turn = 0
         self.workspace.reset()
         self.transcript.configure(state='normal')
         self.transcript.delete('1.0', 'end')
@@ -301,7 +344,9 @@ class App:
         else:
             self.retry_button.grid_remove()
         for control in self.controls:
-            control.configure(state='disabled' if ws.busy or pending else 'normal')
+            control.configure(state='disabled' if ws.busy or pending or self.applying else 'normal')
+        if self.review:
+            self.review.controls()
         self.submit.configure(text='Queue' if ws.busy or pending else 'Send')
         self.stop_button.configure(state='normal' if ws.can_stop else 'disabled')
         if ws.busy and not ws.stopping:
@@ -334,8 +379,15 @@ class App:
     def interrupt(self, _event=None):
         return self.send(interrupt=self.workspace.busy)
 
+    def review_pending(self):
+        # Enter must not bypass a preview, send the draft separately or retire a proposal.
+        if self.review and (self.review.documents or self.review.changes or self.applying):
+            self.status.set('Finish or cancel the file review first (F6).')
+            return True
+        return False
+
     def send(self, _event=None, *, interrupt=False):
-        if self.closing or self.confirming_close:
+        if self.closing or self.confirming_close or self.review_pending():
             return 'break'
         prompt = self.input.get('1.0', 'end').strip()
         enqueue = self.workspace.busy or self.workspace.pending
@@ -358,10 +410,15 @@ class App:
         return 'break'
 
     def started(self, prompt):
+        self.turn += 1
         self.started_at = monotonic()
-        preview = ' '.join(prompt.split())
-        self.current.set('Prompt: ' + (preview[:64] + '…' if len(preview) > 64 else preview))
-        self.append('You', prompt)
+        if self.workspace.reviewing:
+            self.current.set(f'File review · Turn {self.turn}')
+            self.append('Suite', f'Turn {self.turn} · One-time file review requested (F6).')
+        else:
+            preview = ' '.join(prompt.split())
+            self.current.set('Prompt: ' + (preview[:64] + '…' if len(preview) > 64 else preview))
+            self.append('You', prompt)
         self.refresh_queue()
         self.root.after(60, self.check)
 
@@ -380,7 +437,7 @@ class App:
             self.status.set(state)
 
     def retry(self):
-        if self.closing or self.confirming_close:
+        if self.closing or self.confirming_close or self.review_pending():
             return
         try:
             prompt = self.workspace.retry(self.project, self.model.get(), self.provider.get())
@@ -393,6 +450,9 @@ class App:
 
     def resume(self, *, automatic=False):
         if self.closing or self.confirming_close:
+            return
+        if not automatic and self.review_pending():
+            self.refresh_queue()
             return
         try:
             prompt = self.workspace.start_next(resume=not automatic)
@@ -410,6 +470,7 @@ class App:
         # askyesno runs a nested event loop. Leave the result queued until
         # we know whether to continue normally or discard pending work.
         self.progress()
+        reviewing = self.workspace.reviewing
         result = None if self.confirming_close else self.workspace.receive()
         if result is None:
             self.root.after(60, self.check)
@@ -419,6 +480,10 @@ class App:
             self.root.destroy()
             return
         kind, text = result
+        if reviewing and self.review:
+            self.review.finished(kind, text)
+        if kind == 'review':
+            text = f'Turn {self.turn} · See file review (F6). Nothing applied automatically.'
         self.append('Agent' if kind == 'answer' else 'Suite', text)
         if not self.workspace.can_retry:
             self.current.set('')

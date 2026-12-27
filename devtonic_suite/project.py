@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import stat
+import sys
 from threading import Lock
 import unicodedata
 
@@ -105,6 +106,22 @@ def _safe(info, device):
             and (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
 
 
+def review_writes_supported():
+    # Don't guess at Windows security descriptors, macOS ACLs or absent primitives.
+    return (sys.platform == 'linux' and os.open in os.supports_dir_fd
+            and os.rename in os.supports_dir_fd and hasattr(os, 'O_NOFOLLOW')
+            and all(callable(getattr(os, key, None)) for key in ('fchmod', 'fchown', 'listxattr')))
+
+
+def _plain_file(fd):
+    try:
+        if not os.listxattr(fd):  # Includes POSIX access ACLs, also on a newly created file.
+            return
+    except (OSError, TypeError, NotImplementedError):
+        pass
+    raise ProjectError('Cannot preserve special file metadata. Use a separate editor.')
+
+
 @dataclass(frozen=True)
 class Document:
     path: Path
@@ -144,15 +161,18 @@ class _Folder:
         return os.stat(self.child(name), dir_fd=self.fd, follow_symlinks=False)
 
     @contextmanager
-    def stage(self, raw, original):
+    def stage(self, raw, original, *, reviewed=False):
         """Keep failed writes off the live file. Clean up only our own inode."""
         name = '.suite-' + secrets.token_hex(16)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+        access = os.O_RDWR if reviewed else os.O_WRONLY
+        flags = access | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
         created = None
         fd = os.open(self.child(name), flags, 0o600, dir_fd=self.fd)
         try:
-            with os.fdopen(fd, 'wb') as file:
+            with os.fdopen(fd, 'w+b' if reviewed else 'wb') as file:
                 created = os.fstat(fd)
+                if reviewed:
+                    _plain_file(fd)
                 file.write(raw)
                 file.flush()
                 if original is not None and os.name == 'posix':
@@ -160,6 +180,16 @@ class _Folder:
                         os.fchown(fd, -1, original.st_gid)
                     os.fchmod(fd, stat.S_IMODE(original.st_mode))
                 os.fsync(fd)
+                if reviewed:
+                    _plain_file(fd)
+                    actual = os.fstat(fd)
+                    if (actual.st_uid, actual.st_gid, actual.st_mode) != (
+                            original.st_uid, original.st_gid, original.st_mode):
+                        raise ProjectError('Could not preserve file permissions.')
+                    file.seek(0)
+                    if file.read(len(raw) + 1) != raw:
+                        raise ProjectError(_CHANGED)
+                    created = actual  # Compare the post-sync version before publishing it.
             yield name, created
         finally:
             with suppress(FileNotFoundError):
@@ -280,12 +310,14 @@ class Project:
             pass  # A missing, replaced or newly unsafe file is a conflict too.
         raise ProjectError(_CHANGED)
 
-    def save(self, document, text):
+    def save(self, document, text, *, reviewed=False):
         """Replace only a previously loaded, still-matching regular file."""
+        if reviewed and not review_writes_supported():
+            raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         with self._writes:
-            return self._save(document, text)
+            return self._save(document, text, reviewed=reviewed)
 
-    def _save(self, document, text):
+    def _save(self, document, text, *, reviewed):
         if len(text) > MAX_BYTES:
             raise ProjectError(_LIMIT)
         if '\r' in text:
@@ -307,13 +339,23 @@ class Project:
             if not info.st_mode & stat.S_IWUSR or info.st_mode & 0o7000 or (
                     os.name == 'posix' and info.st_uid != os.geteuid()):
                 raise ProjectError('Save requires a writable file you own, without special mode bits.')
-            with folder.stage(raw, info) as (tmp, written):
+            if reviewed:
+                fd = os.open(folder.child(path.name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=folder.fd)
+                try:
+                    if _version(os.fstat(fd)) != document.version:
+                        raise ProjectError(_CHANGED)
+                    _plain_file(fd)
+                finally:
+                    os.close(fd)
+            with folder.stage(raw, info, reviewed=reviewed) as (tmp, written):
                 # Re-walk from the selected root after the slow part. Never
                 # force-save, truncate in place or retry on a stale snapshot.
                 self._unchanged(document)
                 staged = folder.stat(tmp)
                 if (not os.path.samestat(written, staged) or staged.st_nlink != 1
                         or staged.st_size != len(raw)
+                        or (reviewed and _version(staged) != _version(written))
                         or _version(folder.stat(path.name)) != document.version):
                     raise ProjectError(_CHANGED)
                 os.replace(folder.child(tmp), folder.child(path.name),

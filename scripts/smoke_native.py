@@ -114,6 +114,7 @@ def probe(payload):
             or Path(sys.prefix).resolve() != payload / 'python'):
         raise RuntimeError('Expected isolated home and installed interpreter')
     sys.addaudithook(offline)
+    pump = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'tests/tk_events.py'))['pump']
     project = home / 'disposable project'
     project.mkdir()
     with ThreadingHTTPServer(('127.0.0.1', 0), Loopback) as server:
@@ -142,14 +143,14 @@ def probe(payload):
                 deadline = time.monotonic() + 60
                 if index == STOP:
                     while ui.workspace.busy and not server.waiting.is_set() and time.monotonic() < deadline:
-                        ui.root.update()
+                        pump(ui.root)
                         time.sleep(.02)
                     if not server.waiting.is_set():
                         raise RuntimeError('Stop probe did not reach the loopback provider')
                     ui.stop_button.invoke()
                     server.release.set()
                 while ui.workspace.busy and time.monotonic() < deadline:
-                    ui.root.update()
+                    pump(ui.root)
                     time.sleep(.02)
                 transcript = ui.transcript.get('1.0', 'end')
                 expected = 'Suite\nTurn stopped.\n' if index == STOP else f'Agent\n{answer}\n'

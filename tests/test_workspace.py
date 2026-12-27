@@ -15,6 +15,10 @@ from unittest.mock import Mock, call, patch
 from devtonic_suite.project import review_writes_supported
 from devtonic_suite.workspace import Workspace
 
+if __package__:
+    from .tk_events import pump
+else:  # unittest discover -s tests
+    from tk_events import pump
 
 CATALOG = {'openai': {'models': {'demo': {'cost': {
     'input': 2, 'output': 10, 'cache_read': .5, 'cache_write': 3,
@@ -351,7 +355,7 @@ class WorkspaceTests(unittest.TestCase):
         ui.input.insert('1.0', 'GUI test question')
         ui.send()
         for _ in range(250):
-            root.update()
+            pump(root)
             if not ui.workspace.busy:
                 break
             time.sleep(.01)
@@ -481,9 +485,28 @@ class WorkspaceTests(unittest.TestCase):
         ui.send()
         return ui, release
 
+    @requires_gui
+    def test_wait_yields_to_predicate_even_when_tk_never_becomes_idle(self):
+        root = self.window()
+        calls = 0
+        timer = None
+
+        def again():
+            nonlocal calls, timer
+            calls += 1
+            if calls < 500:
+                timer = root.after(0, again)
+
+        again()
+        try:
+            self.wait_gui(Mock(root=root), lambda: calls > 1)
+            self.assertLess(calls, 500)
+        finally:
+            root.after_cancel(timer)
+
     def wait_gui(self, ui, condition):
         for _ in range(400):
-            ui.root.update()
+            pump(ui.root)
             self.gui_error.assert_not_called()
             if condition():
                 return
@@ -632,7 +655,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(done.wait(2))
             worker[0].join(2)
             self.assertFalse(worker[0].is_alive())
-        ui.root.update()
+        pump(ui.root)
         self.assertIsNone(second.data)
         self.assertFalse(second.table.get_children())
 
@@ -706,7 +729,7 @@ class WorkspaceTests(unittest.TestCase):
                 finish.set()
                 release.set()
                 self.assertTrue(done.wait(2))
-            ui.root.update()
+            pump(ui.root)
             self.assertIn('≈$20.50', panel.summary.get())
             self.assertEqual(panel.find_button['state'], 'normal')
 
@@ -1199,7 +1222,7 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 release.set()
                 self.assertTrue(done.wait(2))
-        ui.root.update()
+        pump(ui.root)
         self.assertFalse(ui.saved_reviews)
         self.assertEqual(ui.review.compare_button['state'], 'disabled')
         self.assertNotIn('final', ui.review.body.get('1.0', 'end'))
@@ -1258,7 +1281,7 @@ class WorkspaceTests(unittest.TestCase):
                 ui.close_review()
                 ui.reset()
                 ui.close()
-                ui.root.update()
+                pump(ui.root)
                 self.assertFalse(ui.closing)
                 self.assertIs(ui.editor, ed)
                 self.assertIs(ui.review, panel)
@@ -1305,7 +1328,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('No match', ed.status.get())
         self.assertFalse(ed.text.tag_ranges('match'))
         ed.text.insert('end', 'local only')
-        ui.root.update()
+        pump(ui.root)
         self.assertTrue(ed.dirty)
         self.assertIn('*', ed.window.title())
         path = self.path / 'note.txt'
@@ -1413,7 +1436,7 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 release.set()
                 self.assertTrue(done.wait(2))
-        ui.root.update()
+        pump(ui.root)
         self.assertFalse(ed.window.winfo_exists())
         self.assertEqual(ui.editor.text.get('1.0', 'end-1c'), 'new project')
         self.factory.assert_not_called()
@@ -1662,7 +1685,7 @@ class WorkspaceTests(unittest.TestCase):
             ui.root.after(150, done.set)
             deadline = time.monotonic() + 4
             while not done.is_set() and time.monotonic() < deadline:
-                ui.root.update()
+                pump(ui.root)
                 time.sleep(.01)
             self.assertTrue(done.is_set(), 'Tk did not dispatch the dialog timer')
             self.agent.ask.assert_called_once_with('wait')
@@ -1712,7 +1735,7 @@ class WorkspaceTests(unittest.TestCase):
             button.invoke()
         def drain():
             for _ in range(400):
-                root.update()
+                pump(root)
                 if not ui.workspace.busy:
                     return
                 time.sleep(.01)

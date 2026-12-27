@@ -1,0 +1,26 @@
+.workspace-host { flex:1; min-height:0; position:relative }
+.studio .rail .dot { flex:none; margin-left:auto }
+.studio .rail .project-switch { min-width:0 }
+.rail .identity button { flex:none }
+.studio .workspace-notice { top:auto; bottom:24px; max-width:95%; white-space:normal; overflow-wrap:anywhere }
+.studio .panel-label .guard-close { display:flex; padding:2px; border:0; background:none; color:var(--dim); border-radius:4px }
+.studio .guard-close:hover { color:var(--text); background:var(--hover) }
+.studio-bar { display:flex; flex-wrap:wrap; align-items:center; padding:7px 12px; min-height:44px; gap:6px; border-bottom:1px solid var(--border); background:var(--bg2) }
+.studio-bar .tb-btn { display:inline-flex; align-items:center; gap:6px }
+.studio-bar > button:last-child { margin-left:auto }
+.studio-notes textarea, .studio-notes .note-preview { flex:1; min-height:0; padding:20px; color:var(--text); background:transparent; font:14px/1.65 Inter; overflow:auto; overflow-wrap:anywhere; border:none; resize:none }
+.studio-notes small { padding:8px 16px; color:var(--dim); border-top:1px solid var(--border) }
+.studio-help { padding:18px 24px 32px; font-size:13px; overflow:auto; max-width:680px; width:100%; margin:0 auto; color:var(--dim) }
+.studio-help h2, .studio-help h3 { font-weight:560; letter-spacing:-.4px; color:var(--text) }
+.studio-help h2 { margin:0 }
+.studio-help h3 { margin-top:26px; margin-bottom:2px }
+.studio-help p { margin:8px 0 }
+.studio-help dl div { display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid var(--border) }
+.studio-help kbd { padding:2px 5px; border:1px solid var(--border2); border-radius:5px; font:500 11px Inter; color:var(--text); background:var(--bg2) }
+.studio-help button { border:0; padding:0; background:none; color:var(--accent); font:inherit }
+.studio-map .studio-bar { flex:none; max-height:32%; overflow:auto }
+.studio-map .studio-bar button { overflow-wrap:anywhere; font-size:12px }
+.map-entries { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:10px; padding:16px; overflow:auto; color:var(--dim) }
+.map-entries .tb-btn { background:var(--bg2); display:flex; align-items:center; gap:8px; padding:10px; min-height:50px }
+.map-entries .tb-btn svg { color:var(--accent); flex:none; width:16px }
+.map-entries .tb-btn span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }

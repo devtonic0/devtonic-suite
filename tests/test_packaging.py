@@ -26,6 +26,21 @@ smoke = script('smoke_native')
 
 
 class PackagingTests(unittest.TestCase):
+    def test_renderer_is_built_and_copied_from_an_explicit_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets, out = root / 'ui/dist', root / 'payload'
+            assets.mkdir(parents=True)
+            out.mkdir()
+            with patch.object(build, 'ROOT', root):
+                with self.assertRaises(ValueError):
+                    build.copy_ui(out)
+                for name in ['index.html', 'THIRD-PARTY.txt', 'debug.map', 'settings.json']:
+                    (assets / name).write_text('fixture', encoding='utf-8')
+                build.copy_ui(out)
+                self.assertCountEqual([f.name for f in (out / 'ui').iterdir()],
+                                      ['index.html', 'THIRD-PARTY.txt'])
+
     def test_suite_includes_tracked_modules_but_no_local_helpers_or_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1,0 +1,103 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Bot, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen,
+  MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Settings2, Sun, Waypoints, X } from 'lucide-react';
+import { DragDropDiv } from 'rc-dock';
+import logo from './logo-small.png';
+import { preference } from './bridge.js';
+
+const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
+  progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
+  settings: Settings2, help: CircleHelp };
+const groups = {
+  Workspace: ['chat', 'tasks', 'code', 'review'],
+  Project: ['progress', 'notes', 'map'],
+  Hermes: ['usage'],
+};
+
+export function PanelLabel({ id, label }) {
+  const Icon = icons[id];
+  return <span className="panel-label"><Icon size={16} aria-hidden />{label}</span>;
+}
+
+export default function Navigation({ tabs, open, drag, project, actions, theme, toggleTheme, active, busy }) {
+  const [compact, setCompact] = useState(() => preference('compact') === '1');
+  const [mode, setMode] = useState('');
+  const [query, setQuery] = useState('');
+  const [index, setIndex] = useState(0);
+  const dialog = useRef(null);
+  function show(next) {
+    setQuery(''); setIndex(0); setMode(next);
+    dialog.current.showModal();
+  }
+  useEffect(() => {
+    function shortcut(e) {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setCompact(c => !c);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (dialog.current.open) dialog.current.close(); else show('panels');
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
+  useEffect(() => {
+    dialog.current.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [index, query, mode]);
+  useEffect(() => { preference('compact', compact ? '1' : '0'); }, [compact]);
+  const items = [
+    ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id)]),
+    [FolderOpen, 'Open folder…', actions.pick],
+    [FileCode2, 'Quick open file', actions.quick],
+    [Search, 'Search project', actions.search],
+    [PanelsTopLeft, 'Reset workspace layout', actions.reset],
+    [theme === 'dark' ? Sun : Moon, `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, toggleTheme],
+  ].filter(([, label]) => label.toLowerCase().includes(query.trim().toLowerCase()));
+  function choose(i) {
+    if (!items[i]) return;
+    dialog.current.close();
+    items[i][2]();
+  }
+  function link(id) {
+    const label = tabs[id].label;
+    return <DragDropDiv key={id} className="module-drag" onDragStartT={event => drag(id, event)}>
+      <button title={`${label} — click to open or drag into a pane`} aria-label={label} data-panel={id}
+        aria-pressed={active.includes(id)} onClick={() => open(id)}>
+        <PanelLabel id={id} label={label} />{id === 'tasks' && busy && <span className="dot busy" />}
+      </button>
+    </DragDropDiv>;
+  }
+  return <aside className={'rail' + (compact ? ' compact' : '')}>
+    <div className="identity"><img src={logo} alt="" /><strong>Devtonic</strong>
+      <button title={compact ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => {
+        setCompact(!compact);
+      }}><PanelLeft /></button>
+    </div>
+    <button className="project-switch" disabled={busy} aria-label="Open project folder"
+      title={busy ? 'Finish the current turn or review to switch projects' : (project || 'Open folder…')} onClick={actions.pick}>
+      <FolderOpen /><span>{project || 'Open folder…'}</span><ChevronDown />
+    </button>
+    <button className="find" title="Find a panel (Ctrl+K)" onClick={() => show('panels')}><Search />All panels<kbd>Ctrl K</kbd></button>
+    <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <section key={group}><h2>{group}</h2>{ids.map(link)}</section>)}</nav>
+    <footer>{link('settings')}
+      <div className="footer-row">{link('help')}<button title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggleTheme}>{theme === 'dark' ? <Sun /> : <Moon />}</button></div>
+    </footer>
+    <dialog className="finder" ref={dialog} onClose={() => setMode('')} onClick={e => { if (e.target === e.currentTarget) dialog.current.close(); }} aria-label="All panels">
+      {mode && <div>
+        <header><Search /><input autoFocus value={query} placeholder="Find a panel or action…" onChange={e => { setQuery(e.target.value); setIndex(0); }} onKeyDown={e => {
+          if (e.key === 'Enter') choose(index);
+          if (items.length && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+            e.preventDefault(); setIndex((index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
+          }
+        }} /><button title="Close" onClick={() => dialog.current.close()}><X /></button></header>
+        <div className="matches" role="listbox">{items.map(([Icon, label, , detail], i) => <button key={detail || label} role="option" aria-selected={index === i} onClick={() => choose(i)}>
+          <Icon />{label}<small title={detail}>{detail}</small>
+        </button>)}{!items.length && <p>No matches. Try another name.</p>}</div>
+        <div className="finder-hint">↑ ↓ Navigate　 Enter Open　 Esc Close</div>
+      </div>}
+    </dialog>
+  </aside>;
+}

@@ -156,7 +156,8 @@ def install_python(payload, work, cache, target):
     subprocess.run([*command, 'export', '--frozen', '--no-default-groups', '--no-emit-project',
                     '--python', python, '-o', requirements], cwd=runtime, stdout=subprocess.DEVNULL, check=True)
     subprocess.run([*command, 'pip', 'install', '--python', python, '--target', site, '--link-mode', 'copy',
-                    '--only-binary', ':all:', '--require-hashes', '--no-deps', '-r', requirements],
+                    '--only-binary', ':all:', '--require-hashes', '--no-deps', '-r', requirements,
+                    '-r', ASSETS / 'requirements.txt'],
                    cwd=work, check=True)
     # Check closure without re-resolving. The fork deliberately overrides some
     # dependency metadata in uv.lock. Never allow unreviewed overrides.
@@ -202,7 +203,8 @@ def linux(payload, work, output, target):
         f'Version: {version}\nArchitecture: {arch}\n'
         'Section: devel\nPriority: optional\nMaintainer: Devtonic <devtonic0@users.noreply.github.com>\n'
         'Homepage: https://github.com/devtonic0/devtonic-suite\n'
-        'Depends: libc6 (>= 2.34), libgcc-s1, libstdc++6, libx11-6, libxext6, libxft2, libxrender1, '
+        'Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libx11-6, libxext6, libxft2, libxrender1, '
+        'libgtk-3-0t64, libwebkit2gtk-4.1-0, libnotify4, libsdl2-2.0-0, libglu1-mesa, '
         'libfontconfig1, libxss1, ca-certificates, fonts-dejavu-core\n'
         'Description: Native project chat with in-process Devtonic Agent\n', encoding='utf-8')
     artifact = output / f'devtonic-suite_{version}_{arch}.deb'
@@ -258,14 +260,26 @@ def copy_suite(payload):
             raise ValueError(f'Missing Suite module: {name}')
 
 
+def copy_ui(payload):
+    source = ROOT / 'ui/dist'
+    names = ('index.html', 'THIRD-PARTY.txt')
+    if (source.is_symlink() or source.parent.is_symlink()
+            or any((source / name).is_symlink() or not (source / name).is_file() for name in names)):
+        raise ValueError('Build the local UI first: cd ui && npm ci --ignore-scripts && npm run build')
+    (payload / 'ui').mkdir()
+    for name in names:
+        shutil.copyfile(source / name, payload / 'ui' / name)
+
+
 def build(archive, revision, work, output, cache):
     arch = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine().lower()]
     target = f'{sys.platform}-{arch}'
-    if target not in ('linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64'):
+    if target not in ('linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'):
         raise ValueError(f'Unsupported target: {target}')
     payload = work / 'payload'
     unpack_agent(archive, payload / 'runtime')
     copy_suite(payload)
+    copy_ui(payload)
     shutil.copyfile(ROOT / 'LICENSE', payload / 'LICENSE')
     shutil.copyfile(ASSETS / 'launch.py', payload / 'launch.py')
     python_version = install_python(payload, work, cache, target)

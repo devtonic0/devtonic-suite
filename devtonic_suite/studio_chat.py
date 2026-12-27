@@ -1,0 +1,354 @@
+"""Project-local conversations for the serialized Studio bridge. No renderer drafts here."""
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Thread
+from time import monotonic, sleep, strftime
+
+from . import profile, review
+from .project import Project, ProjectError, check_private_text
+from .runtime import agent_missing, route_defaults
+from .workspace import Workspace, open_session
+
+
+_LOCKED = 'Finish the current turn and clear the queue first.'
+_STALE = 'Chat changed. Check the current chat and try again.'
+_ROUTE = 'Enter public provider and model IDs, not keys or URLs.'
+_PROFILE = 'Profile model unavailable. Enter public IDs manually.'
+_FOLDER = 'Project folder changed or unavailable. Restore it or remove queued prompts.'
+_DESTINATION = {'provider', 'model'}
+_FIELDS = {
+    'chat.new': set(), 'chat.close': set(), 'chat.select': {'target'},
+    'chat.profile': set(), 'chat.route': _DESTINATION,
+    'chat.send': _DESTINATION | {'text'}, 'chat.stop': set(),
+    'chat.retry': _DESTINATION, 'chat.resume': _DESTINATION, 'chat.remove': {'index'},
+}
+
+
+@dataclass
+class _Chat:
+    id: int
+    name: str
+    workspace: Workspace
+    provider: str
+    model: str
+    turn: int = 0
+    messages: list = field(default_factory=list)
+    status: str = 'Ready'
+    started: float = 0
+    elapsed: int = 0
+
+    def append(self, who, text):
+        self.messages.append({'who': who, 'text': text})
+
+
+def _message(value):
+    if not isinstance(value, str) or not value.strip() or '\x00' in value:
+        raise ProjectError('Enter a plain text message first.')
+    try:
+        value.encode('utf-8')
+        check_private_text(value)
+    except UnicodeError:
+        raise ProjectError('Use valid UTF-8 text.') from None
+    except ProjectError:
+        raise ProjectError('Message not sent. Remove credentials before sending.') from None
+    return value.strip()
+
+
+def _retire(workspace):
+    # The host stops polling on close. Only this finalizer now owns the retired
+    # workspace, and it must not close a session still inside ask().
+    while workspace.receive() is None:
+        sleep(.05)
+    workspace.reset()
+
+
+class ChatController:
+    def __init__(self, factory=open_session):
+        self._factory = factory
+        self._missing = factory is open_session and agent_missing()
+        self._closed = False
+        self._version = 0
+        self._serial = 0
+        self._number = 0
+        self._chats = []
+        self.project: Project | None = None
+        self.review_result: tuple[int, review.Reply] | None = None
+        self._new(*route_defaults())
+
+    @property
+    def workspace(self):
+        return self._chat.workspace
+
+    @property
+    def active(self):
+        return self._chat.id
+
+    @property
+    def provider(self):
+        return self._chat.provider
+
+    @property
+    def model(self):
+        return self._chat.model
+
+    @property
+    def turn(self):
+        return self._chat.turn
+
+    @property
+    def blocked(self):
+        return self.workspace.busy or bool(self.workspace.pending)
+
+    def state(self):
+        chat, ws = self._chat, self.workspace
+        return {
+            'id': self.active, 'version': self._version,
+            'chats': [{'id': c.id, 'name': c.name} for c in self._chats],
+            'provider': self.provider, 'model': self.model, 'missing': self._missing,
+            'turn': self.turn, 'elapsed': chat.elapsed, 'status': chat.status,
+            'busy': ws.busy, 'stopping': ws.stopping, 'reviewing': ws.reviewing,
+            'paused': ws.paused, 'pending': list(ws.pending),
+            'canStop': ws.can_stop, 'canRetry': ws.can_retry,
+            'messages': [message.copy() for message in chat.messages],
+        }
+
+    def _new(self, provider, model):
+        self._serial += 1
+        self._number += 1
+        name = f'Chat {self._number} · {strftime("%X")}'
+        self._chat = _Chat(self._serial, name, Workspace(self._factory), provider, model)
+        self._chats.append(self._chat)
+
+    def _require_idle(self):
+        if self._closed or self.blocked:
+            raise ProjectError(_LOCKED)
+
+    def reset_project(self, project):
+        self._require_idle()
+        if project is not None and not isinstance(project, Project):
+            raise ProjectError('Choose a trusted project folder.')
+        for chat in self._chats:
+            chat.workspace.reset()
+        self._chats.clear()
+        self._number = 0
+        self.project = project
+        self.review_result = None
+        # Keep the explicitly selected public IDs, never the conversation or its identity.
+        self._new(self.provider, self.model)
+        self._version += 1
+
+    def close(self):
+        """Retire all chats without waiting for provider I/O on the request thread."""
+        if self._closed:
+            return
+        self._closed = True
+        self.review_result = None
+        for chat in self._chats:
+            ws = chat.workspace
+            if ws.busy:
+                ws.stop()
+                for index in reversed(range(len(ws.pending))):
+                    ws.remove(index)
+                Thread(target=_retire, args=(ws,), name='studio-close', daemon=True).start()
+            else:
+                ws.reset()
+
+    def _conversation(self, name, args):
+        self._require_idle()
+        if not self.project:
+            raise ProjectError('Choose a trusted project folder first.')
+        if name == 'chat.new':
+            if len(self._chats) >= 8:
+                raise ProjectError('Close a chat before opening another. The limit is eight.')
+            self._new(self.provider, self.model)
+        elif name == 'chat.select':
+            target = args.get('target')
+            selected = next((c for c in self._chats if c.id == target), None)
+            if type(target) is not int or selected is None:
+                raise ProjectError(_STALE)
+            self._chat = selected
+        else:
+            index = self._chats.index(self._chat)
+            self._chats.pop(index).workspace.reset()
+            if self._chats:
+                self._chat = self._chats[max(0, index - 1)]
+            else:
+                self._new(self.provider, self.model)
+        self.review_result = None
+
+    def _set_route(self, provider, model):
+        if not profile.public_route(provider, model):
+            raise ProjectError(_ROUTE)
+        if (provider, model) != (self.provider, self.model):
+            self.workspace.discard_retry()
+            self._chat.provider, self._chat.model = provider, model
+            self._chat.status = 'Ready'
+            self._chat.elapsed = 0
+
+    def _profile(self):
+        if self.turn or self.workspace.can_retry:
+            raise ProjectError('Start a new chat to use the profile model.')
+        path = profile.config_path()
+        if path is None or (self.project and path.is_relative_to(self.project.root)):
+            raise ProjectError(_PROFILE)
+        before = profile.route_version(path)
+        snapshot = profile.read_route(path) if before is not None else None
+        if not snapshot:
+            raise ProjectError(_PROFILE)
+        pair, version = snapshot
+        if path != profile.config_path() or version != before or profile.route_version(path) != version:
+            raise ProjectError('Profile changed. Load the model again.')
+        self._set_route(*pair)
+
+    def _check_project(self):
+        if self.project is None:
+            raise ProjectError('Choose a trusted project folder first.')
+        # A directory replaced at the same path must not inherit queued prompts.
+        try:
+            with self.project._folder(Path()):
+                return self.project.root
+        except ProjectError:
+            raise ProjectError(_FOLDER) from None
+
+    def handle(self, name, args):
+        if (self._closed or not isinstance(name, str) or not isinstance(args, dict)
+                or type(args.get('id')) is not int or args['id'] != self.active):
+            raise ProjectError(_STALE)
+        fields = args.keys() - {'id', 'version'}
+        if name == 'chat.send':
+            fields.discard('interrupt')
+        if fields != _FIELDS.get(name):
+            raise ProjectError('Invalid chat action. Check the current chat and try again.')
+        # A stale remove by row number could otherwise delete the following prompt.
+        if 'version' in args or name == 'chat.remove':
+            if type(args.get('version')) is not int or args['version'] != self._version:
+                raise ProjectError(_STALE)
+        ws = self.workspace
+        if name in ('chat.new', 'chat.close', 'chat.select'):
+            self._conversation(name, args)
+        elif name in ('chat.route', 'chat.profile'):
+            self._require_idle()
+            if name == 'chat.profile':
+                self._profile()
+            else:
+                self._set_route(args['provider'], args['model'])
+        elif name in ('chat.send', 'chat.retry', 'chat.resume'):
+            destination = profile.public_route(args['provider'], args['model'])
+            if not destination or destination != (self.provider, self.model):
+                raise ProjectError('Check the provider and model for this chat before sending.')
+            self._submit(name, args)
+        elif name == 'chat.stop':
+            if not ws.can_stop:
+                raise ProjectError('No running turn to stop.')
+            ws.stop()
+            self._progress()
+        elif name == 'chat.remove':
+            index = args['index']
+            if type(index) is not int or not 0 <= index < len(ws.pending):
+                raise ProjectError('Choose a queued prompt.')
+            ws.remove(index)
+        self._version += 1
+
+    def _submit(self, name, args):
+        ws = self.workspace
+        root = self._check_project()
+        if name == 'chat.resume':
+            if ws.busy or not ws.paused or not ws.pending:
+                raise ProjectError('Wait for a paused queue before resuming.')
+            self._next(resume=True)
+            return
+        if name == 'chat.retry':
+            if not ws.can_retry:
+                raise ProjectError('No prompt available to retry.')
+            try:
+                text = ws.retry(root, self.model, self.provider)
+            except (ValueError, RuntimeError, OSError):
+                raise ProjectError('Retry needs the original project, provider and model.') from None
+        else:
+            text = _message(args['text'])
+            interrupt = args.get('interrupt', False)
+            if type(interrupt) is not bool or interrupt and (not ws.busy or ws.stopping):
+                raise ProjectError('Wait for the turn to stop before sending again.')
+            if self.blocked:
+                ws.enqueue(text, interrupt=interrupt)
+                if interrupt:
+                    self._progress()
+                return
+            try:
+                ws.send(root, self.model, self.provider, text)
+            except (ValueError, RuntimeError, OSError):
+                raise ProjectError(_FOLDER) from None
+        self._started(text)
+
+    def send_review(self, request):
+        self._require_idle()
+        if (not isinstance(request, review.Request) or request.project is not self.project
+                or (request.provider, request.model) != (self.provider, self.model)):
+            raise ProjectError('Destination changed. Preview the file review again.')
+        self._check_project()
+        self.workspace.send_review(request)
+        self._started(None)
+        self._version += 1
+
+    def _started(self, text):
+        self.review_result = None
+        chat = self._chat
+        chat.turn += 1
+        chat.started = monotonic()
+        if self.workspace.reviewing:
+            chat.append('system', f'Turn {self.turn} · One-time file review requested.')
+        else:
+            chat.append('user', text)
+        self._progress()
+
+    def _progress(self):
+        chat, ws = self._chat, self.workspace
+        elapsed = int(monotonic() - chat.started)
+        if ws.stopping:
+            status = 'Could not cancel. Waiting for exit…' if ws.cancel_failed else 'Stopping…'
+        else:
+            status = 'Waiting for reply…' if ws.waiting_for_reply else 'Opening session…'
+        changed = (chat.status, chat.elapsed) != (status, elapsed)
+        chat.status, chat.elapsed = status, elapsed
+        return changed
+
+    def _next(self, *, resume=False):
+        try:
+            prompt = self.workspace.start_next(resume=resume)
+        except (ValueError, RuntimeError, OSError):
+            raise ProjectError(_FOLDER) from None
+        if prompt is not None:
+            self._started(prompt)
+
+    def tick(self):
+        """Poll only the active Workspace. Publish phase/second changes and terminal results."""
+        chat, ws = self._chat, self.workspace
+        if self._closed or not ws.busy:
+            return False
+        changed = self._progress()
+        result = ws.receive()
+        if result is None:
+            return changed
+        self._version += 1
+        kind, value = result
+        self.review_result = None
+        if kind == 'answer':
+            try:
+                value = _message(value)
+            except ProjectError:
+                kind, value = 'error', 'Reply withheld. It may contain private or invalid text.'
+                ws.paused = bool(ws.pending)
+        if kind == 'review':
+            self.review_result = (self.turn, value)
+            value = f'Turn {self.turn} · See Review files. Nothing was applied automatically.'
+        chat.append('hermes' if kind == 'answer' else 'system', value)
+        chat.status = {'answer': 'Reply received', 'review': 'Review ready', 'error': 'Turn failed',
+                       'stopped': 'Reply discarded' if ws.cancel_failed else 'Stopped'}[kind]
+        if ws.pending:
+            try:
+                self._check_project()
+                self._next()
+            except ProjectError:
+                ws.paused = True
+                chat.append('system', _FOLDER)
+        return True

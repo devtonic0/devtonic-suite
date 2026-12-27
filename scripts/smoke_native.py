@@ -3,6 +3,7 @@
 This external test is never copied into a package. Only the HTTP peer is simulated.
 """
 import argparse
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -41,6 +42,9 @@ def isolated_environment(home):
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), PATH=os.defpath,
                TMPDIR=str(home), TEMP=str(home), TMP=str(home))
+    if sys.platform == 'linux':
+        # No XDG portal or D-Bus autolaunch inside the disposable profile.
+        env.update(DBUS_SESSION_BUS_ADDRESS='disabled:', GTK_USE_PORTAL='0', XDG_RUNTIME_DIR=str(home))
     if sys.platform == 'win32':
         system = Path(env['SYSTEMROOT'])
         env['PATH'] = os.pathsep.join([str(system / 'System32'), str(system)])
@@ -243,14 +247,34 @@ def installed_command(install):
     return install, [install / 'python/pythonw.exe', '-I', '-B', install / 'launch.py']
 
 
+@contextmanager
+def disposable_home(prefix):
+    # WebKit/WebView2 helpers may still be releasing files when the last
+    # window exits. Retry cleanup only, never a failing application check.
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield Path(directory.name).resolve()
+    finally:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.2)
+
+
 def smoke(install):
     payload, command = installed_command(install)
     python = payload / ('python/python.exe' if sys.platform == 'win32' else 'python/bin/python3.14')
-    with tempfile.TemporaryDirectory(prefix='suite-smoke-') as tmp:
-        home = Path(tmp).resolve()
+    with disposable_home('suite-studio-') as home:
+        subprocess.run([python, '-I', '-B', Path(__file__).resolve().with_name('smoke_studio.py'), payload],
+                       cwd=home, env=isolated_environment(home), timeout=110, check=True)
+    with disposable_home('suite-smoke-') as home:
         env = isolated_environment(home)
-        # Exercise the unmodified entry point, not just the interpreter. A second,
-        # hidden window drives the very same factory without any production test flag.
+        # Exercise the unmodified entry point and the Classic fallback separately.
         process = subprocess.Popen(command, cwd=home, env=env)
         try:
             subprocess.run([python, '-I', '-B', Path(__file__).resolve(), '--probe', payload],

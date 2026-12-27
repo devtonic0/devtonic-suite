@@ -6,8 +6,10 @@ from tkinter import filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 
 from .editor import Editor
+from .progress_view import ProgressWindow
 from .project import Project, ProjectError
 from .runtime import agent_missing, id_text, route_defaults, valid_route
+from .usage_view import UsageWindow
 from .widgets import BG, BLUE, FIELD, GREEN, MUTED, PANEL, TEXT, bind_traversal, button
 from .workspace import Workspace, open_session
 
@@ -20,6 +22,8 @@ class App:
         self.project = None
         self.files = None
         self.editor = None
+        self.backlog = None
+        self.usage = None
         self.closing = False
         self.confirming_close = False
         root.title('Devtonic Suite')
@@ -51,6 +55,16 @@ class App:
         self.files_button.configure(state='disabled')
         self.files_button.pack(fill='x', pady=(6, 0))
         root.bind('<F2>', self.show_files)
+        panels = tk.Frame(rail, bg=PANEL)
+        panels.pack(fill='x', pady=(6, 0))
+        self.progress_button = button(panels, 'Progress  F5', self.show_backlog)
+        self.progress_button.configure(state='disabled', padx=4)
+        self.progress_button.pack(side='left', expand=True, fill='x')
+        root.bind('<F5>', self.show_backlog)
+        self.usage_button = button(panels, 'Usage  F4', self.show_usage)
+        self.usage_button.configure(padx=4)
+        self.usage_button.pack(side='left', expand=True, fill='x', padx=(6, 0))
+        root.bind('<F4>', self.show_usage)
         validate = (root.register(self.validate_id), '%P')
         for name, variable in [('Provider', self.provider), ('Model', self.model)]:
             self.label(rail, name.upper()).pack(anchor='w', pady=(12, 4))
@@ -177,11 +191,12 @@ class App:
         except ProjectError as exc:
             self.status.set(str(exc))
             return
-        if not self.close_editor():
+        if not self.close_project_windows():
             return
         self.files = files
         self.project = files.root
         self.files_button.configure(state='normal')
+        self.progress_button.configure(state='normal')
         self.folder.set(str(self.project))
         self.folder_view.xview_moveto(1)
         self.reset()
@@ -204,6 +219,51 @@ class App:
             if not self.editor.close():
                 return False
             self.editor = None
+        return True
+
+    def show_usage(self, _event=None):
+        if self.closing or self.confirming_close:
+            return 'break'
+        if self.usage is None:
+            self.usage = UsageWindow(self.root)
+            self.usage.window.protocol('WM_DELETE_WINDOW', self.close_usage)
+            self.usage.window.bind('<Escape>', self.stop)
+        else:
+            self.usage.window.deiconify()
+            self.usage.window.lift()
+        return 'break'
+
+    def close_usage(self):
+        if self.usage:
+            self.usage.window.destroy()
+            self.usage = None
+
+    def show_backlog(self, _event=None):
+        if self.files is None or self.closing or self.confirming_close:
+            return 'break'
+        if self.backlog is None:
+            self.backlog = ProgressWindow(self.root, self.files)
+            self.backlog.window.protocol('WM_DELETE_WINDOW', self.close_backlog)
+            self.backlog.window.bind('<Escape>', self.stop)
+        else:
+            self.backlog.window.deiconify()
+            self.backlog.window.lift()
+        return 'break'
+
+    def close_backlog(self):
+        if self.backlog and self.backlog.can_close():
+            self.backlog.window.destroy()
+            self.backlog = None
+
+    def close_project_windows(self):
+        # Neither buffer is discarded if the second confirmation is declined.
+        if self.backlog and not self.backlog.can_close():
+            return False
+        if not self.close_editor():
+            return False
+        if self.backlog:
+            self.backlog.window.destroy()
+            self.backlog = None
         return True
 
     def reset(self):
@@ -382,11 +442,12 @@ class App:
             if self.workspace.busy or self.workspace.pending:
                 if not messagebox.askyesno('Devtonic Suite', 'Stop work, discard queued prompts and close?'):
                     return
-            if not self.close_editor():
+            if not self.close_project_windows():
                 return
         finally:
             self.confirming_close = False
         self.closing = True
+        self.close_usage()
         if self.workspace.busy:
             self.stop()
         else:

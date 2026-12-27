@@ -17,7 +17,11 @@ The first milestone is an installable developer preview. A working chat window a
 - [x] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
   - Local preview: one existing UTF-8 file at a time, literal in-file Find, explicit save and discard guards. Verified with disposable projects and native Tk on Linux. Packaged cross-platform validation remains separate.
 - [ ] Support project-scoped read and edit tools with explicit approvals, denial, cancellation and review of resulting changes. Never silently enable unrestricted tools.
-- [ ] Add usage and pricing, project progress, file search and per-run Git review; verify the same workflows in packaged builds.
+- [x] Add opt-in profile usage and local pricing estimates, with subscription equivalents separate from spend.
+  - Local preview: Linux Tk, synthetic SQLite profiles and a mock public catalog. No live account, bill or catalog verification.
+- [x] Add project Progress with stable completed-item views and explicit, conflict-checked saves.
+  - Local preview: Linux Tk and disposable project files. This backlog is independent of current-turn progress.
+- [ ] Add project-wide file search and per-run Git review. Verify these workflows, usage and project progress in native packaged builds.
 - [ ] Validate the integrated workspace from a clean installation on each supported OS. Document limitations and migration before recommending replacement of Desktop.
 
 Mark a milestone complete only when its tests and user-visible result are verified. Note anything requiring a separate decision, such as code-signing credentials, rather than weakening platform protections.

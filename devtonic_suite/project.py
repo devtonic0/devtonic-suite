@@ -7,11 +7,13 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import stat
+from threading import Lock
 import unicodedata
 
 
 MAX_ENTRIES = 500
 MAX_BYTES = 256 * 1024
+PROGRESS_FILE = 'devtonic-progress.json'
 _LIMIT = 'The editor limit is 256 KiB per file.'
 _UNSAFE = 'Choose a regular, non-private file or folder inside this project.'
 _ROOT = 'Choose a trusted local project, not a home, system, private or linked folder.'
@@ -38,6 +40,11 @@ _CREDENTIAL = re.compile(
 
 class ProjectError(ValueError):
     """Only fixed, user-facing messages cross the file boundary."""
+
+
+def check_private_text(text):
+    if _CREDENTIAL.search(text):
+        raise ProjectError('This looks like private data. Use a separate secure editor.')
 
 
 def _allowed(name):
@@ -117,8 +124,7 @@ def _decode(raw):
         raise ProjectError('Open UTF-8 text only. This file is binary or uses another encoding.') from None
     if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', text) or text.startswith('%PDF-'):
         raise ProjectError('Binary files are not supported.')
-    if _CREDENTIAL.search(text):
-        raise ProjectError('This looks like private data. Use a separate secure editor.')
+    check_private_text(text)
     endings = set(re.findall(r'\r\n?|\n', text))
     if len(endings) > 1:
         raise ProjectError('Mixed line endings are not supported.')
@@ -149,7 +155,7 @@ class _Folder:
                 created = os.fstat(fd)
                 file.write(raw)
                 file.flush()
-                if os.name == 'posix':
+                if original is not None and os.name == 'posix':
                     if created.st_gid != original.st_gid:
                         os.fchown(fd, -1, original.st_gid)
                     os.fchmod(fd, stat.S_IMODE(original.st_mode))
@@ -164,6 +170,7 @@ class _Folder:
 class Project:
     def __init__(self, root):
         self.root = Path(root)
+        self._writes = Lock()  # Progress and the text editor can have the same file open.
         try:
             # Use the launch path only to exclude a nonstandard runtime home.
             # Never probe or resolve the profile itself.
@@ -237,12 +244,17 @@ class Project:
                         entries.append((item.name, stat.S_ISDIR(info.st_mode)))
         return sorted(entries, key=lambda e: (not e[1], e[0].casefold())), limited
 
-    def read(self, name):
+    def read(self, name, *, missing_ok=False):
         path = _relative(name)
         if not path.name:
             raise ProjectError(_UNSAFE)
         with self._folder(path.parent) as folder:
-            original = folder.stat(path.name)
+            try:
+                original = folder.stat(path.name)
+            except FileNotFoundError:
+                if missing_ok:
+                    return None
+                raise
             if not _safe(original, self.identity[0]) or not stat.S_ISREG(original.st_mode):
                 raise ProjectError(_UNSAFE)
             if original.st_size > MAX_BYTES:
@@ -270,6 +282,10 @@ class Project:
 
     def save(self, document, text):
         """Replace only a previously loaded, still-matching regular file."""
+        with self._writes:
+            return self._save(document, text)
+
+    def _save(self, document, text):
         if len(text) > MAX_BYTES:
             raise ProjectError(_LIMIT)
         if '\r' in text:
@@ -306,6 +322,30 @@ class Project:
         if saved.text != text or saved.version[:2] != _identity(written):
             raise ProjectError(_CHANGED)
         return saved
+
+    def create_progress(self, text):
+        """Publish a complete new backlog without ever replacing an existing path."""
+        raw = text.encode('utf-8')
+        if _decode(raw)[0] != text:
+            raise ProjectError('Cannot preserve the text encoding.')
+        with self._writes:
+            with self._folder(Path()) as folder, folder.stage(raw, None) as (tmp, written):
+                with self._folder(Path()) as current:
+                    staged = current.stat(tmp)
+                    if (not os.path.samestat(written, staged) or staged.st_nlink != 1
+                            or staged.st_size != len(raw)):
+                        raise ProjectError(_CHANGED)
+                    try:
+                        os.link(current.child(tmp), current.child(PROGRESS_FILE),
+                                src_dir_fd=current.fd, dst_dir_fd=current.fd)
+                    except FileExistsError:
+                        raise ProjectError(_CHANGED) from None
+                    except (OSError, NotImplementedError):
+                        raise ProjectError('Cannot create Progress. Check permissions and hard-link support.') from None
+            saved = self.read(PROGRESS_FILE)
+            if saved.text != text or saved.version[:2] != _identity(written):
+                raise ProjectError(_CHANGED)
+            return saved
 
 
 def _version(info):

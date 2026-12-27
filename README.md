@@ -46,6 +46,25 @@ This preview edits one existing UTF-8 text file at a time, up to **256 KiB** inc
 
 Suite refuses home and system roots, links, hidden entries, common secret, key and profile paths, and recognizable credential text. These checks can miss disguised secrets or exclude ordinary files. Use only trusted projects without sensitive data. See [file boundaries and save limits](ARCHITECTURE.md#local-files).
 
+## Project progress (F5)
+
+Choose **Open folder** → **Progress**. This is the project's backlog, not a plan for the current prompt. A new conversation leaves it alone. Suite never creates items from chat or sends this list to the agent.
+
+- Enter a title and press **Enter** to add it. Select a row and press **Space** to toggle completion. Type a replacement title and choose **Rename selected** to change it. **Remove** asks first.
+- Choose **Original order**, **Unfinished first** or **Completed first**. **Hide completed** removes a finished item from view immediately. Neither control changes the file order. The completed count includes hidden items.
+- **Save** (**Ctrl+S** or **⌘+S**) writes `devtonic-progress.json` at the project root. Add, rename or clear a pending title first. There is no autosave. The file is ordinary project text: review it before sharing the project or committing it to version control.
+- Closing, switching projects or choosing **Reload** prompts before discarding work. If the file was changed, created or deleted elsewhere, Save refuses to overwrite it. Keep a copy of your edits before reloading. Unknown formats cannot be edited from Progress.
+
+Use up to 1,000 single-line titles of 240 characters each, within the editor's 256 KiB file and privacy limits. First save needs a local filesystem with hard-link support. See [file safety](ARCHITECTURE.md#project-progress).
+
+## Profile usage (F4)
+
+1. Open **Usage** and check the displayed runtime profile path. Choose **Load usage** to read accounting counters from that profile's `state.db`. This is **all projects**, not just the open folder or current model. To choose a different profile, launch Suite with an absolute `HERMES_HOME`. No database is created and no chat text, settings or diagnostic logs are collected.
+2. Compare **Today** or the last **7**, **14** or **30** local calendar days. Select a model for fresh input, output, cache reads, cache writes and auxiliary calls. **By day** groups by session start. **Refresh** takes another snapshot; switching ranges does not. *Unavailable* is a read problem, not an empty report. `—` indicates a missing count or inapplicable amount; `+` marks an incomplete count.
+3. Optional: **Find prices** downloads the public [models.dev catalog](https://models.dev/api.json) without signing in. Suite matches provider and model IDs locally. It sends no IDs, prompts, usage or profile information. These are current base rates, not historical prices, account discounts or tiered rates. A failed or unmatched lookup keeps previous prices.
+4. To work offline or override a listed rate, select a model, enter USD **per million tokens** in the relevant fields and choose **Apply rates**. Blank falls back to the listed rate; `0` explicitly prices that bucket at zero. Recorded charges and recorded estimates take priority. An unpriced amount is **Unknown**, not free. **Partial** totals omit unknowns. `≈` includes estimates, not an invoice.
+5. Subscription **API equivalent** is for comparison only. It never contributes to cost or alerts. **Set alerts** checks the known cost for today, including estimates. Alerts only display a message; they don't stop calls. Zero or blank disables a threshold. Prices, overrides and alerts last only until the Usage window closes.
+
 ## Chat controls
 
 - Press **Enter** to send, or **Shift+Enter** for a new line. While a turn is running, **Enter** or **Queue** adds a follow-up. Prompts run in order. Remove any pending prompt before it starts.
@@ -70,6 +89,6 @@ Run the GUI tests from the `devtonic-suite` checkout. They need Python 3.11–3.
 python -m unittest discover -s tests -v
 ```
 
-The Tk test uses a real hidden window when a display is available. On a headless Linux host use `xvfb-run -a`; on Mac or Windows set `SUITE_TEST_GUI=1` to enable it. See [Contributing](CONTRIBUTING.md) for PRs, [Issues](https://github.com/devtonic0/devtonic-suite/issues/new/choose) for tickets, and [Security](SECURITY.md) for private reports.
+The Tk tests use a shared interpreter and hidden windows when a display is available. Tests use disposable projects and SQLite profiles, an injected session and a mock public catalog. On a headless Linux host use `xvfb-run -a`; on Mac or Windows set `SUITE_TEST_GUI=1` to enable GUI tests. See [Contributing](CONTRIBUTING.md) for PRs, [Issues](https://github.com/devtonic0/devtonic-suite/issues/new/choose) for tickets, and [Security](SECURITY.md) for private reports.
 
 [MIT license](LICENSE) · [Desktop](https://github.com/devtonic0/devtonic-electron) · [Web](https://github.com/devtonic0/devtonic-web) · [Agent](https://github.com/devtonic0/devtonic-agent)

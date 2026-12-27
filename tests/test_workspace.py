@@ -1,16 +1,23 @@
 import gc
+import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 import weakref
+from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from devtonic_suite.workspace import Workspace
 
 
+CATALOG = {'openai': {'models': {'demo': {'cost': {
+    'input': 2, 'output': 10, 'cache_read': .5, 'cache_write': 3,
+}}}}}
 requires_gui = unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'),
                                    'requires a display')
 
@@ -387,6 +394,372 @@ class WorkspaceTests(unittest.TestCase):
 
     def drain_gui(self, ui):
         self.wait_gui(ui, lambda: not ui.workspace.busy)
+
+    def usage_fixture(self, *, seed=True):
+        profile = self.path.parent / 'account'
+        profile.mkdir()
+        self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(profile)}))
+        self.network = self.enterContext(patch('http.client.HTTPSConnection', side_effect=AssertionError))
+        self.addCleanup(self.network.assert_not_called)
+        path = profile / 'state.db'
+        if seed:
+            # A test straddling midnight should not move today's charge.
+            now = datetime(2025, 3, 9, 17, 45)
+            self.enterContext(patch('devtonic_suite.usage.datetime', wraps=datetime)).now.return_value = now
+            self.enterContext(patch('devtonic_suite.usage_view.date')).today.return_value = now.date()
+            yesterday = now - timedelta(days=1)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute('''CREATE TABLE sessions(id TEXT, started_at REAL, model TEXT, billing_provider TEXT,
+                           input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+                           cache_write_tokens INTEGER, api_call_count INTEGER, actual_cost_usd REAL, title TEXT)''')
+                db.executemany('INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)', [
+                    ('a', now.timestamp(), 'demo', ' OpenAI ', 1000000, 1000000, 1000000, 1000000, 2, 0, 'private'),
+                    ('b', now.timestamp(), 'demo-900k', ' OpenAI-CoDeX ', 1000000, 0, 0, 0, 1, 0, 'private'),
+                    ('c', yesterday.timestamp(), 'demo', 'openai', 5, 0, 0, 0, 1, 5, 'private')])
+                db.commit()
+        return path
+
+    def open_usage(self, ui):
+        self.assertTrue(ui.root.bind('<F4>'))
+        ui.usage_button.invoke()
+        panel = ui.usage
+        panel.window.withdraw()
+        self.assertEqual(panel.load_button['text'], 'Load usage')
+        self.assertEqual(panel.find_button['state'], 'disabled')
+        return panel
+
+    @requires_gui
+    def test_gui_usage_opt_in_profile_totals_ranges_manual_prices_and_alerts(self):
+        from devtonic_suite.app import App
+        path = self.usage_fixture()
+        before = path.read_bytes()
+        with patch('sqlite3.connect') as connect:
+            ui = App(self.window(), self.factory)
+            ui.choose(self.path)
+            panel = self.open_usage(ui)
+            self.assertEqual(panel.path, path)
+            connect.assert_not_called()
+        panel.load_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertIn('5,000,005 tokens', panel.summary.get())
+        self.assertIn('$5.00 partial', panel.summary.get())
+        self.assertIn('4 calls', panel.summary.get())
+        self.assertEqual(len(panel.table.get_children()), 2)
+        self.assertNotIn('private', panel.summary.get() + panel.detail.get())
+        with patch('sqlite3.connect') as reload_db, patch('devtonic_suite.prices._catalog', return_value=CATALOG) as catalog:
+            panel.find_button.invoke()
+            self.wait_gui(ui, lambda: not panel.job.busy)
+            self.assertIn('≈$20.50', panel.summary.get())
+            panel.period.current(0)
+            panel.period.event_generate('<<ComboboxSelected>>')
+            self.assertIn('5,000,000 tokens', panel.summary.get())
+            self.assertIn('≈$15.50', panel.summary.get())
+            self.assertIn('API equivalent ≈$2.00', panel.summary.get())
+            self.assertIn('Cache write 1,000,000', panel.detail.get())
+            panel.warn.insert(0, '12')
+            panel.limit.insert(0, '15')
+            panel.alert_button.invoke()
+            self.assertIn('Limit', panel.alert.get())
+            panel.rates['input'].insert(0, '0')
+            panel.rates['cache_write'].insert(0, '1')
+            panel.apply_button.invoke()
+            self.assertIn('≈$11.50', panel.summary.get())
+            self.assertFalse(panel.alert.get())  # Do not add $2 of subscription equivalent.
+            panel.rates['output'].insert(0, '-1')
+            panel.apply_button.invoke()
+            self.assertIn('non-negative', panel.status.get())
+            self.assertIn('≈$11.50', panel.summary.get())
+            panel.day_button.invoke()
+            self.assertEqual(len(panel.table.get_children()), 1)
+            self.assertEqual(panel.apply_button['state'], 'disabled')
+            panel.period.current(3)
+            panel.period.event_generate('<<ComboboxSelected>>')
+            self.assertEqual(len(panel.table.get_children()), 30)
+            self.assertIn('≈$16.50', panel.summary.get())
+            catalog.assert_called_once_with()
+            reload_db.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn('demo', ui.transcript.get('1.0', 'end'))
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_usage_unavailable_not_zero_or_an_implicit_profile_switch(self):
+        from devtonic_suite.app import App
+        path = self.usage_fixture(seed=False)
+        ui = App(self.window(), self.factory)
+        panel = self.open_usage(ui)
+        panel.load_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertIn('unavailable', panel.status.get())
+        self.assertNotIn('$0', panel.summary.get())
+        self.assertFalse(path.exists())
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('CREATE TABLE sessions(id TEXT, started_at REAL, input_tokens INTEGER, output_tokens INTEGER)')
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.path)}):
+            panel.load_button.invoke()
+            self.wait_gui(ui, lambda: not panel.job.busy)
+            self.assertIn('No recorded usage', panel.summary.get())
+            self.assertEqual(panel.find_button['state'], 'disabled')
+            ui.close_usage()
+            self.assertEqual(self.open_usage(ui).path, self.path / 'state.db')
+        self.assertFalse(list(self.path.iterdir()))
+
+    @requires_gui
+    def test_gui_closing_usage_during_read_does_not_fill_reopened_window(self):
+        from devtonic_suite.app import App
+        self.usage_fixture()
+        ui = App(self.window(), self.factory)
+        first = self.open_usage(ui)
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        connect = sqlite3.connect
+        worker = []
+
+        def slow(*args, **kwargs):
+            worker.append(threading.current_thread())
+            entered.set()
+            release.wait(5)
+            done.set()
+            return connect(*args, **kwargs)
+
+        try:
+            with patch('sqlite3.connect', side_effect=slow):
+                first.load_button.invoke()
+                self.assertTrue(entered.wait(2))
+                ui.close_usage()
+                self.assertIsNone(first.job.poll)
+                second = self.open_usage(ui)
+                self.assertFalse(done.is_set())
+        finally:
+            release.set()
+            self.assertTrue(done.wait(2))
+            worker[0].join(2)
+            self.assertFalse(worker[0].is_alive())
+        ui.root.update()
+        self.assertIsNone(second.data)
+        self.assertFalse(second.table.get_children())
+
+    @requires_gui
+    def test_gui_usage_keep_prices_and_overrides_on_bad_or_empty_catalog(self):
+        from devtonic_suite.app import App
+        self.usage_fixture()
+        ui = App(self.window(), self.factory)
+        panel = self.open_usage(ui)
+        panel.load_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        panel.rates['input'].insert(0, '1')
+        panel.apply_button.invoke()
+        with patch('devtonic_suite.prices._catalog', side_effect=[CATALOG, OSError('private error'), {}]):
+            for attempt in range(3):
+                panel.find_button.invoke()
+                self.wait_gui(ui, lambda: not panel.job.busy)
+                self.assertIn('≈$19.50', panel.summary.get())
+                self.assertEqual(panel.rates['input'].get(), '1')
+                if attempt:
+                    self.assertIn('kept', panel.status.get())
+                    self.assertNotIn('private', panel.status.get())
+        path = panel.path
+        path.unlink()
+        panel.load_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertIn('unavailable', panel.status.get())
+        self.assertNotIn('19.50', panel.summary.get())
+        self.assertFalse(panel.table.get_children())
+
+    @requires_gui
+    def test_gui_usage_refresh_or_reopen_retires_slow_catalog_without_stalling_chat(self):
+        self.usage_fixture()
+        ui, finish = self.queued_gui()
+        panel = self.open_usage(ui)
+        for reopen in (False, True):
+            panel.load_button.invoke()
+            self.wait_gui(ui, lambda: not panel.job.busy)
+            entered, release, done = threading.Event(), threading.Event(), threading.Event()
+
+            def slow():
+                entered.set()
+                release.wait(5)
+                done.set()
+                return {'openai': {'models': {'demo': {'cost': {'input': 999}}}}}
+
+            try:
+                with patch('devtonic_suite.prices._catalog', side_effect=slow) as request:
+                    panel.find_button.invoke()
+                    self.assertTrue(entered.wait(2))
+                    panel.find_button.invoke()
+                    request.assert_called_once()
+                    if reopen:
+                        ui.close_usage()
+                        self.assertIsNone(panel.job.poll)
+                        panel = self.open_usage(ui)
+                    else:
+                        ui.input.insert('1.0', 'draft')
+                        ui.stop_button.invoke()
+                        finish.set()
+                        self.drain_gui(ui)
+                        self.assertTrue(ui.workspace.paused)
+                        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'draft')
+                panel.load_button.invoke()
+                self.wait_gui(ui, lambda: not panel.job.busy)
+                with patch('devtonic_suite.prices._catalog', return_value=CATALOG):
+                    panel.find_button.invoke()
+                    self.wait_gui(ui, lambda: not panel.job.busy)
+                self.assertFalse(done.is_set())
+            finally:
+                finish.set()
+                release.set()
+                self.assertTrue(done.wait(2))
+            ui.root.update()
+            self.assertIn('≈$20.50', panel.summary.get())
+            self.assertEqual(panel.find_button['state'], 'normal')
+
+    def backlog_gui(self, ui=None):
+        from devtonic_suite.app import App
+        if ui is None:
+            ui = App(self.window(), self.factory)
+            self.assertTrue(ui.root.bind('<F5>'))
+            self.assertEqual(ui.progress_button['state'], 'disabled')
+            ui.choose(self.path)
+        ui.progress_button.invoke()
+        panel = ui.backlog
+        panel.window.withdraw()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        return ui, panel
+
+    @requires_gui
+    def test_gui_progress_is_a_separate_stable_project_backlog(self):
+        ui, panel = self.backlog_gui()
+        path = self.path / 'devtonic-progress.json'
+        self.assertTrue(panel.window.bind('<Control-s>'))
+        self.assertTrue(panel.rows.bind('<space>'))
+        self.assertTrue(panel.entry.bind('<Return>'))
+        for title in ('alpha', 'beta', 'gamma'):
+            panel.entry.insert(0, title)
+            panel.add_button.invoke()
+        panel.rows.selection_clear(0, 'end')
+        panel.rows.selection_set(1)
+        panel.toggle_button.invoke()
+        panel.order.set('Completed first')
+        panel.order.event_generate('<<ComboboxSelected>>')
+        self.assertEqual(panel.rows.get(0, 'end'), ('[x]  beta', '[ ]  alpha', '[ ]  gamma'))
+        panel.hide_button.invoke()
+        self.assertEqual(panel.rows.get(0, 'end'), ('[ ]  alpha', '[ ]  gamma'))
+        panel.toggle_button.invoke()
+        self.assertEqual(panel.rows.get(0, 'end'), ('[ ]  gamma',))
+        self.assertIn('2 of 3', panel.count.get())
+        self.assertTrue(panel.dirty)
+        ui.reset()
+        self.assertIs(ui.backlog, panel)
+        self.assertFalse(path.exists())
+        panel.save_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertFalse(panel.dirty)
+        self.assertEqual(json.loads(path.read_bytes())['items'], [
+            {'title': 'alpha', 'done': True}, {'title': 'beta', 'done': True},
+            {'title': 'gamma', 'done': False}])
+        panel.entry.insert(0, 'third')
+        panel.rename_button.invoke()
+        self.assertEqual(panel.rows.get(0), '[ ]  third')
+        with patch('tkinter.messagebox.askyesno', side_effect=[False, True, True]):
+            panel.remove_button.invoke()
+            self.assertEqual(panel.rows.size(), 1)
+            panel.remove_button.invoke()
+            self.assertEqual(panel.rows.size(), 0)
+            panel.reload_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertEqual(panel.rows.get(0), '[ ]  gamma')
+        self.assertNotIn('alpha', ui.transcript.get('1.0', 'end'))
+        self.assertFalse(ui.workspace.pending)
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_backlog_guards_pending_text_conflicts_both_windows_and_project_switch(self):
+        ui, ed = self.editor_gui()
+        self.open_item(ui, 'note.txt')
+        ed.text.insert('end', 'editor draft')
+        ui, panel = self.backlog_gui(ui)
+        path = self.path / 'devtonic-progress.json'
+        panel.entry.insert(0, 'local task')
+        panel.save_button.invoke()
+        self.assertTrue(panel.dirty)
+        self.assertFalse(path.exists())
+        with patch('tkinter.messagebox.askyesno', return_value=False):
+            ui.close_backlog()
+        self.assertIs(ui.backlog, panel)
+        panel.add_button.invoke()
+        path.write_bytes(b'outside')
+        panel.save_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertIn('changed', panel.status.get())
+        self.assertEqual(path.read_bytes(), b'outside')
+        other = self.path / 'second'
+        other.mkdir()
+        with patch('tkinter.messagebox.askyesno', side_effect=[True, False, True, False]):
+            panel.reload_button.invoke()
+            self.wait_gui(ui, lambda: not panel.job.busy)
+            self.assertIn('Unrecognized', panel.status.get())
+            ui.close()
+            ui.choose(other)
+        self.assertFalse(ui.closing)
+        self.assertEqual(ui.project, self.path)
+        self.assertTrue(ed.dirty and panel.dirty)
+        self.assertIn('local task', panel.rows.get(0))
+        with patch('tkinter.messagebox.askyesno', return_value=True):
+            ui.choose(other)
+        self.assertFalse(panel.window.winfo_exists())
+        ui, panel = self.backlog_gui(ui)
+        self.assertFalse(panel.dirty)
+        self.assertEqual(panel.rows.size(), 0)
+        self.assertEqual(path.read_bytes(), b'outside')
+        self.assertFalse(list(other.iterdir()))
+
+    @requires_gui
+    def test_gui_progress_does_not_block_chat_and_cannot_close_during_save(self):
+        ui, finish = self.queued_gui()
+        ui, panel = self.backlog_gui(ui)
+        panel.entry.insert(0, 'local item')
+        panel.add_button.invoke()
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(_):
+            entered.set()
+            release.wait(5)
+
+        with patch('os.fsync', side_effect=slow):
+            try:
+                panel.save_button.invoke()
+                self.assertTrue(entered.wait(2))
+                ui.close_backlog()
+                self.assertIs(ui.backlog, panel)
+                self.assertEqual(panel.toggle_button['state'], 'disabled')
+                self.assertIn('wait', ui.current.get())
+                ui.stop_button.invoke()
+                finish.set()
+                self.drain_gui(ui)
+                self.assertTrue(ui.workspace.paused)
+                ui.resume_button.invoke()
+                self.drain_gui(ui)
+                self.assertEqual(self.agent.ask.call_args_list, [call('wait'), call('later')])
+                self.assertNotIn('local item', ui.transcript.get('1.0', 'end'))
+                self.assertTrue(panel.job.busy)
+            finally:
+                release.set()
+                finish.set()
+                self.wait_gui(ui, lambda: not panel.job.busy and not ui.workspace.busy)
+        self.assertFalse(panel.dirty)
+
+    @requires_gui
+    def test_gui_bad_project_backlog_disables_writing_until_valid_reload(self):
+        path = self.path / 'devtonic-progress.json'
+        path.write_bytes(b'not a backlog')
+        ui, panel = self.backlog_gui()
+        self.assertEqual(panel.save_button['state'], 'disabled')
+        self.assertEqual(panel.add_button['state'], 'disabled')
+        self.assertIn('Unrecognized', panel.status.get())
+        path.write_bytes(b'{"version":1,"items":[{"title":"ok","done":false}]}')
+        panel.reload_button.invoke()
+        self.wait_gui(ui, lambda: not panel.job.busy)
+        self.assertEqual(panel.rows.get(0), '[ ]  ok')
+        self.assertEqual(panel.add_button['state'], 'normal')
 
     def editor_gui(self, ui=None):
         from devtonic_suite.app import App

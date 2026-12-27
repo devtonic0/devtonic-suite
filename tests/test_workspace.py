@@ -11,6 +11,30 @@ from devtonic_suite.workspace import Workspace
 
 
 class WorkspaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'):
+            if os.environ.get('CI'):
+                import faulthandler
+                faulthandler.dump_traceback_later(60)
+                cls.addClassCleanup(faulthandler.cancel_dump_traceback_later)
+            import tkinter as tk
+            # Cocoa owns one application per process. Keep one interpreter for
+            # the test run; each case still owns an independent native window.
+            cls.interpreter = tk.Tk()
+            cls.interpreter.withdraw()
+            cls.addClassCleanup(cls.interpreter.destroy)
+
+    def window(self):
+        import tkinter as tk
+        root = tk.Toplevel(self.interpreter)
+        root.withdraw()
+        self.gui_error = Mock()
+        self.enterContext(patch.object(self.interpreter, 'report_callback_exception', self.gui_error))
+        self.addCleanup(self.gui_error.assert_not_called)
+        self.addCleanup(root.destroy)
+        return root
+
     def setUp(self):
         # Destroyed Tk variables can still be in cycles (e.g. a mocked dialog
         # retaining its UI). Finalize those here, not on the next agent thread.
@@ -75,11 +99,8 @@ class WorkspaceTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
     def test_gui_roundtrip(self):
-        import tkinter as tk
         from devtonic_suite.app import App
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        root.withdraw()
+        root = self.window()
         self.agent.ask.return_value = 'GUI test response'
         ui = App(root, self.factory)
         ui.choose(self.path)
@@ -204,12 +225,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.agent.ask.call_args_list, [call('wait'), call('later')])
 
     def queued_gui(self):
-        import tkinter as tk
         from devtonic_suite.app import App
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        root.report_callback_exception = Mock()
+        root = self.window()
         entered, release = self.block_turn()
         ui = App(root, self.factory)
         ui.choose(self.path)
@@ -225,7 +242,7 @@ class WorkspaceTests(unittest.TestCase):
     def drain_gui(self, ui):
         for _ in range(400):
             ui.root.update()
-            ui.root.report_callback_exception.assert_not_called()
+            self.gui_error.assert_not_called()
             if not ui.workspace.busy:
                 return
             time.sleep(.01)
@@ -255,7 +272,7 @@ class WorkspaceTests(unittest.TestCase):
         ui, release = self.queued_gui()
         self.agent.cancel.side_effect = RuntimeError('private cancel data')
         ui.stop_button.invoke()
-        ui.root.report_callback_exception.assert_not_called()
+        self.gui_error.assert_not_called()
         self.assertEqual(ui.status.get(), 'Could not cancel. Waiting for the turn to finish…')
         self.assertTrue(ui.workspace.busy)
         release.set()
@@ -282,15 +299,19 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(ui.workspace.pending)
 
     def exercise_close_dialog(self, discard):
-        import tkinter as tk
         ui, release = self.queued_gui()
 
         def confirm(*args, **kwargs):
             release.set()
-            # Like askyesno, run Tk's nested loop across the scheduled check.
-            done = tk.BooleanVar(ui.root)
-            ui.root.after(150, done.set, True)
-            ui.root.wait_variable(done)
+            # Simulate a modal dialog while Tk dispatches the scheduled check.
+            # An unbounded tkwait can hang indefinitely on a hidden Aqua window.
+            done = threading.Event()
+            ui.root.after(150, done.set)
+            deadline = time.monotonic() + 4
+            while not done.is_set() and time.monotonic() < deadline:
+                ui.root.update()
+                time.sleep(.01)
+            self.assertTrue(done.is_set(), 'Tk did not dispatch the dialog timer')
             self.agent.ask.assert_called_once_with('wait')
             self.assertEqual(ui.workspace.pending, ('later',))
             return discard
@@ -317,11 +338,8 @@ class WorkspaceTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
     def test_gui_interrupt_queue_stop_and_resume(self):
-        import tkinter as tk
         from devtonic_suite.app import App
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
+        root = self.window()
         ui = App(root, self.factory)
         ui.choose(self.path)
         ui.model.set('m')

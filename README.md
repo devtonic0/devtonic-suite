@@ -2,13 +2,13 @@
 
 A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
 
-This is an **early developer preview**, not a replacement for [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron). It demonstrates a native GUI and an embedded session boundary. It does not bundle an agent, model weights or provider access. For a full editor, dockable panels and downloadable desktop installers, use the Electron app.
+This is an **early developer preview**, not a replacement for [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron). Standalone installers bundle Python, Tk and the Agent runtime, but no credentials, model weights or provider access. For a full editor and dockable panels, use the Electron app.
 
 ## Platforms
 
-The native app targets **Windows, macOS and Linux**. It uses the operating system's Python/Tk runtime. The CI matrix builds and installs a Python wheel and exercises the window and chat controls on each OS with a test session. It does not build standalone installers or validate an account with a live provider. This preview still requires Python, Tk and the matching agent fork.
+The [native installer workflow](https://github.com/devtonic0/devtonic-suite/actions/workflows/native.yml) targets **Windows x64** (Setup.exe), **macOS on Apple silicon** (DMG) and **Debian/Ubuntu x64** (DEB). Download only an artifact from a trusted, successful run. Each platform must install the package and pass a two-turn chat check with a local test provider before uploading its artifact. These preview builds are unsigned and not notarized. See [installation, verification and removal](docs/packaging.md).
 
-## Setup
+## Setup from source
 
 For chat, use [uv](https://docs.astral.sh/uv/) and Python 3.14 with Tk support. Use a separate test profile. The matching [Devtonic Agent fork](https://github.com/devtonic0/devtonic-agent) must provide the `devtonic.session` adapter; upstream Hermes alone does not provide that module. Use the fork's frozen dependency graph rather than a plain pip install of the agent.
 

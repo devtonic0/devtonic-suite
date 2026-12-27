@@ -1,0 +1,100 @@
+name: Native Suite installers
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # devtonic0/devtonic-agent#17, reviewed merged revision (not its PR head).
+  AGENT_SHA: 1c475b348a60da16481ed36e7f5258bdd2196f4d
+
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Require an immutable Agent revision
+        run: python -I -c "import os,re,sys; sys.exit(0 if re.fullmatch('[0-9a-f]{40}', os.environ['AGENT_SHA']) else 'Set AGENT_SHA to a reviewed public commit')"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: devtonic0/devtonic-agent
+          ref: ${{ env.AGENT_SHA }}
+          path: agent-src
+          persist-credentials: false
+      - name: Package the pinned interpreter, Suite and Agent
+        shell: bash
+        run: >-
+          python -I -B scripts/build_native.py --agent-dir agent-src
+          --agent-sha "$AGENT_SHA"
+          --work-dir "$RUNNER_TEMP/suite-build" --output "$RUNNER_TEMP/suite-dist"
+      - name: Install the Debian package in an isolated root and launch under Xvfb
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/installed suite"
+          mkdir -p "$root/var/lib/dpkg/info"
+          cp /var/lib/dpkg/status "$root/var/lib/dpkg/"
+          cp /var/lib/dpkg/info/*.list "$root/var/lib/dpkg/info/"
+          dpkg --root="$root" --log="$root/dpkg.log" --force-not-root --install "$RUNNER_TEMP"/suite-dist/*.deb
+          test "$(dpkg-query --root="$root" -W -f='${Status}' devtonic-suite)" = 'install ok installed'
+          xvfb-run -a python -I -B scripts/smoke_native.py --install "$root"
+      - name: Mount the DMG, install the app, eject and launch the installed copy
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/mounted"
+          app="$RUNNER_TEMP/Applications/Devtonic Suite.app"
+          mkdir -p "$mount" "$RUNNER_TEMP/Applications"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP"/suite-dist/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          ditto "$mount/Devtonic Suite.app" "$app"
+          hdiutil detach "$mount"
+          trap - EXIT
+          plutil -lint "$app/Contents/Info.plist"
+          python -I -B scripts/smoke_native.py --install "$app"
+      - name: Run per-user Setup, check the Start shortcut and launch its target
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-Item "$env:RUNNER_TEMP\suite-dist\*-Setup.exe").FullName
+          $app = Join-Path $env:RUNNER_TEMP 'Installed Suite'
+          $argsList = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="' + $app + '"'
+          $result = Start-Process $setup -ArgumentList $argsList -PassThru -Wait
+          if ($result.ExitCode -ne 0) { throw "Setup failed: $($result.ExitCode)" }
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Devtonic Suite.lnk'
+          if (!(Test-Path $link)) { throw 'Start menu shortcut missing' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($shortcut.TargetPath -ne "$app\python\pythonw.exe" -or $shortcut.Arguments -ne "-I -B `"$app\launch.py`"") {
+            throw 'Unexpected shortcut target or arguments'
+          }
+          python -I -B scripts/smoke_native.py --install "$app"
+      - name: Upload only the tested installer and checksum
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: devtonic-suite-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/suite-dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

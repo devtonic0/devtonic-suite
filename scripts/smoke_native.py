@@ -17,17 +17,21 @@ import runpy
 
 
 MODEL = 'suite-loopback'
-TURNS = [('Remember a color.', 'Cobalt.'), ('Which color?', 'You chose cobalt.'),
+OTHER_MODEL = 'suite-loopback-other'
+TURNS = [('Remember a color.', 'Cobalt.'), ('Remember a number.', 'Seven.'),
+         ('Which color?', 'You chose cobalt.'), ('Which number?', 'You chose seven.'),
          ('Wait for Stop.', 'Discard this answer.'), ('Still there?', 'Ready again.'),
          ('New project.', 'Fresh conversation.')]
-STOP, NEW_PROJECT = 2, 4
+SECOND_CHAT = (1, 3)
+STOP, NEW_PROJECT = 4, 6
 
 
 def expected_history(index):
     history = []
     if index != NEW_PROJECT:
-        for question, answer in TURNS[:min(index, STOP)]:
-            history.extend([('user', question), ('assistant', answer)])
+        for previous, (question, answer) in enumerate(TURNS[:min(index, STOP)]):
+            if (previous in SECOND_CHAT) == (index in SECOND_CHAT):
+                history.extend([('user', question), ('assistant', answer)])
     return [*history, ('user', TURNS[index][0])]
 
 
@@ -60,15 +64,17 @@ class Loopback(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self.reply(json.dumps({'object': 'list', 'data': [{'id': MODEL, 'context_length': 128000}]}).encode())
+        models = [{'id': model, 'context_length': 128000} for model in (MODEL, OTHER_MODEL)]
+        self.reply(json.dumps({'object': 'list', 'data': models}).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         history = [(m['role'], m['content']) for m in body['messages'] if m['role'] != 'system']
         index = len(self.server.requests)
         self.server.requests.append(history)
+        expected_model = OTHER_MODEL if index in SECOND_CHAT else MODEL
         if (index >= len(TURNS) or self.path != '/v1/chat/completions' or history != expected_history(index)
-                or body.get('tools') or body.get('model') != MODEL):
+                or body.get('tools') or body.get('model') != expected_model):
             self.send_error(400, 'Unexpected route or conversation')
             return
         if index == STOP:
@@ -84,7 +90,7 @@ class Loopback(BaseHTTPRequestHandler):
 
     def complete(self, index, body):
         message = {'role': 'assistant', 'content': TURNS[index][1]}
-        response = {'id': f'chatcmpl-{index}', 'model': MODEL, 'created': int(time.time())}
+        response = {'id': f'chatcmpl-{index}', 'model': body['model'], 'created': int(time.time())}
         if body.get('stream'):
             response['object'] = 'chat.completion.chunk'
             frames = []
@@ -105,6 +111,48 @@ def offline(event, args):
         raise OSError('Smoke test permits only loopback')
     if event in ('subprocess.Popen', 'os.exec', 'os.system', 'os.posix_spawn'):
         raise OSError('Smoke test forbids external processes')
+
+
+def check_workspace(ui, project, pump):
+    def wait_for(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            if time.monotonic() > deadline:
+                raise RuntimeError('Installed panel did not finish its operation')
+            pump(ui.root)
+            time.sleep(.01)
+
+    ui.profile_button.invoke()
+    ui.activity.window.withdraw()
+    wait_for(lambda: not ui.activity.job.busy)
+    if (ui.provider.get(), ui.model.get()) != ('custom', MODEL):
+        raise RuntimeError('Could not load model IDs from the disposable Agent profile')
+    if ui.activity.revision != json.loads((Path(sys.prefix).parent / 'build.json').read_text())['agent']:
+        raise RuntimeError('Agent activity does not identify the installed runtime')
+    ui.close_activity()
+    (project / 'example.txt').write_text('first line\nsuite marker\n', encoding='utf-8')
+    ui.show_palette()
+    ui.palette.window.withdraw()
+    ui.palette.query.set('project search')
+    ui.palette.choose()
+    ed = ui.editor
+    ed.search.query.set('suite marker')
+    ed.search.go_button.invoke()
+    wait_for(lambda: not ed.busy and not ed.search.job.busy)
+    ed.search.open_button.invoke()
+    wait_for(lambda: not ed.busy)
+    if not ed.docked or ed.text.index('insert') != '2.0' or not ed.text.tag_ranges('match'):
+        raise RuntimeError('Installed project search did not open and highlight the saved match')
+    ed.text.insert('end', 'unsaved example')
+    ui.focus_chat()
+    ui.show_files()
+    if ui.editor is not ed or not ed.dirty or 'unsaved example' not in ed.text.get('1.0', 'end'):
+        raise RuntimeError('Switching panes lost an unsaved edit')
+    ed.save_button.invoke()
+    wait_for(lambda: not ed.busy)
+    if ed.dirty or not (project / 'example.txt').read_text().endswith('unsaved example'):
+        raise RuntimeError('Installed editor failed to save the disposable document')
+    ui.focus_chat()
 
 
 def probe(payload):
@@ -129,15 +177,21 @@ def probe(payload):
         ui.root.withdraw()
         try:
             ui.choose(project)
-            ui.provider.set('custom')
-            ui.model.set(MODEL)
+            check_workspace(ui, project, pump)
             for index, (question, answer) in enumerate(TURNS):
-                if index == NEW_PROJECT:
+                if index == SECOND_CHAT[0]:
+                    ui.new_chat()
+                    if len(ui.chats) != 2 or TURNS[0][1] in ui.transcript.get('1.0', 'end'):
+                        raise RuntimeError('New chat did not start with a clean context')
+                    ui.model.set(OTHER_MODEL)
+                elif index == NEW_PROJECT:
                     other = home / 'second project'
                     other.mkdir()
                     ui.choose(other)
                     if TURNS[0][1] in ui.transcript.get('1.0', 'end'):
                         raise RuntimeError('Old conversation remained visible in a new project')
+                else:
+                    ui.select_chat(1 if index in SECOND_CHAT else 0)
                 ui.input.insert('1.0', question)
                 ui.submit.invoke()
                 deadline = time.monotonic() + 60
@@ -164,7 +218,8 @@ def probe(payload):
                 if not Path(sys.modules[module].__file__).resolve().is_relative_to(payload):
                     raise RuntimeError(f'Non-bundled module: {module}')
             print('Installed Tk', ui.root.tk.call('info', 'patchlevel'),
-                  'passed in-process history, stop, follow-up and project isolation')
+                  'passed profile, Agent revision, docked search/save, interleaved two-model chats,',
+                  'in-process history, stop, follow-up and project isolation')
         finally:
             server.release.set()
             server.shutdown()

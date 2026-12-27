@@ -36,7 +36,7 @@ def create_window():
     root = tk.Tk(className='DevtonicSuite')
     if sys.platform != 'darwin':
         root.iconphoto(True, tk.PhotoImage(master=root, file=str(ROOT / 'suite.png')))
-    return App(root)
+    return App(root, entry_point=ROOT / 'launch.py')
 
 
 if __name__ == '__main__':

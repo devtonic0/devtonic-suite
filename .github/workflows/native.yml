@@ -14,8 +14,8 @@ permissions:
   contents: read
 
 env:
-  # devtonic0/devtonic-agent#17, reviewed merged revision (not its PR head).
-  AGENT_SHA: 1c475b348a60da16481ed36e7f5258bdd2196f4d
+  # devtonic0/devtonic-agent#19, reviewed merged revision (not its PR head).
+  AGENT_SHA: 395d855f0c2bcf59d20b135227f5543ee378cded
 
 jobs:
   installer:

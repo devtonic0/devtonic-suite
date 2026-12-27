@@ -3,14 +3,22 @@ import importlib.util
 import os
 import re
 
+from .project import ProjectError, check_private_text
+
 
 # Keep incomplete IDs editable (e.g. the slash while typing org/model).
 _KEY_PREFIX = re.compile(r'(?:^|[/:])(?:sk[-_]|gh[pousr]_|github_pat_|hf_|xox[baprs]-|AIza|AKIA|eyJ)', re.I)
 
 
 def id_text(value):
-    return (len(value) <= 192 and re.fullmatch(r'[a-zA-Z0-9._+:/-]*', value) is not None
-            and '//' not in value and not _KEY_PREFIX.search(value))
+    if (len(value) > 192 or not re.fullmatch(r'[a-zA-Z0-9._+:/-]*', value)
+            or '//' in value or _KEY_PREFIX.search(value)):
+        return False
+    try:
+        check_private_text(value)
+    except ProjectError:
+        return False
+    return True
 
 
 def valid_route(provider, model):

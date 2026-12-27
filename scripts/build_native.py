@@ -22,13 +22,14 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'scripts/native'
 VERSION = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
-PACKAGES = ('acp_adapter', 'agent', 'cron', 'devtonic', 'gateway', 'hermes_agent', 'hermes_cli',
-            'hermes_platform', 'persistence', 'plugins', 'pm', 'providers', 'session_rules',
-            'tools', 'tui_gateway', 'utils')
+PACKAGES = ('acp_adapter', 'agent', 'approval', 'bots', 'browser', 'cron', 'devtonic', 'gateway',
+            'hermes_agent', 'hermes_cli', 'hermes_platform', 'hermes_sdk', 'hermes_secret_port',
+            'persistence', 'plugins', 'pm', 'providers', 'session_rules', 'speech',
+            'terminal_backends', 'tools', 'tui_gateway', 'utils')
 ROOT_FILES = ('LICENSE', 'pyproject.toml', 'uv.lock')
 MODULES = ('cli', 'lineage_adoption', 'model_tools', 'persistence_assembly', 'process_identity',
            'registration_lifecycle', 'run_agent', 'session_keys', 'session_rescue', 'session_retention',
-           'sqlite_support', 'storage_errors', 'storage_limits', 'storage_user_copy', 'toolsets',
+           'sqlite_support', 'storage_errors', 'storage_limits', 'storage_space', 'storage_user_copy', 'toolsets',
            'toolset_distributions', 'trajectory_compressor')
 DATA = ('locales/*.yaml', 'locales/*.json', 'gateway/assets/status_phrases.yaml',
         'hermes_cli/data/*.json', 'hermes_cli/local_runtime/*.json',
@@ -41,6 +42,16 @@ def agent_revision(repo, expected):
     if not re.fullmatch('[0-9a-f]{40}', head) or (expected is not None and head != expected):
         raise ValueError('Agent checkout does not match the required full commit SHA')
     return head
+
+
+def agent_archive(repo, revision):
+    # Agent moved several subpackages to the top level. Git rejects an archive
+    # if even one pathspec is absent. Consult the pinned tree, not the worktree.
+    names = subprocess.check_output(['git', '-C', repo, 'ls-tree', '-z', '--name-only', revision])
+    present = set(names.split(b'\0'))
+    packages = [name for name in PACKAGES if name.encode('ascii') in present]
+    return subprocess.check_output(['git', '-C', repo, 'archive', '--format=tar', revision, '--',
+                                    ':(top,glob)*.py', *packages, 'locales', *ROOT_FILES])
 
 
 def is_runtime_file(path):
@@ -148,7 +159,7 @@ def install_python(payload, work, cache, target):
                     '--only-binary', ':all:', '--require-hashes', '--no-deps', '-r', requirements],
                    cwd=work, check=True)
     # Check closure without re-resolving. The fork deliberately overrides some
-    # metadata (e.g. browser-harness's older Pillow requirement) in uv.lock.
+    # dependency metadata in uv.lock. Never allow unreviewed overrides.
     check = subprocess.run([*command, 'pip', 'check', '--color', 'never', '--python', python],
                            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if check.returncode:
@@ -277,8 +288,7 @@ def main():
     args = parser.parse_args()
     repo = args.agent_dir.resolve(strict=True)
     revision = agent_revision(repo, args.agent_sha)
-    archive = subprocess.check_output(['git', '-C', repo, 'archive', '--format=tar', revision, '--',
-                                       ':(top,glob)*.py', *PACKAGES, 'locales', *ROOT_FILES])
+    archive = agent_archive(repo, revision)
     cache = args.work_dir.resolve() / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
     output = args.output.resolve()

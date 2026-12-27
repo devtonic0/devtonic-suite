@@ -1,4 +1,16 @@
 """Drive hidden Tk windows without waiting for the native event queue to empty."""
+import atexit
+from functools import cache
+
+
+@cache
+def interpreter():
+    # Cocoa owns one application per process. Cases use separate Toplevels.
+    import tkinter as tk
+    root = tk.Tk()
+    root.withdraw()
+    atexit.register(root.destroy)
+    return root
 
 
 def pump(root):

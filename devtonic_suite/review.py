@@ -13,11 +13,6 @@ MAX_FILES = 4
 MAX_FILE = 32 * 1024
 MAX_HISTORY = 20
 _INVALID = 'No review available. Expected an answer and safe edits for selected files only.'
-_OTHER_PRIVATE = re.compile(
-    r'\bBasic\s+[a-z0-9+/=]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b[a-z]+://[^\s/]+@|'
-    r'\b(?:glpat-|ASIA)[\w-]{12,}|(?:\b|_)(?:authorization|cookie|passphrase|(?:access|secret)[-_ ]?key|'
-    r'database[-_ ]?url|recovery[-_ ]?phrase)["\']?\s*[:=]\s*\S+', re.I)
-_ESCAPED = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})')
 
 
 def _text(value, limit=MAX_FILE):
@@ -27,13 +22,7 @@ def _text(value, limit=MAX_FILE):
         raise ProjectError('Review requires plain text without hidden or control characters.')
     if len(value.encode('utf-8')) > limit:
         raise ProjectError('Review text exceeds its UTF-8 byte limit.')
-    # Reject common escaped assignments too. Never return a match or include it in diagnostics.
-    decoded = _ESCAPED.sub(lambda m: chr(int(m[0][2:], 16)), value)
-    normalized = unicodedata.normalize('NFKC', decoded)
     check_private_text(value)
-    check_private_text(normalized)
-    if _OTHER_PRIVATE.search(normalized):
-        raise ProjectError('Possible private data. Do not share this text.')
 
 
 def validate_selection(documents):

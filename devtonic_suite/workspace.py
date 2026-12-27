@@ -15,6 +15,7 @@ def open_session(**kwargs):
 class Workspace:
     def __init__(self, factory=open_session):
         self.factory = factory
+        self.generation = 0
         self.busy = False
         self._results = SimpleQueue()
         self._stop = Event()
@@ -56,6 +57,7 @@ class Workspace:
     def reset(self):
         if self.busy:
             raise RuntimeError('Stop the current turn before changing the conversation.')
+        self.generation += 1
         if self._session is not None:
             with suppress(Exception):
                 self._session.close()

@@ -1,23 +1,21 @@
 name: Native Suite installers
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      agent_sha:
-        description: Full reviewed public devtonic0/devtonic-agent commit containing devtonic.session
-        required: true
-        type: string
-  workflow_call:
-    inputs:
-      agent_sha:
-        required: true
-        type: string
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 env:
-  AGENT_SHA: ${{ inputs.agent_sha }}
+  # devtonic0/devtonic-agent#17, reviewed merged revision (not its PR head).
+  AGENT_SHA: 1c475b348a60da16481ed36e7f5258bdd2196f4d
 
 jobs:
   installer:

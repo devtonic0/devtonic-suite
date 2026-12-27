@@ -1,0 +1,250 @@
+"""One non-modal, local-only editor per selected project."""
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Thread
+import tkinter as tk
+from tkinter import messagebox
+
+from .project import MAX_ENTRIES, ProjectError
+from .widgets import BG, BLUE, FIELD, GREEN, MUTED, PANEL, TEXT, bind_traversal, button
+
+
+def _work(results, action, args):
+    # Never pass a widget or a Tk callback to the file thread.
+    try:
+        results.put((action(*args), None))
+    except ProjectError as exc:
+        results.put((None, str(exc)))
+    except Exception:
+        results.put((None, 'File operation failed. Check the file and its permissions.'))
+
+
+class Editor:
+    def __init__(self, parent, project):
+        self.project = project
+        self.directory = Path()
+        self.entries = []
+        self.document = None
+        self.busy = None
+        self.confirming = False
+        self.poll = None
+        self.results = SimpleQueue()
+        window = self.window = tk.Toplevel(parent, bg=BG)
+        window.geometry('940x600')
+        window.minsize(690, 400)
+        window.bind('<Destroy>', self._retire)
+        self.status = tk.StringVar(window)
+        self.location = tk.StringVar(window)
+        self.filename = tk.StringVar(window)
+        tk.Label(window, textvariable=self.status, anchor='w', bg=BG, fg=MUTED, padx=14,
+                 pady=10, justify='left', wraplength=640).pack(side='bottom', fill='x')
+
+        rail = tk.Frame(window, bg=PANEL, padx=12, pady=12, width=240)
+        rail.pack(side='left', fill='y')
+        rail.pack_propagate(False)
+        tk.Label(rail, text='PROJECT FILES', fg=GREEN, bg=PANEL).pack(anchor='w')
+        self.folder = tk.Entry(rail, textvariable=self.location, state='readonly',
+                               readonlybackground=PANEL, fg=TEXT, relief='flat')
+        self.folder.pack(fill='x', pady=(4, 12))
+        nav = tk.Frame(rail, bg=PANEL)
+        nav.pack(fill='x')
+        self.up_button = button(nav, 'Up', lambda: self.browse(self.directory.parent))
+        self.up_button.pack(side='left')
+        self.refresh_button = button(nav, 'Refresh', lambda: self.browse(self.directory))
+        self.refresh_button.pack(side='right')
+        self.open_button = button(rail, 'Open', self.open_selected)
+        self.open_button.pack(side='bottom', fill='x')
+        self.items = tk.Listbox(rail, bg=PANEL, fg=TEXT, relief='flat', width=1,
+                                selectbackground=BLUE, selectforeground=BG, exportselection=False)
+        scroll = tk.Scrollbar(rail, command=self.items.yview)
+        self.items.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y', pady=10)
+        self.items.pack(expand=True, fill='both', pady=10)
+        self.items.bind('<Return>', self.open_selected)
+        self.items.bind('<Double-Button-1>', self.open_selected)
+
+        body = tk.Frame(window, bg=BG, padx=14, pady=12)
+        body.pack(expand=True, fill='both')
+        header = tk.Frame(body, bg=BG)
+        header.pack(fill='x')
+        self.save_button = button(header, 'Save', self.save, GREEN)
+        self.save_button.pack(side='right')
+        self.reload_button = button(header, 'Reload', self.reload)
+        self.reload_button.pack(side='right', padx=6)
+        tk.Label(header, textvariable=self.filename, fg=TEXT, bg=BG, width=1,
+                 anchor='w').pack(fill='x', expand=True, side='left')
+        search = tk.Frame(body, bg=BG)
+        search.pack(fill='x', pady=10)
+        tk.Label(search, text='Find', bg=BG, fg=MUTED).pack(side='left')
+        self.next_button = button(search, 'Next  F3', self.find)
+        self.next_button.pack(side='right')
+        self.find_entry = tk.Entry(search, bg=FIELD, fg=TEXT, insertbackground=TEXT,
+                                   relief='flat', width=1, exportselection=False)
+        self.find_entry.pack(side='left', fill='x', expand=True, ipady=6, padx=8)
+        self.find_entry.bind('<Return>', self.find)
+        self.text = tk.Text(body, width=1, height=1, wrap='none', undo=True, maxundo=200,
+                            bg=PANEL, fg=TEXT, insertbackground=TEXT, font='TkFixedFont',
+                            padx=10, pady=8, exportselection=False, relief='flat')
+        horizontal = tk.Scrollbar(body, orient='horizontal', command=self.text.xview)
+        vertical = tk.Scrollbar(body, command=self.text.yview)
+        self.text.configure(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
+        horizontal.pack(side='bottom', fill='x')
+        vertical.pack(side='right', fill='y')
+        self.text.pack(fill='both', expand=True)
+        self.text.tag_configure('match', background=GREEN, foreground=BG)
+        self.text.bind('<<Modified>>', self._title)
+        bind_traversal(self.text)
+        window.bind('<F3>', self.find)
+        mac = window.tk.call('tk', 'windowingsystem') == 'aqua'
+        for modifier in ('Control', 'Command') if mac else ('Control',):
+            window.bind(f'<{modifier}-s>', self.save)
+            window.bind(f'<{modifier}-f>', self.focus_find)
+            self.text.bind(f'<{modifier}-f>', self.focus_find)
+        self._title()
+        self.browse(self.directory)
+
+    @property
+    def dirty(self):
+        return self.document is not None and self.text.edit_modified()
+
+    def _title(self, _event=None):
+        name = str(self.document.path) if self.document else 'Choose a text file'
+        if self.dirty:
+            name = '* ' + name
+        self.filename.set(name)
+        self.window.title(f'{name} — {self.project.root.name} — Devtonic Suite')
+
+    def _controls(self):
+        ready = self.document and not self.busy
+        for control in (self.save_button, self.reload_button, self.next_button, self.text):
+            control.configure(state='normal' if ready else 'disabled')
+        self.up_button.configure(state='normal' if self.directory.name and not self.busy else 'disabled')
+        self.open_button.configure(state='normal' if self.entries and not self.busy else 'disabled')
+        self.refresh_button.configure(state='disabled' if self.busy else 'normal')
+
+    def _run(self, operation, action, *args):
+        if self.busy or self.confirming:
+            return
+        self.busy = operation
+        self._controls()
+        self.status.set({'list': 'Reading folder…', 'read': 'Opening…', 'save': 'Saving…'}[operation])
+        Thread(target=_work, args=(self.results, action, args), name='suite-files', daemon=True).start()
+        self.poll = self.window.after(25, self._receive, args[0])
+
+    def _receive(self, target):
+        try:
+            result, error = self.results.get_nowait()
+        except Empty:
+            self.poll = self.window.after(25, self._receive, target)
+            return
+        operation, self.busy, self.poll = self.busy, None, None
+        if error:
+            self.status.set(error)
+        elif operation == 'list':
+            self.directory = target
+            self.location.set(str(Path(self.project.root.name) / target))
+            self.folder.xview_moveto(1)
+            self.entries, limited = result
+            self.items.delete(0, 'end')
+            for name, directory in self.entries:
+                self.items.insert('end', name + '/' if directory else name)
+            if self.entries:
+                self.items.selection_set(0)
+                self.items.activate(0)
+            self.items.focus_set()
+            self.status.set(f'Large folder: checked only the first {MAX_ENTRIES} entries.' if limited
+                            else 'Local files only · Private items and links are hidden · 256 KiB limit')
+        else:
+            unchanged = operation == 'save' and result == self.document
+            self.document = result
+            self.text.configure(state='normal')
+            if operation == 'read':
+                self.text.delete('1.0', 'end')
+                self.text.insert('1.0', result.text)
+                self.text.mark_set('insert', '1.0')
+                self.text.see('1.0')
+                self.text.edit_reset()
+            self.text.edit_separator()
+            self.text.edit_modified(False)
+            self._title()
+            self.text.focus_set()
+            ending = {'\r\n': 'CRLF', '\n': 'LF', '\r': 'CR'}[result.newline]
+            encoding = 'UTF-8 with BOM' if result.encoding == 'utf-8-sig' else 'UTF-8'
+            status = 'Opened' if operation == 'read' else 'No changes' if unchanged else 'Saved'
+            self.status.set(f'{status} · {encoding} · {ending}')
+        self._controls()
+
+    def browse(self, directory):
+        self._run('list', self.project.listing, directory)
+
+    def open_selected(self, _event=None):
+        selected = self.items.curselection()
+        if selected and not self.busy:
+            name, directory = self.entries[selected[0]]
+            path = self.directory / name
+            if directory:
+                self.browse(path)
+            elif self._discard_ok():
+                self._run('read', self.project.read, path)
+        return 'break'
+
+    def reload(self):
+        if self.document and not self.busy and self._discard_ok():
+            self._run('read', self.project.read, self.document.path)
+
+    def save(self, _event=None):
+        if self.document and not self.busy:
+            self._run('save', self.project.save, self.document, self.text.get('1.0', 'end-1c'))
+        return 'break'
+
+    def focus_find(self, _event=None):
+        self.find_entry.focus_set()
+        self.find_entry.selection_range(0, 'end')
+        return 'break'
+
+    def find(self, _event=None):
+        if not self.document or self.busy:
+            return 'break'
+        self.text.tag_remove('match', '1.0', 'end')
+        needle = self.find_entry.get()
+        if not needle:
+            return self.focus_find()
+        length = tk.IntVar(self.window)
+        for start in ('insert', '1.0'):
+            hit = self.text.search(needle, start, stopindex='end-1c', exact=True, count=length)
+            if hit:
+                end = f'{hit}+{length.get()}c'
+                self.text.tag_add('match', hit, end)
+                self.text.mark_set('insert', end)
+                self.text.see(hit)
+                self.status.set('Match' if start == 'insert' else 'Match · Wrapped to start')
+                break
+        else:
+            self.status.set('No match in this file.')
+        return 'break'
+
+    def _discard_ok(self):
+        if self.confirming:
+            return False
+        if not self.dirty:
+            return True
+        self.confirming = True
+        try:
+            return messagebox.askyesno('Unsaved edits', 'Discard unsaved edits? Choose No to keep editing or save first.',
+                                       default='no', parent=self.window)
+        finally:
+            self.confirming = False
+
+    def close(self):
+        if self.busy == 'save':
+            self.status.set('Saving… Wait for the result, then close again.')
+            return False
+        if not self._discard_ok():
+            return False
+        self.window.destroy()
+        return True
+
+    def _retire(self, event):
+        if event.widget is self.window and self.poll is not None:
+            self.window.after_cancel(self.poll)
+            self.poll = None

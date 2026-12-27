@@ -14,7 +14,8 @@ The first milestone is an installable developer preview. A working chat window a
 
 - [ ] Show running and queued work with meaningful, accessible progress, explicit wait states and a separate final reply.
   - Local preview: tested current prompt, text-only elapsed time, session and reply waits, paused follow-ups, stop and route-bound retry with an injected session. Packaged Agent integration is still pending.
-- [ ] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
+- [x] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
+  - Local preview: one existing UTF-8 file at a time, literal in-file Find, explicit save and discard guards. Verified with disposable projects and native Tk on Linux. Packaged cross-platform validation remains separate.
 - [ ] Support project-scoped read and edit tools with explicit approvals, denial, cancellation and review of resulting changes. Never silently enable unrestricted tools.
 - [ ] Add usage and pricing, project progress, file search and per-run Git review; verify the same workflows in packaged builds.
 - [ ] Validate the integrated workspace from a clean installation on each supported OS. Document limitations and migration before recommending replacement of Desktop.

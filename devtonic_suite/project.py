@@ -1,0 +1,312 @@
+"""Bounded local files for an explicitly chosen project. No Tk or agent imports."""
+import codecs
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import secrets
+import stat
+import unicodedata
+
+
+MAX_ENTRIES = 500
+MAX_BYTES = 256 * 1024
+_LIMIT = 'The editor limit is 256 KiB per file.'
+_UNSAFE = 'Choose a regular, non-private file or folder inside this project.'
+_ROOT = 'Choose a trusted local project, not a home, system, private or linked folder.'
+_UNAVAILABLE = 'Cannot access this project item. Check permissions and refresh.'
+_CHANGED = 'File changed or unavailable. Copy your edits before using Reload.'
+
+# Apply the same portable name policy to discovery AND every direct operation.
+_PRIVATE = re.compile(
+    r'(?:^|[. _-])(?:env|envrc|(?:client)?secrets?|credentials?|creds|passwords?|passwd|tokens?|'
+    r'auth|oauth|keys?|keypairs?|keytab|pub|ntuser|appsettings|'
+    r'api[-_ ]?keys?|private[-_ ]?keys?|service[-_ ]?accounts?|id_(?:rsa|dsa|ecdsa|ed25519)|'
+    r'pem|p8|p12|pfx|crt|cer|der|jks|keystore|keychain|gpg|asc|ppk|kdbx|mobileprovision|'
+    r'profiles?|sessions?|history|cookies|wallet|db|sqlite\d*|log)(?:[. _-]|$)')
+_RESERVED = re.compile(r'(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$) *(?:\.|$)')
+_SKIP = {'node_modules', 'venv', '__pycache__', 'appdata', 'library', 'user data', 'hermes',
+         'devtonic.config.json', 'config.yaml', 'config.yml', 'settings.json', 'login data',
+         'local storage', 'ssh', 'aws', 'gnupg', 'authorized_keys', 'known_hosts'}
+_CREDENTIAL = re.compile(
+    r'-----BEGIN [A-Z0-9 ]*(?:PRIVATE|PUBLIC) KEY(?: BLOCK)?-----|\bBearer\s+\S+|'
+    r'\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-\w+)\s+[A-Za-z0-9+/]{12,}|'
+    r'\b(?:sk[-_]|gh[pousr]_|github_pat_|hf_|xox[baprs]-|AIza|AKIA)[\w-]{12,}|'
+    r'(?:api[-_]?key|password|passwd|secret|token|private[-_]?key)["\']?\s*[:=]\s*\S+', re.I)
+
+
+class ProjectError(ValueError):
+    """Only fixed, user-facing messages cross the file boundary."""
+
+
+def _allowed(name):
+    name = unicodedata.normalize('NFKC', name).casefold()
+    return (bool(name) and not name.startswith(('.', ' ')) and not name.endswith(('.', ' '))
+            and name.isprintable() and not any(c in name for c in '/\\:*?"<>|~')
+            and name not in _SKIP and not _RESERVED.match(name)
+            and not _PRIVATE.search(name) and not _CREDENTIAL.search(name))
+
+
+def valid_root(path, home):
+    """Pure policy, before any scan. Do not resolve a link into an allowed path."""
+    if not path.is_absolute() or not path.name or home.is_relative_to(path):
+        return False
+    if path.anchor.startswith(('//', '\\\\')) or '..' in path.parts:
+        return False
+    parts = tuple(p.casefold() for p in path.parts[1:])
+    if parts[0] in {'bin', 'boot', 'dev', 'etc', 'lib', 'lib64', 'opt', 'proc', 'root', 'run',
+                    'sbin', 'srv', 'sys', 'usr', 'system', 'applications', 'windows', 'winnt',
+                    'program files', 'program files (x86)', 'programdata', '$recycle.bin',
+                    'system volume information'}:
+        return False
+    if parts[0] in {'tmp', 'volumes', 'mnt', 'media'} and len(parts) == 1:
+        return False
+    if parts[0] in {'private', 'var'}:
+        # macOS and Unix temporary projects, never the temp container itself.
+        rest = parts[1:] if parts[0] == 'private' else parts
+        if not (rest[:2] == ('var', 'folders') and len(rest) > 5
+                or rest[:2] == ('var', 'tmp') and len(rest) > 2
+                or rest[:1] == ('tmp',) and len(rest) > 1):
+            return False
+    if path.is_relative_to(home):
+        parts = path.relative_to(home).parts
+    elif parts[0] in {'home', 'users', 'documents and settings'}:
+        return False
+    return all(_allowed(part) for part in parts)
+
+
+def _relative(name):
+    path = Path(name)
+    if path.anchor or PureWindowsPath(name).anchor or not all(_allowed(p) for p in path.parts):
+        raise ProjectError(_UNSAFE)
+    return path
+
+
+def _identity(info):
+    return info.st_dev, info.st_ino
+
+
+def _link(info):
+    return (stat.S_ISLNK(info.st_mode) or
+            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _safe(info, device):
+    return (not _link(info) and info.st_dev == device
+            and not getattr(info, 'st_file_attributes', 0) & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)
+            and (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1))
+
+
+@dataclass(frozen=True)
+class Document:
+    path: Path
+    text: str
+    encoding: str
+    newline: str
+    version: tuple
+
+
+def _decode(raw):
+    if len(raw) > MAX_BYTES:
+        raise ProjectError(_LIMIT)
+    encoding = 'utf-8-sig' if raw.startswith(codecs.BOM_UTF8) else 'utf-8'
+    try:
+        text = raw.decode(encoding)
+    except UnicodeDecodeError:
+        raise ProjectError('Open UTF-8 text only. This file is binary or uses another encoding.') from None
+    if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', text) or text.startswith('%PDF-'):
+        raise ProjectError('Binary files are not supported.')
+    if _CREDENTIAL.search(text):
+        raise ProjectError('This looks like private data. Use a separate secure editor.')
+    endings = set(re.findall(r'\r\n?|\n', text))
+    if len(endings) > 1:
+        raise ProjectError('Mixed line endings are not supported.')
+    newline = next(iter(endings), '\n')
+    return text.replace(newline, '\n'), encoding, newline
+
+
+@dataclass(frozen=True)
+class _Folder:
+    path: Path
+    fd: int | None
+
+    def child(self, name):
+        return name if self.fd is not None else self.path / name
+
+    def stat(self, name):
+        return os.stat(self.child(name), dir_fd=self.fd, follow_symlinks=False)
+
+    @contextmanager
+    def stage(self, raw, original):
+        """Keep failed writes off the live file. Clean up only our own inode."""
+        name = '.suite-' + secrets.token_hex(16)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+        created = None
+        fd = os.open(self.child(name), flags, 0o600, dir_fd=self.fd)
+        try:
+            with os.fdopen(fd, 'wb') as file:
+                created = os.fstat(fd)
+                file.write(raw)
+                file.flush()
+                if os.name == 'posix':
+                    if created.st_gid != original.st_gid:
+                        os.fchown(fd, -1, original.st_gid)
+                    os.fchmod(fd, stat.S_IMODE(original.st_mode))
+                os.fsync(fd)
+            yield name, created
+        finally:
+            with suppress(FileNotFoundError):
+                if created is not None and os.path.samestat(created, self.stat(name)):
+                    os.unlink(self.child(name), dir_fd=self.fd)
+
+
+class Project:
+    def __init__(self, root):
+        self.root = Path(root)
+        try:
+            # Use the launch path only to exclude a nonstandard runtime home.
+            # Never probe or resolve the profile itself.
+            runtime = os.getenv('HERMES_HOME')
+            self._profile = Path(os.path.abspath(runtime)) if runtime else None
+            if not valid_root(self.root, Path.home()) or self._in_profile(self.root):
+                raise ProjectError(_ROOT)
+            # Reject linked ancestors as well as a linked final component.
+            for directory in reversed((self.root, *self.root.parents)):
+                info = directory.lstat()
+                if _link(info) or not stat.S_ISDIR(info.st_mode):
+                    raise ProjectError(_ROOT)
+            if not _safe(info, info.st_dev):
+                raise ProjectError(_ROOT)
+            self.identity = _identity(info)
+        except (OSError, RuntimeError, UnicodeError):
+            raise ProjectError(_ROOT) from None
+
+    def _in_profile(self, path):
+        return self._profile is not None and path.is_relative_to(self._profile)
+
+    @contextmanager
+    def _folder(self, relative):
+        # On POSIX pin each directory before descending. On Windows inspect
+        # every component for reparse points; Python has no dir_fd there.
+        if self._in_profile(self.root / relative):
+            raise ProjectError(_UNSAFE)
+        fd = None
+        try:
+            path = Path(self.root.anchor)
+            for name in (*self.root.parts[1:], *relative.parts):
+                path /= name
+                if os.name == 'posix':
+                    new = os.open(name if fd is not None else path,
+                                  os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    if fd is not None:
+                        os.close(fd)
+                    fd = new
+                    info = os.fstat(fd)
+                else:
+                    info = path.lstat()
+                    if _link(info) or not stat.S_ISDIR(info.st_mode):
+                        raise ProjectError(_UNSAFE)
+                if path == self.root and _identity(info) != self.identity:
+                    raise ProjectError('Project changed on disk. Choose the project again.')
+                if path.is_relative_to(self.root) and not _safe(info, self.identity[0]):
+                    raise ProjectError(_UNSAFE)
+            yield _Folder(path, fd)
+        except OSError:
+            raise ProjectError(_UNAVAILABLE) from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def listing(self, directory=Path()):
+        entries = []
+        limited = False
+        with self._folder(_relative(directory)) as folder:
+            with os.scandir(folder.fd if folder.fd is not None else folder.path) as items:
+                for index, item in enumerate(items):
+                    if index == MAX_ENTRIES:
+                        limited = True
+                        break
+                    if not _allowed(item.name) or self._in_profile(folder.path / item.name):
+                        continue
+                    try:
+                        info = folder.stat(item.name)
+                    except OSError:
+                        continue
+                    if _safe(info, self.identity[0]):
+                        entries.append((item.name, stat.S_ISDIR(info.st_mode)))
+        return sorted(entries, key=lambda e: (not e[1], e[0].casefold())), limited
+
+    def read(self, name):
+        path = _relative(name)
+        if not path.name:
+            raise ProjectError(_UNSAFE)
+        with self._folder(path.parent) as folder:
+            original = folder.stat(path.name)
+            if not _safe(original, self.identity[0]) or not stat.S_ISREG(original.st_mode):
+                raise ProjectError(_UNSAFE)
+            if original.st_size > MAX_BYTES:
+                raise ProjectError(_LIMIT)
+            flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+            if os.name == 'posix':
+                flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(folder.child(path.name), flags, dir_fd=folder.fd), 'rb') as file:
+                info = os.fstat(file.fileno())
+                if not os.path.samestat(original, info) or not _safe(info, self.identity[0]):
+                    raise ProjectError(_UNSAFE)
+                raw = file.read(MAX_BYTES + 1)
+                version = _version(info)
+                if _version(os.fstat(file.fileno())) != version or _version(folder.stat(path.name)) != version:
+                    raise ProjectError('File changed during read. Try opening it again.')
+        return Document(path, *_decode(raw), version)
+
+    def _unchanged(self, document):
+        try:
+            if self.read(document.path) == document:
+                return
+        except ProjectError:
+            pass  # A missing, replaced or newly unsafe file is a conflict too.
+        raise ProjectError(_CHANGED)
+
+    def save(self, document, text):
+        """Replace only a previously loaded, still-matching regular file."""
+        if len(text) > MAX_BYTES:
+            raise ProjectError(_LIMIT)
+        if '\r' in text:
+            raise ProjectError('Use plain lines in the editor, without embedded carriage returns.')
+        try:
+            raw = text.replace('\n', document.newline).encode(document.encoding)
+        except UnicodeEncodeError:
+            raise ProjectError('Cannot save this edit as UTF-8.') from None
+        if _decode(raw)[0] != text:
+            raise ProjectError('Cannot preserve the text encoding.')
+        self._unchanged(document)
+        if text == document.text:
+            return document
+        path = document.path
+        with self._folder(path.parent) as folder:
+            info = folder.stat(path.name)
+            if _version(info) != document.version:
+                raise ProjectError(_CHANGED)
+            if not info.st_mode & stat.S_IWUSR or info.st_mode & 0o7000 or (
+                    os.name == 'posix' and info.st_uid != os.geteuid()):
+                raise ProjectError('Save requires a writable file you own, without special mode bits.')
+            with folder.stage(raw, info) as (tmp, written):
+                # Re-walk from the selected root after the slow part. Never
+                # force-save, truncate in place or retry on a stale snapshot.
+                self._unchanged(document)
+                staged = folder.stat(tmp)
+                if (not os.path.samestat(written, staged) or staged.st_nlink != 1
+                        or staged.st_size != len(raw)
+                        or _version(folder.stat(path.name)) != document.version):
+                    raise ProjectError(_CHANGED)
+                os.replace(folder.child(tmp), folder.child(path.name),
+                           src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
+        saved = self.read(path)
+        if saved.text != text or saved.version[:2] != _identity(written):
+            raise ProjectError(_CHANGED)
+        return saved
+
+
+def _version(info):
+    return (*_identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)

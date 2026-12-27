@@ -46,7 +46,12 @@ class WorkspaceTests(unittest.TestCase):
         self.addCleanup(gc.collect)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name)
+        # The system temp directory may itself sit inside a profile or be
+        # symlinked (notably on macOS). Give each case its own resolved home.
+        home = Path(temp.name).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=home))
+        self.path = home / 'project'
+        self.path.mkdir()
         self.agent = Mock()
         self.factory = Mock(return_value=self.agent)
         self.workspace = Workspace(self.factory)
@@ -101,6 +106,29 @@ class WorkspaceTests(unittest.TestCase):
             kind, text = self.result()
             self.assertEqual(kind, 'error')
             self.assertNotIn('private debug data', text)
+
+    @requires_gui
+    def test_gui_rejects_unsafe_projects_without_scanning_or_resetting_chat(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        selected = self.path.resolve() / 'work'
+        selected.mkdir()
+        private = selected / '.hidden'
+        private.mkdir()
+        with patch('os.scandir') as scan, patch.object(Path, 'home', return_value=self.path.resolve()):
+            for path in (self.path.resolve(), private, Path(selected.anchor), selected / 'missing'):
+                ui.choose(path)
+                self.assertIsNone(ui.project)
+                self.assertIn('project', ui.status.get().lower())
+            self.assertEqual(ui.files_button['state'], 'disabled')
+            ui.choose(selected)
+            self.assertEqual(ui.files_button['state'], 'normal')
+            ui.input.insert('1.0', 'draft')
+            ui.choose(private)
+            self.assertEqual(ui.project, selected)
+            self.assertEqual(ui.input.get('1.0', 'end-1c'), 'draft')
+            scan.assert_not_called()
+        self.factory.assert_not_called()
 
     @requires_gui
     def test_gui_first_run_uses_only_explicit_runtime_ids_and_allows_override(self):
@@ -359,6 +387,213 @@ class WorkspaceTests(unittest.TestCase):
 
     def drain_gui(self, ui):
         self.wait_gui(ui, lambda: not ui.workspace.busy)
+
+    def editor_gui(self, ui=None):
+        from devtonic_suite.app import App
+        if ui is None:
+            ui = App(self.window(), self.factory)
+            ui.choose(self.path)
+        (self.path / 'note.txt').write_bytes(b'one.* two.*\r\n')
+        (self.path / 'other.txt').write_bytes(b'new file')
+        (self.path / '.env').write_bytes(b'fixture')
+        ui.files_button.invoke()
+        editor = ui.editor
+        editor.window.withdraw()
+        self.wait_gui(ui, lambda: not editor.busy)
+        return ui, editor
+
+    def open_item(self, ui, name):
+        editor = ui.editor
+        index = editor.items.get(0, 'end').index(name)
+        editor.items.selection_clear(0, 'end')
+        editor.items.selection_set(index)
+        editor.open_button.invoke()
+        self.wait_gui(ui, lambda: not editor.busy)
+
+    @requires_gui
+    def test_gui_browse_find_save_and_reload_without_a_session(self):
+        src = self.path / 'src'
+        src.mkdir()
+        (src / 'empty.txt').touch()
+        ui, ed = self.editor_gui()
+        self.assertTrue(ui.root.bind('<F2>'))
+        self.assertTrue(ed.items.bind('<Return>'))
+        self.assertTrue(ed.text.bind('<Tab>'))
+        self.assertTrue(ed.text.bind('<Control-f>'))
+        self.assertTrue(ed.window.bind('<Control-s>'))
+        self.assertEqual(ed.items.get(0, 'end'), ('src/', 'note.txt', 'other.txt'))
+        self.open_item(ui, 'src/')
+        self.open_item(ui, 'empty.txt')
+        self.assertEqual(ed.document.path, Path('src/empty.txt'))
+        self.assertEqual(ed.text.get('1.0', 'end-1c'), '')
+        ed.up_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.open_item(ui, 'note.txt')
+        self.assertEqual(ed.text.get('1.0', 'end-1c'), 'one.* two.*\n')
+        ed.find_entry.insert(0, '.*')
+        for expected in ('1.3', '1.9', '1.3'):
+            ed.next_button.invoke()
+            start, end = ed.text.tag_ranges('match')
+            self.assertEqual(str(start), expected)
+            self.assertEqual(ed.text.get(start, end), '.*')
+        ed.find_entry.insert('end', 'missing')
+        ed.next_button.invoke()
+        self.assertNotIn('missing', ed.status.get())
+        self.assertIn('No match', ed.status.get())
+        self.assertFalse(ed.text.tag_ranges('match'))
+        ed.text.insert('end', 'local only')
+        ui.root.update()
+        self.assertTrue(ed.dirty)
+        self.assertIn('*', ed.window.title())
+        path = self.path / 'note.txt'
+        self.assertEqual(path.read_bytes(), b'one.* two.*\r\n')
+        ed.save_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertFalse(ed.dirty)
+        self.assertEqual(path.read_bytes(), b'one.* two.*\r\nlocal only')
+        path.write_bytes(b'edited elsewhere')
+        ed.save_button.invoke()  # Even a clean buffer must not imply the disk is current.
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertIn('changed', ed.status.get())
+        ed.reload_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertEqual(ed.text.get('1.0', 'end-1c'), 'edited elsewhere')
+        self.assertNotIn('local only', ui.transcript.get('1.0', 'end'))
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_declined_discards_preserve_file_project_and_chat(self):
+        ui, ed = self.editor_gui()
+        self.open_item(ui, 'note.txt')
+        ed.text.insert('end', 'do not lose')
+        ui.reset()  # New conversation is independent of the project buffer.
+        ui.input.insert('1.0', 'prompt draft')
+        other = self.path / 'second'
+        other.mkdir()
+        with patch('tkinter.messagebox.askyesno', return_value=False) as discard:
+            self.open_item(ui, 'other.txt')
+            ed.reload_button.invoke()
+            ui.choose(other)
+            ui.close_editor()
+            ui.close()
+        self.assertEqual(discard.call_count, 5)
+        self.assertFalse(ui.closing)
+        self.assertIs(ui.editor, ed)
+        self.assertEqual(ui.project, self.path)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'prompt draft')
+        self.assertEqual(ed.document.path, Path('note.txt'))
+        self.assertTrue(ed.text.get('1.0', 'end-1c').endswith('do not lose'))
+        with patch('tkinter.messagebox.askyesno', return_value=True):
+            self.open_item(ui, 'other.txt')
+            self.assertFalse(ed.dirty)
+            self.assertEqual(ed.text.get('1.0', 'end-1c'), 'new file')
+            ed.text.insert('end', 'unsaved')
+            ui.choose(other)
+        self.assertIsNone(ui.editor)
+        self.assertFalse(ed.window.winfo_exists())
+        self.assertEqual(ui.project, other)
+        self.assertEqual((self.path / 'other.txt').read_bytes(), b'new file')
+        self.assertEqual((self.path / 'note.txt').read_bytes(), b'one.* two.*\r\n')
+
+    @requires_gui
+    def test_gui_external_change_and_failed_open_leave_edits_recoverable(self):
+        (self.path / 'binary').write_bytes(b'\x00')
+        ui, ed = self.editor_gui()
+        self.open_item(ui, 'note.txt')
+        ed.text.insert('end', 'mine')
+        path = self.path / 'note.txt'
+        path.write_bytes(b'outside')
+        ed.save_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertIn('changed', ed.status.get())
+        self.assertIn('Reload', ed.status.get())
+        self.assertEqual(path.read_bytes(), b'outside')
+        with patch('tkinter.messagebox.askyesno', return_value=True):
+            self.open_item(ui, 'binary')
+            self.assertIn('binary', ed.status.get().lower())
+            self.assertTrue(ed.dirty)
+            self.assertTrue(ed.text.get('1.0', 'end-1c').endswith('mine'))
+            ed.reload_button.invoke()
+            self.wait_gui(ui, lambda: not ed.busy)
+        self.assertEqual(ed.text.get('1.0', 'end-1c'), 'outside')
+        self.assertFalse(ed.dirty)
+        self.assertNotIn('mine', ui.transcript.get('1.0', 'end'))
+
+    @requires_gui
+    def test_gui_slow_read_is_retired_on_project_switch(self):
+        ui, ed = self.editor_gui()
+        other = self.path / 'second'
+        other.mkdir()
+        (other / 'second.txt').write_bytes(b'new project')
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        read = ed.project.read
+
+        def delayed(name):
+            entered.set()
+            release.wait(4)
+            try:
+                return read(name)
+            finally:
+                done.set()
+
+        with patch.object(ed.project, 'read', side_effect=delayed):
+            try:
+                ed.open_button.invoke()
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(ed.busy)
+                ui.choose(other)
+                self.assertIsNone(ed.poll)
+                ui.files_button.invoke()
+                ui.editor.window.withdraw()
+                self.wait_gui(ui, lambda: not ui.editor.busy)
+                self.open_item(ui, 'second.txt')
+            finally:
+                release.set()
+                self.assertTrue(done.wait(2))
+        ui.root.update()
+        self.assertFalse(ed.window.winfo_exists())
+        self.assertEqual(ui.editor.text.get('1.0', 'end-1c'), 'new project')
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_gui_slow_save_allows_progress_stop_queue_and_no_file_prompt(self):
+        ui, finish = self.queued_gui()
+        ui, ed = self.editor_gui(ui)
+        self.open_item(ui, 'note.txt')
+        ed.text.insert('end', 'local only')
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_sync(_):
+            entered.set()
+            release.wait(4)
+
+        ui.input.insert('1.0', 'draft')
+        with patch('os.fsync', side_effect=slow_sync):
+            try:
+                ed.save_button.invoke()
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(ed.busy)
+                self.assertEqual(ed.text['state'], 'disabled')
+                ui.close_editor()
+                self.assertIs(ui.editor, ed)
+                ui.started_at -= 65
+                self.wait_gui(ui, lambda: '01:' in ui.elapsed.get())
+                ui.stop_button.invoke()
+                finish.set()
+                self.drain_gui(ui)
+                self.assertTrue(ui.workspace.paused)
+                ui.resume_button.invoke()
+                self.drain_gui(ui)
+                self.assertTrue(ed.busy)
+                self.assertEqual(self.agent.ask.call_args_list, [call('wait'), call('later')])
+                self.assertNotIn('local only', ui.transcript.get('1.0', 'end'))
+                self.assertEqual(ui.input.get('1.0', 'end-1c'), 'draft')
+            finally:
+                release.set()
+                finish.set()
+                self.wait_gui(ui, lambda: not ed.busy and not ui.workspace.busy)
+        self.assertFalse(ed.dirty)
+        self.assertTrue((self.path / 'note.txt').read_bytes().endswith(b'local only'))
 
     @requires_gui
     def test_gui_progress_waits_for_session_and_discards_a_stopped_turn(self):

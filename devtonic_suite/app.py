@@ -1,15 +1,15 @@
-"""Native project chat. No local server, WebView or shell subprocess."""
+"""Native project workspace. No local server, WebView or shell subprocess."""
 from pathlib import Path
 from time import monotonic
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 
+from .editor import Editor
+from .project import Project, ProjectError
 from .runtime import agent_missing, id_text, route_defaults, valid_route
+from .widgets import BG, BLUE, FIELD, GREEN, MUTED, PANEL, TEXT, bind_traversal, button
 from .workspace import Workspace, open_session
-
-BG, PANEL, FIELD = '#10141d', '#19202e', '#242e3f'
-TEXT, MUTED, GREEN, BLUE = '#edf2fa', '#acb9cd', '#b6e59e', '#8cbcff'
 
 
 class App:
@@ -18,6 +18,8 @@ class App:
         self.workspace = Workspace(factory)
         self.agent_missing = factory is open_session and agent_missing()
         self.project = None
+        self.files = None
+        self.editor = None
         self.closing = False
         self.confirming_close = False
         root.title('Devtonic Suite')
@@ -42,9 +44,13 @@ class App:
         self.folder_view = tk.Entry(rail, textvariable=self.folder, state='readonly',
                                     readonlybackground=PANEL, fg=TEXT, relief='flat')
         self.folder_view.pack(fill='x', pady=(4, 8))
-        picker = self.button(rail, 'Open folder…', self.pick)
+        picker = button(rail, 'Open folder…', self.pick)
         picker.pack(fill='x')
         self.controls = [picker]
+        self.files_button = button(rail, 'Files & editor  F2', self.show_files)
+        self.files_button.configure(state='disabled')
+        self.files_button.pack(fill='x', pady=(6, 0))
+        root.bind('<F2>', self.show_files)
         validate = (root.register(self.validate_id), '%P')
         for name, variable in [('Provider', self.provider), ('Model', self.model)]:
             self.label(rail, name.upper()).pack(anchor='w', pady=(12, 4))
@@ -56,10 +62,10 @@ class App:
             # Variable traces belong to the interpreter, not the window.
             field.bind('<Destroy>', lambda _, var=variable, name=observer: var.trace_remove('write', name))
         self.label(rail, 'IDs only. Never enter a key here or in chat.', 10).pack(anchor='w', pady=(10, 6))
-        self.setup_button = self.button(rail, 'Agent setup…  F1', self.setup)
+        self.setup_button = button(rail, 'Agent setup…  F1', self.setup)
         self.setup_button.pack(fill='x')
         root.bind('<F1>', self.setup)
-        clear = self.button(rail, 'New conversation', self.reset)
+        clear = button(rail, 'New conversation', self.reset)
         clear.pack(side='bottom', fill='x', pady=6)
         self.controls.append(clear)
 
@@ -74,7 +80,7 @@ class App:
                  font='TkFixedFont').grid(row=0, column=1, sticky='e')
         tk.Label(header, textvariable=self.current, fg=TEXT, bg=BG, width=1,
                  anchor='w').grid(row=1, column=0, sticky='ew')
-        self.retry_button = self.button(header, 'Retry', self.retry)
+        self.retry_button = button(header, 'Retry', self.retry)
         self.retry_button.grid(row=1, column=1, sticky='e')
         root.bind('<Escape>', self.stop)
         bottom = tk.Frame(body, bg=BG)
@@ -86,10 +92,7 @@ class App:
         self.input.bind('<Return>', self.send)
         self.input.bind('<Shift-Return>', lambda event: None)  # Tk inserts the newline
         self.input.bind('<Control-Return>', self.interrupt)
-        self.input.bind('<Tab>', self.traverse)
-        self.input.bind('<Shift-Tab>', lambda event: self.traverse(event, back=True))
-        if root.tk.call('tk', 'windowingsystem') == 'x11':
-            self.input.bind('<ISO_Left_Tab>', lambda event: self.traverse(event, back=True))
+        bind_traversal(self.input)
         if mac:
             self.input.bind('<Command-Return>', self.interrupt)
         self.queue_panel = tk.Frame(bottom, bg=PANEL, padx=8, pady=6)
@@ -97,8 +100,8 @@ class App:
         queue_header.pack(fill='x')
         self.queue_label = self.label(queue_header, '', 10)
         self.queue_label.pack(side='left')
-        self.button(queue_header, 'Remove', self.remove).pack(side='right')
-        self.resume_button = self.button(queue_header, 'Resume queue', self.resume, GREEN)
+        button(queue_header, 'Remove', self.remove).pack(side='right')
+        self.resume_button = button(queue_header, 'Resume queue', self.resume, GREEN)
         self.queued = tk.Listbox(self.queue_panel, height=3, relief='flat', bg=PANEL, fg=TEXT,
                                  highlightthickness=0, exportselection=False,
                                  selectbackground=FIELD, selectforeground=TEXT)
@@ -107,11 +110,11 @@ class App:
         scrollbar.pack(side='right', fill='y')
         self.queued.pack(fill='x', pady=(4, 0))
         self.queued.bind('<Delete>', self.remove)
-        self.submit = self.button(bottom, 'Send', self.send, GREEN)
+        self.submit = button(bottom, 'Send', self.send, GREEN)
         self.submit.pack(side='right')
-        self.stop_button = self.button(bottom, 'Stop (Esc)', self.stop)
+        self.stop_button = button(bottom, 'Stop (Esc)', self.stop)
         self.stop_button.pack(side='right', padx=8)
-        self.interrupt_button = self.button(bottom, 'Interrupt & send', self.interrupt)
+        self.interrupt_button = button(bottom, 'Interrupt & send', self.interrupt)
         shortcut = '⌘' if mac else 'Ctrl'
         self.label(bottom, f'Shift+Enter: new line\n{shortcut}+Enter: interrupt', 9).pack(side='left')
         self.transcript = ScrolledText(body, wrap='word', bg=BG, fg=TEXT, state='disabled',
@@ -126,18 +129,6 @@ class App:
     def label(parent, text, size=9, color=MUTED):
         return tk.Label(parent, text=text, fg=color, bg=parent['bg'], font=('TkDefaultFont', size),
                         justify='left', wraplength=210)
-
-    @staticmethod
-    def button(parent, text, action, color=FIELD):
-        return tk.Button(parent, text=text, command=action, bg=color, fg=TEXT if color == FIELD else BG,
-                         activebackground=BLUE, activeforeground=BG, highlightcolor=BLUE,
-                         padx=14, pady=6, bd=0, relief='flat')
-
-    @staticmethod
-    def traverse(event, back=False):
-        target = event.widget.tk_focusPrev() if back else event.widget.tk_focusNext()
-        target.focus_set()
-        return 'break'
 
     def setup(self, _event=None):
         messagebox.showinfo('Agent setup', (
@@ -179,10 +170,41 @@ class App:
             self.choose(Path(path))
 
     def choose(self, path):
-        self.project = path.resolve()
+        if self.closing or self.confirming_close or self.workspace.busy or self.workspace.pending:
+            return
+        try:
+            files = Project(path)
+        except ProjectError as exc:
+            self.status.set(str(exc))
+            return
+        if not self.close_editor():
+            return
+        self.files = files
+        self.project = files.root
+        self.files_button.configure(state='normal')
         self.folder.set(str(self.project))
         self.folder_view.xview_moveto(1)
         self.reset()
+
+    def show_files(self, _event=None):
+        if self.files is None or self.closing or self.confirming_close:
+            return 'break'
+        if self.editor is None:
+            self.editor = Editor(self.root, self.files)
+            self.editor.window.protocol('WM_DELETE_WINDOW', self.close_editor)
+            self.editor.window.bind('<Escape>', self.stop)
+            self.editor.window.bind('<F1>', self.setup)
+        else:
+            self.editor.window.deiconify()
+            self.editor.window.lift()
+        return 'break'
+
+    def close_editor(self):
+        if self.editor is not None:
+            if not self.editor.close():
+                return False
+            self.editor = None
+        return True
 
     def reset(self):
         self.workspace.reset()
@@ -355,13 +377,15 @@ class App:
     def close(self):
         if self.closing or self.confirming_close:
             return
-        if self.workspace.busy or self.workspace.pending:
-            self.confirming_close = True
-            try:
+        self.confirming_close = True
+        try:
+            if self.workspace.busy or self.workspace.pending:
                 if not messagebox.askyesno('Devtonic Suite', 'Stop work, discard queued prompts and close?'):
                     return
-            finally:
-                self.confirming_close = False
+            if not self.close_editor():
+                return
+        finally:
+            self.confirming_close = False
         self.closing = True
         if self.workspace.busy:
             self.stop()

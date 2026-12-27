@@ -1,6 +1,6 @@
 # Devtonic Suite
 
-A native project chat window with **Devtonic Agent in the same process**. Pick a trusted project, choose a provider and model, and keep a conversation open without starting a CLI, browser server, Electron shell or separate background service.
+A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
 
 This is an **early developer preview**, not a replacement for [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron). It demonstrates a native GUI and an embedded session boundary. It does not bundle an agent, model weights or provider access. For a full editor, dockable panels and downloadable desktop installers, use the Electron app.
 
@@ -26,13 +26,25 @@ Activate the Agent environment with `source .venv/bin/activate` on Linux or macO
 python -m devtonic_suite
 ```
 
-The installed GUI entry point is `devtonic-suite`. The window opens without credentials.
+The installed GUI entry point is `devtonic-suite`. The window opens without credentials. For local editing only, run `python -m devtonic_suite` from the Suite checkout with Python 3.11–3.14 and Tk. Skip Agent setup and go straight to **Open folder** → **Files & editor**.
 
 1. Choose **Agent setup** or press **F1** for the local guide. If the adapter is missing, check that Suite and the matching Agent fork are installed together. Configure provider access in **Agent**, in the profile you use with Suite. The guide doesn't launch anything, change settings or check your account. Never put a key in Suite or in chat.
 2. Use **Open folder** to choose a trusted project. Check the **provider name** and **model ID**. Enter them if blank. You can use **Tab** and **Shift+Tab** to leave the composer and navigate the controls.
 3. Press **Enter** or choose **Send**. Your provider may receive prompt and project data. Local UI does not guarantee local inference.
 
 **Optional launch defaults:** A launcher can supply `DEVTONIC_SUITE_PROVIDER` and `DEVTONIC_SUITE_MODEL` as a pair of public IDs. These are Suite hints, not an account lookup. Missing, malformed or key-like pairs are ignored. Both fields remain editable before sending; Suite neither reads a profile to populate them nor saves edits to Agent.
+
+## Files & editor
+
+1. Choose a trusted **local project folder**, then **Files & editor** (**F2**). The editor opens beside chat in its own window. It works during a turn. Browsing, finding and saving never add file contents to prompts or the transcript.
+2. Select a folder or file and press **Enter**, double-click or choose **Open**. Use **Up** to return toward the project root. **Refresh** updates the list, not the current buffer. Suite checks at most the first 500 entries of one folder at a time and reports truncation.
+3. Use **Ctrl+F** (**⌘+F** on Mac) for a literal, case-sensitive search in the open file. **Enter** in Find or **F3** goes to the next match and wraps. **Tab** and **Shift+Tab** move between controls. **Esc** still stops the chat turn.
+4. An asterisk marks unsaved edits. Choose **Save** (**Ctrl+S** or **⌘+S**) to write. There's no autosave. Opening another file, reloading, changing projects or closing asks before discarding edits. Choose **No** to keep editing or save first. **New conversation** leaves the editor alone.
+5. Save checks for outside changes, including a replacement or deletion. On a conflict, the editor keeps your buffer. Copy edits you want to keep, then choose **Reload** to read the disk version. There is no forced overwrite, automatic merge or background watcher.
+
+This preview edits one existing UTF-8 text file at a time, up to **256 KiB** including the optional BOM. It preserves a consistent LF, CRLF or CR convention and does not add a final newline. It refuses binary data, mixed endings and other encodings. Use a dedicated editor for files with special permissions or metadata.
+
+Suite refuses home and system roots, links, hidden entries, common secret, key and profile paths, and recognizable credential text. These checks can miss disguised secrets or exclude ordinary files. Use only trusted projects without sensitive data. See [file boundaries and save limits](ARCHITECTURE.md#local-files).
 
 ## Chat controls
 
@@ -48,7 +60,7 @@ The installed GUI entry point is `devtonic-suite`. The window opens without cred
 
 `devtonic_suite/app.py` owns the Tk window. `workspace.py` binds one project, model and provider to one session. The agent runs on a background thread; only the GUI thread changes widgets. A queue carries results back. Provider errors are deliberately not copied verbatim into the transcript. Tests inject a local adapter, so they do not spend provider credits.
 
-See the [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md) for the integration and installer checks. This preview does not yet enable agent tools or file editing. Its chat requires the fork's `devtonic.session` module; a checkout without that adapter can still run the UI tests below.
+See the [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md) for the integration and installer checks. Manual editing does not enable agent tools. Chat requires the fork's `devtonic.session` module; a checkout without that adapter can still run the UI tests below.
 
 ## Tests and contributions
 

@@ -1,0 +1,31 @@
+name: Test native workspace
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      SUITE_TEST_GUI: '1'
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Build and install the native preview wheel
+        run: |
+          python -m pip wheel --no-deps . --wheel-dir wheelhouse
+          python -m pip install --no-index --find-links wheelhouse --pre devtonic-suite
+      - name: Test installed app and Tk controls on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -I -m unittest discover -s tests -v
+      - name: Test installed app and Tk controls on macOS and Windows
+        if: runner.os != 'Linux'
+        run: python -I -m unittest discover -s tests -v

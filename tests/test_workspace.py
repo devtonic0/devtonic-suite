@@ -1,0 +1,371 @@
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+from devtonic_suite.workspace import Workspace
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        self.agent = Mock()
+        self.factory = Mock(return_value=self.agent)
+        self.workspace = Workspace(self.factory)
+
+    def result(self):
+        for _ in range(400):
+            event = self.workspace.receive()
+            if event is not None:
+                return event
+            time.sleep(.01)
+        self.fail('agent thread timed out')
+
+    def test_uses_one_session_per_project_provider_and_model(self):
+        self.agent.ask.return_value = 'hello'
+        for prompt in ('one', 'two'):
+            self.workspace.send(self.path, 'model', 'local', prompt)
+            self.assertEqual(self.result(), ('answer', 'hello'))
+        self.factory.assert_called_once_with(project_root=self.path.resolve(), model='model', provider='local')
+        other = self.path / 'second'
+        other.mkdir()
+        self.workspace.send(other, 'model', 'local', 'new')
+        self.result()
+        self.assertEqual(self.factory.call_count, 2)
+        self.workspace.reset()
+        self.workspace.send(other, 'model', 'local', 'new')
+        self.result()
+        self.assertEqual(self.factory.call_count, 3)
+
+    def test_stop_never_delivers_a_late_answer_to_a_new_turn(self):
+        entered, release = threading.Event(), threading.Event()
+        def work(text):
+            entered.set()
+            release.wait(3)
+            return 'late answer'
+        self.agent.ask.side_effect = work
+        self.agent.cancel.side_effect = release.set
+        self.workspace.send(self.path, 'm', 'p', 'wait')
+        self.assertTrue(entered.wait(3))
+        with self.assertRaises(RuntimeError):
+            self.workspace.send(self.path, 'm', 'p', 'overlap')
+        self.workspace.stop()
+        self.assertEqual(self.result()[0], 'stopped')
+        self.agent.cancel.assert_called_once()
+        self.assertFalse(self.workspace.busy)
+
+    def test_invalid_path_raw_provider_errors_and_blank_results(self):
+        with self.assertRaises(ValueError):
+            self.workspace.send(self.path / 'missing', 'm', 'p', 'test')
+        self.agent.ask.side_effect = [ValueError('private debug data'), '']
+        for _ in range(2):
+            self.workspace.send(self.path, 'm', 'p', 'test')
+            kind, text = self.result()
+            self.assertEqual(kind, 'error')
+            self.assertNotIn('private debug data', text)
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_roundtrip(self):
+        import tkinter as tk
+        from devtonic_suite.app import App
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        self.agent.ask.return_value = 'GUI test response'
+        ui = App(root, self.factory)
+        ui.choose(self.path)
+        ui.model.set('test')
+        ui.provider.set('local')
+        ui.input.insert('1.0', 'GUI test question')
+        ui.send()
+        for _ in range(250):
+            root.update()
+            if not ui.workspace.busy:
+                break
+            time.sleep(.01)
+        self.assertIn('GUI test response', ui.transcript.get('1.0','end'))
+        ui.reset()
+        self.assertNotIn('GUI test response', ui.transcript.get('1.0','end'))
+
+    def test_queued_turns_wait_and_keep_their_route(self):
+        ws = self.workspace
+        self.agent.ask.return_value = 'ok'
+        ws.send(self.path, 'm', 'p', 'one')
+        ws.enqueue('  two  ')
+        ws.enqueue('remove me')
+        ws.enqueue('three')
+        ws.remove(1)
+        self.assertEqual(ws.pending, ('two', 'three'))
+        self.assertIsNone(ws.start_next())
+        self.assertEqual(self.result()[0], 'answer')
+        with self.assertRaises(RuntimeError):
+            ws.send(self.path, 'different', 'p', 'bypass queue')
+        for text in ('two', 'three'):
+            self.assertEqual(ws.start_next(), text)
+            self.assertEqual(self.result()[0], 'answer')
+        self.assertIsNone(ws.start_next())
+        self.factory.assert_called_once()
+        self.assertEqual([args[0][0] for args in self.agent.ask.call_args_list], ['one', 'two', 'three'])
+
+    def test_priority_waits_for_cancellation_and_keeps_successful_history(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def work(prompt):
+            if prompt == 'waiting':
+                entered.set()
+                release.wait(4)
+                return 'late reply'
+            return 'answer to ' + prompt
+        self.agent.ask.side_effect = work
+        ws = self.workspace
+        ws.send(self.path, 'm', 'p', 'before')
+        self.assertEqual(self.result()[0], 'answer')
+        ws.send(self.path, 'm', 'p', 'waiting')
+        self.assertTrue(entered.wait(3))
+        ws.enqueue('later')
+        ws.enqueue('urgent', interrupt=True)
+        self.agent.cancel.assert_called_once()
+        self.assertIsNone(ws.start_next())
+        self.assertEqual(ws.pending, ('urgent', 'later'))
+        self.assertIsNone(ws.receive())
+        release.set()
+        self.assertEqual(self.result()[0], 'stopped')
+        for prompt in ('urgent', 'later'):
+            self.assertEqual(ws.start_next(), prompt)
+            self.assertEqual(self.result(), ('answer', 'answer to ' + prompt))
+        self.factory.assert_called_once()
+
+    def test_stop_and_failure_pause_until_resume_or_removal(self):
+        ws = self.workspace
+        self.agent.ask.return_value = 'ok'
+        ws.send(self.path, 'm', 'p', 'one')
+        ws.enqueue('two')
+        ws.stop()
+        self.assertEqual(self.result()[0], 'stopped')
+        self.assertTrue(ws.paused)
+        self.assertIsNone(ws.start_next())
+        self.agent.ask.side_effect = RuntimeError('secret details')
+        self.assertEqual(ws.start_next(resume=True), 'two')
+        ws.enqueue('three')
+        self.assertEqual(self.result()[0], 'error')
+        self.assertTrue(ws.paused)
+        self.assertIsNone(ws.start_next())
+        ws.remove(0)
+        self.assertFalse(ws.paused)
+        self.assertFalse(ws.pending)
+        ws.reset()
+        self.agent.close.assert_called_once()
+
+    def block_turn(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def work(prompt):
+            if prompt == 'wait':
+                entered.set()
+                release.wait(4)
+                return 'late reply'
+            return 'done: ' + prompt
+
+        self.agent.ask.side_effect = work
+        return entered, release
+
+    def test_failed_cancel_holds_priority_and_followups_until_explicit_resume(self):
+        ws = self.workspace
+        entered, release = self.block_turn()
+        self.agent.cancel.side_effect = RuntimeError('private cancel data')
+        ws.send(self.path, 'm', 'p', 'wait')
+        self.assertTrue(entered.wait(3))
+        ws.enqueue('later')
+        ws.enqueue('urgent', interrupt=True)
+        self.assertTrue(ws.stopping)
+        self.assertTrue(ws.paused)
+        self.assertIsNone(ws.start_next(resume=True))
+        self.assertIsNone(ws.receive())
+        with self.assertRaises(ValueError):
+            ws.enqueue('urgent', interrupt=True)
+        self.assertEqual(ws.pending, ('urgent', 'later'))
+        release.set()
+        self.assertEqual(self.result()[0], 'stopped')
+        self.assertIsNone(ws.start_next())
+        ws.remove(0)
+        self.assertIsNone(ws.start_next())
+        self.assertEqual(ws.start_next(resume=True), 'later')
+        self.assertEqual(self.result(), ('answer', 'done: later'))
+        self.assertEqual(self.agent.ask.call_args_list, [call('wait'), call('later')])
+
+    def queued_gui(self):
+        import tkinter as tk
+        from devtonic_suite.app import App
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        root.report_callback_exception = Mock()
+        entered, release = self.block_turn()
+        ui = App(root, self.factory)
+        ui.choose(self.path)
+        ui.model.set('m')
+        ui.provider.set('p')
+        ui.input.insert('1.0', 'wait')
+        ui.send()
+        self.assertTrue(entered.wait(3))
+        ui.input.insert('1.0', 'later')
+        ui.send()
+        return ui, release
+
+    def drain_gui(self, ui):
+        for _ in range(400):
+            ui.root.update()
+            ui.root.report_callback_exception.assert_not_called()
+            if not ui.workspace.busy:
+                return
+            time.sleep(.01)
+        self.fail('queue did not settle')
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_failed_interrupt_clears_accepted_draft_and_holds_queue(self):
+        ui, release = self.queued_gui()
+        self.agent.cancel.side_effect = ValueError('private cancel data')
+        ui.input.insert('1.0', 'urgent')
+        ui.interrupt_button.invoke()
+        self.assertEqual(ui.status.get(), 'Could not cancel. Waiting for the turn to finish…')
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), '')
+        self.assertEqual(ui.workspace.pending, ('urgent', 'later'))
+        release.set()
+        self.drain_gui(ui)
+        self.agent.ask.assert_called_once_with('wait')
+        log = ui.transcript.get('1.0', 'end')
+        self.assertNotIn('private cancel data', log)
+        self.assertNotIn('late reply', log)
+        ui.resume_button.invoke()
+        self.drain_gui(ui)
+        self.assertEqual(self.agent.ask.call_args_list, [call('wait'), call('urgent'), call('later')])
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_failed_stop_waits_without_callback_error(self):
+        ui, release = self.queued_gui()
+        self.agent.cancel.side_effect = RuntimeError('private cancel data')
+        ui.stop_button.invoke()
+        ui.root.report_callback_exception.assert_not_called()
+        self.assertEqual(ui.status.get(), 'Could not cancel. Waiting for the turn to finish…')
+        self.assertTrue(ui.workspace.busy)
+        release.set()
+        self.drain_gui(ui)
+        self.agent.ask.assert_called_once_with('wait')
+        self.assertTrue(ui.workspace.paused)
+        ui.remove()
+        self.assertFalse(ui.workspace.pending)
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_close_waits_even_if_cancel_raises(self):
+        ui, release = self.queued_gui()
+        self.agent.cancel.side_effect = RuntimeError('private cancel data')
+        with patch('devtonic_suite.app.messagebox.askyesno', return_value=True), patch.object(ui.root, 'destroy') as destroy:
+            ui.close()
+            destroy.assert_not_called()
+            self.agent.close.assert_not_called()
+            self.assertEqual(ui.status.get(), 'Could not cancel. Waiting for the turn to finish…')
+            release.set()
+            self.drain_gui(ui)
+            destroy.assert_called_once()
+        self.agent.close.assert_called_once()
+        self.agent.ask.assert_called_once_with('wait')
+        self.assertFalse(ui.workspace.pending)
+
+    def exercise_close_dialog(self, discard):
+        import tkinter as tk
+        ui, release = self.queued_gui()
+
+        def confirm(*args, **kwargs):
+            release.set()
+            # Like askyesno, run Tk's nested loop across the scheduled check.
+            done = tk.BooleanVar(ui.root)
+            ui.root.after(150, done.set, True)
+            ui.root.wait_variable(done)
+            self.agent.ask.assert_called_once_with('wait')
+            self.assertEqual(ui.workspace.pending, ('later',))
+            return discard
+
+        with patch('devtonic_suite.app.messagebox.askyesno', side_effect=confirm), patch.object(ui.root, 'destroy') as destroy:
+            ui.close()
+            self.drain_gui(ui)
+            if discard:
+                destroy.assert_called_once()
+                self.agent.ask.assert_called_once_with('wait')
+            else:
+                destroy.assert_not_called()
+                self.assertEqual(self.agent.ask.call_args_list, [call('wait'), call('later')])
+                self.assertIn('done: later', ui.transcript.get('1.0', 'end'))
+            self.assertFalse(ui.workspace.pending)
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_confirmed_close_never_dispatches_during_dialog(self):
+        self.exercise_close_dialog(discard=True)
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_declined_close_resumes_after_dialog(self):
+        self.exercise_close_dialog(discard=False)
+
+    @unittest.skipUnless(os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'), 'requires a display')
+    def test_gui_interrupt_queue_stop_and_resume(self):
+        import tkinter as tk
+        from devtonic_suite.app import App
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        ui = App(root, self.factory)
+        ui.choose(self.path)
+        ui.model.set('m')
+        ui.provider.set('p')
+        release, started = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        def work(text):
+            if text == 'wait':
+                started.set()
+                release.wait(4)
+                return 'discard this reply'
+            return 'done: ' + text
+        self.agent.ask.side_effect = work
+        self.agent.cancel.side_effect = release.set
+        def submit(text, button):
+            ui.input.insert('1.0', text)
+            button.invoke()
+        def drain():
+            for _ in range(400):
+                root.update()
+                if not ui.workspace.busy:
+                    return
+                time.sleep(.01)
+            self.fail('queue did not settle')
+        submit('wait', ui.submit)
+        self.assertTrue(started.wait(3))
+        self.assertEqual(ui.submit.cget('text'), 'Queue')
+        self.assertEqual(ui.input.cget('state'), 'normal')
+        submit('later', ui.submit)
+        self.assertNotIn('later', ui.transcript.get('1.0', 'end'))
+        submit('first', ui.interrupt_button)
+        ui.input.insert('1.0', 'unsent')
+        drain()
+        log = ui.transcript.get('1.0', 'end')
+        self.assertNotIn('discard this reply', log)
+        self.assertLess(log.index('done: first'), log.index('done: later'))
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'unsent')
+        ui.input.delete('1.0', 'end')
+        started.clear()
+        release.clear()
+        submit('wait', ui.submit)
+        self.assertTrue(started.wait(3))
+        submit('resume me', ui.submit)
+        ui.stop_button.invoke()
+        drain()
+        self.assertTrue(ui.workspace.paused)
+        self.assertEqual(ui.controls[0].cget('state'), 'disabled')
+        ui.resume_button.invoke()
+        drain()
+        self.assertIn('done: resume me', ui.transcript.get('1.0', 'end'))
+        self.assertEqual(ui.controls[0].cget('state'), 'normal')

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Devtonic Suite
+Comment=Native project chat with Devtonic Agent
+Exec=devtonic-suite
+Icon=devtonic-suite
+StartupWMClass=Devtonicsuite
+Terminal=false
+Categories=Development;

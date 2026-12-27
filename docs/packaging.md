@@ -1,0 +1,44 @@
+# Native Suite installers
+
+The **Native Suite installers** workflow builds an unsigned preview on each target OS. Download the matching artifact from a trusted successful Actions run, extract the ZIP and compare the installer's SHA-256 with its adjacent `.sha256` file. Checksums detect corruption; they do not replace publisher signatures. These are CI artifacts, not published releases.
+
+| System | Install and open | Remove |
+| --- | --- | --- |
+| Windows x64 | Run `Devtonic-Suite-…-Setup.exe`. The wizard installs for the current user, adds **Devtonic Suite** to Start and offers a desktop shortcut. | Installed apps → Devtonic Suite → Uninstall |
+| macOS, Apple silicon | Open the DMG, drag **Devtonic Suite.app** to Applications, eject and open the installed copy. | Move the app to Trash |
+| Debian/Ubuntu amd64, glibc 2.34+, X11 or XWayland | From the extracted directory, run `sudo apt install ./devtonic-suite_*.deb`. Open **Devtonic Suite** in the application menu or run `devtonic-suite`. | `sudo apt remove devtonic-suite` |
+
+Windows SmartScreen or macOS Gatekeeper may block unsigned builds. These previews have no Authenticode signature, Developer ID signature or notarization. Follow your organization's policy; don't turn off platform protections.
+
+The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process Devtonic Agent session and its locked core dependencies. Neither an Electron app, separate Agent CLI, gateway nor system Python is required. Opening the app does not download a runtime. It does not include credentials, model weights, provider access, optional provider SDKs or the full Agent distribution. Use a configured, supported provider; the chosen provider can receive messages. The Agent reads its normal profile **on use**. Installation and removal don't migrate or delete profiles.
+
+## Build locally
+
+Use Python 3.12–3.14 and Git on the target OS, plus `dpkg-deb` on Linux, Xcode Command Line Tools and `hdiutil` on macOS, or Inno Setup 6.3+ (`ISCC.exe` on PATH or in the standard location) on Windows. Use a trusted Suite source tree and local checkout of [devtonic0/devtonic-agent](https://github.com/devtonic0/devtonic-agent) with a committed `devtonic/session.py`.
+
+```sh
+python -I -B scripts/build_native.py --agent-dir ../devtonic-agent --agent-sha FULL_REVIEWED_COMMIT_SHA
+```
+
+Replace `FULL_REVIEWED_COMMIT_SHA` with the checkout's 40-character commit ID. For local development only, omitting `--agent-sha` selects that checkout's HEAD. Changes not committed in the Agent checkout are never packaged. Defaults: `--work-dir build/native` (temporary staging and reusable verified downloads), `--output dist/native` (installer and checksum). Choose a short work path on Windows. The builder only targets its host OS and architecture. Build in a clean checkout before distribution.
+
+- The build reads the fork's `pm/lock.json` at the chosen revision. It verifies SHA-256 before unpacking Astral's `python-build-standalone` and `uv`, including on cache hits. It exports the frozen core graph from `uv.lock` and installs only hash-checked binary wheels into the bundled interpreter. The fork's `pm/pip_check.py` permits only lock-approved dependency overrides (currently including Pillow); other incompatibilities stop the build.
+- The fork's `setup.py` intentionally blocks normal wheels. Instead, the builder filters `git archive` to runtime modules, necessary manifests, locales, locks and license. No editable install, copied virtual environment, checkout metadata, profile, skills collection, test server or smoke switch ships. Keep the source allowlists in `scripts/build_native.py` current when adding modules or runtime assets. The payload's `build.json` records the source revision and interpreter.
+- The app runs the bundled interpreter with `-I -B` and disables Agent lazy installs. The launcher resolves Tcl/Tk relative to the payload on Unix. On Windows the pinned Tcl 9 DLLs contain their own script libraries; `pythonw.exe` runs without a console. Generated icons use the locked Pillow wheel.
+
+## Verify and update CI
+
+In **Actions → Native Suite installers → Run workflow**, supply `agent_sha` as the exact reviewed **public** commit containing the adapter. The same required input is available to a calling workflow via `workflow_call`. For a squash merge use the resulting commit, not the feature-branch SHA. Confirm that the commit is accessible without a private token, includes `devtonic/session.py` and has the intended locks. The workflow rejects branches, tags and placeholders, checks out both repositories without retaining credentials, verifies the resolved HEAD and uploads only after the platform's install and smoke pass. Permissions are read-only. The workflow does not publish releases.
+
+Run `python -m unittest discover -s tests -v` for packaging and GUI regressions. CI separately installs the actual output: `dpkg` with an isolated root and a copy of host package metadata, `ditto` from a mounted then ejected DMG, or a silent per-user Setup run with Start shortcut verification. The Linux runner uses Xvfb; macOS and Windows need a graphical session. To repeat the smoke on an **installed copy**, run one of:
+
+```sh
+xvfb-run -a python -I -B scripts/smoke_native.py --install /
+python -I -B scripts/smoke_native.py --install '/Applications/Devtonic Suite.app'
+```
+
+```powershell
+python -I -B scripts/smoke_native.py --install "$env:LOCALAPPDATA\Programs\Devtonic Suite"
+```
+
+For a private Linux install root, replace `/` with the directory containing `opt/` and `usr/`. The harness starts the unmodified launcher and checks it stays running, then uses the installed interpreter and window factory for a hidden GUI test. It uses disposable home, profile and project directories, not provider credentials. A loopback HTTP fixture accepts the second turn only with the first question and answer in history. It holds the next request for **Stop**, then verifies the cancelled exchange never appears in the follow-up and that switching projects clears the transcript and history. The test also checks that Suite, `devtonic.session`, `run_agent`, OpenAI's client and Tk loaded from the installed payload without changing the host session ID. The probe blocks non-loopback Python connections and subprocess launches. This verifies local integration, not real accounts, model quality, signing or store distribution.

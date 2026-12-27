@@ -5,8 +5,8 @@ The first milestone is an installable developer preview. A working chat window a
 ## Installable preview
 
 - [x] Native project picker, provider/model selection, serialized background turns and a queue with remove, interrupt, pause and resume.
-- [ ] Verify a two-turn conversation against the packaged in-process [Agent adapter](https://github.com/devtonic0/devtonic-agent) without a CLI or external daemon. Check cancellation and project changes.
-- [ ] Build and launch a Linux package, a Windows installer and a macOS app from clean runners. Document target architectures, verification and signing status.
+- [x] Verify a two-turn conversation against the packaged in-process [Agent adapter](https://github.com/devtonic0/devtonic-agent) without a CLI or external daemon. The Linux installed-copy test also checks Stop, a follow-up and a project change with a loopback provider.
+- [ ] Build and launch the [native installers](docs/packaging.md) from clean runners: Linux x64 DEB, Windows x64 Setup and macOS arm64 DMG. Require each installed copy to pass the bundled runtime smoke before artifact upload.
 - [ ] Provide first-run provider discovery and a safe handoff for unconfigured profiles. Keep credentials out of the prompt and logs.
 
 ## Workspace

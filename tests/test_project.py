@@ -174,6 +174,42 @@ class ProjectTests(unittest.TestCase):
             with self.subTest(length=len(raw)), self.assertRaises(project.ProjectError):
                 self.files.read('note.txt')
 
+    def test_read_compares_handle_and_path_metadata_with_their_own_snapshots(self):
+        # Windows can report creation time by path and change time via fstat.
+        stat_path = project._Folder.stat
+
+        def path_metadata(folder, name):
+            info = stat_path(folder, name)
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino, st_mode=info.st_mode,
+                                   st_nlink=info.st_nlink, st_size=info.st_size,
+                                   st_mtime_ns=info.st_mtime_ns, st_ctime_ns=1)
+
+        with patch.object(project._Folder, 'stat', path_metadata):
+            doc = self.files.read('note.txt')
+            self.assertEqual(doc.text, 'hello')
+            self.assertEqual(doc.version[-2], 1)
+
+    def test_read_rejects_changes_to_either_snapshot(self):
+        for target in ('path', 'handle'):
+            with self.subTest(target=target):
+                info = self.file.stat()
+                changed = SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino, st_mode=info.st_mode,
+                                          st_nlink=info.st_nlink, st_size=info.st_size,
+                                          st_mtime_ns=info.st_mtime_ns + 1, st_ctime_ns=info.st_ctime_ns)
+                if target == 'path':
+                    guard = patch.object(project._Folder, 'stat', side_effect=[info, changed])
+                else:
+                    real = os.fstat
+                    calls = iter([info, changed])
+
+                    def metadata(fd):
+                        actual = real(fd)
+                        return next(calls, changed) if os.path.samestat(info, actual) else actual
+
+                    guard = patch('os.fstat', metadata)
+                with guard, self.assertRaisesRegex(project.ProjectError, 'changed during read'):
+                    self.files.read('note.txt')
+
     def test_saves_preserve_bom_newlines_and_file_mode_without_adding_a_line(self):
         for encoding in ('utf-8', 'utf-8-sig'):
             for newline in ('\n', '\r\n', '\r'):

@@ -29,7 +29,9 @@ class WorkspaceTests(unittest.TestCase):
         if os.environ.get('DISPLAY') or os.environ.get('SUITE_TEST_GUI'):
             if os.environ.get('CI'):
                 import faulthandler
-                faulthandler.dump_traceback_later(60)
+                # Fail with the active Tk stack instead of silently hanging
+                # until the runner kills the entire job and its diagnostics.
+                faulthandler.dump_traceback_later(120, exit=True)
                 cls.addClassCleanup(faulthandler.cancel_dump_traceback_later)
             import tkinter as tk
             # Cocoa owns one application per process. Keep one interpreter for

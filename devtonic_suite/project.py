@@ -297,8 +297,12 @@ class Project:
                 if not os.path.samestat(original, info) or not _safe(info, self.identity[0]):
                     raise ProjectError(_UNSAFE)
                 raw = file.read(MAX_BYTES + 1)
-                version = _version(info)
-                if _version(os.fstat(file.fileno())) != version or _version(folder.stat(path.name)) != version:
+                # On Windows stat can report creation time as ctime while fstat
+                # reports change time. Compare each source with itself, tied by
+                # samestat above. Save and reload use the path snapshot.
+                version = _version(original)
+                if (_version(os.fstat(file.fileno())) != _version(info)
+                        or _version(folder.stat(path.name)) != version):
                     raise ProjectError('File changed during read. Try opening it again.')
         return Document(path, *_decode(raw), version)
 

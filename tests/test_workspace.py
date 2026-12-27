@@ -1,3 +1,4 @@
+import gc
 import os
 import tempfile
 import threading
@@ -11,6 +12,9 @@ from devtonic_suite.workspace import Workspace
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
+        # Destroyed Tk variables can still be in cycles (e.g. a mocked dialog
+        # retaining its UI). Finalize those here, not on the next agent thread.
+        self.addCleanup(gc.collect)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)

@@ -516,6 +516,15 @@ class WorkspaceTests(unittest.TestCase):
     def drain_gui(self, ui):
         self.wait_gui(ui, lambda: not ui.workspace.busy)
 
+    def map_for_events(self, ui, widget):
+        # Aqua can drop generated events on withdrawn controls. Map just the
+        # target panel off-screen and wait for Tk, not a fixed delay.
+        window = widget.winfo_toplevel()
+        window.overrideredirect(True)
+        window.geometry('+12000+12000')
+        window.deiconify()
+        self.wait_gui(ui, widget.winfo_viewable)
+
     def usage_fixture(self, *, seed=True):
         profile = self.path.parent / 'account'
         profile.mkdir()
@@ -567,6 +576,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('4 calls', panel.summary.get())
         self.assertEqual(len(panel.table.get_children()), 2)
         self.assertNotIn('private', panel.summary.get() + panel.detail.get())
+        self.map_for_events(ui, panel.period)
         with patch('sqlite3.connect') as reload_db, patch('devtonic_suite.prices._catalog', return_value=CATALOG) as catalog:
             panel.find_button.invoke()
             self.wait_gui(ui, lambda: not panel.job.busy)
@@ -749,6 +759,7 @@ class WorkspaceTests(unittest.TestCase):
     @requires_gui
     def test_gui_progress_is_a_separate_stable_project_backlog(self):
         ui, panel = self.backlog_gui()
+        self.map_for_events(ui, panel.order)
         path = self.path / 'devtonic-progress.json'
         self.assertTrue(panel.window.bind('<Control-s>'))
         self.assertTrue(panel.rows.bind('<space>'))
@@ -1120,11 +1131,7 @@ class WorkspaceTests(unittest.TestCase):
         self.drain_gui(ui)
         panel.diff_button.invoke()
         self.assertIn('+first', panel.body.get('1.0', 'end'))
-        # Button keyboard events need a mapped widget. Keep it off-screen.
-        panel.window.overrideredirect(True)
-        panel.window.geometry('730x520+12000+12000')
-        panel.window.deiconify()
-        self.wait_gui(ui, panel.accept_button.winfo_viewable)
+        self.map_for_events(ui, panel.accept_button)
         # Tk can delay the class binding's command until after the selection changes.
         panel.accept_button.event_generate('<<Invoke>>')
         panel.files.current(1)
@@ -1194,6 +1201,7 @@ class WorkspaceTests(unittest.TestCase):
         self.wait_gui(ui, lambda: not panel.job.busy)
         self.assertEqual([r.turn for r in ui.saved_reviews], [2, 1])
         self.assertIn('-reviewed α', panel.body.get('1.0', 'end'))
+        self.map_for_events(ui, panel.history)
         panel.history.current(1)
         panel.history.event_generate('<<ComboboxSelected>>')
         self.assertIn('Turn 1', panel.heading.get())
@@ -1261,6 +1269,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_gui_review_apply_serializes_editor_and_retains_close_guards(self):
         ui, ed, panel = self.file_review()
         self.propose(ui, panel)
+        self.map_for_events(ui, panel.files)
         entered, release = threading.Event(), threading.Event()
         other = self.path / 'other'
         other.mkdir()

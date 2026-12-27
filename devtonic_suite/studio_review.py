@@ -174,13 +174,16 @@ class ReviewController:
             if not _destination(chat):
                 raise ProjectError('Enter an explicit provider and model ID before review.')
             request = Request(chat.project, chat.provider, chat.model, args['draft'], self._documents)
-            if name == 'review.preview':
+            if name == 'review.send' and (args['confirmed'] is not True or request != preview):
+                raise ProjectError('Check the full message and destination in a fresh preview.')
+            try:
                 request.recheck()
+            except ProjectError:
+                self._clear()
+                raise ProjectError('Selected file changed or unavailable. Reload and add the files again.') from None
+            if name == 'review.preview':
                 self._preview = request
             else:
-                if args['confirmed'] is not True or request != preview:
-                    raise ProjectError('Check the full message and destination in a fresh preview.')
-                preview.recheck()
                 chat.send_review(preview)
                 self._scope = _scope(chat)
                 self._sent, self._documents = preview, ()

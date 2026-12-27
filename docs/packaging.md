@@ -4,11 +4,13 @@ The **Native Suite installers** workflow builds an unsigned preview on each targ
 
 | System | Install and open | Remove |
 | --- | --- | --- |
-| Windows x64 | Run `Devtonic-Suite-…-Setup.exe`. The wizard installs for the current user, adds **Devtonic Suite** to Start and offers a desktop shortcut. | Installed apps → Devtonic Suite → Uninstall |
+| Windows x64, WebView2 Runtime | Run `Devtonic-Suite-…-Setup.exe`. The wizard installs for the current user, adds **Devtonic Suite** to Start and offers a desktop shortcut. | Installed apps → Devtonic Suite → Uninstall |
 | macOS, Apple silicon | Open the DMG, drag **Devtonic Suite.app** to Applications, eject and open the installed copy. | Move the app to Trash |
-| Debian/Ubuntu amd64, glibc 2.34+, X11 or XWayland | From the extracted directory, run `sudo apt install ./devtonic-suite_*.deb`. Open **Devtonic Suite** in the application menu or run `devtonic-suite`. | `sudo apt remove devtonic-suite` |
+| Ubuntu 24.04+ / Debian 13 amd64, glibc 2.39+, WebKitGTK 4.1 | From the extracted directory, run `sudo apt install ./devtonic-suite_*.deb` to resolve system libraries. Open **Devtonic Suite** in the application menu or run `devtonic-suite`. | `sudo apt remove devtonic-suite` |
 
 Windows SmartScreen or macOS Gatekeeper may block unsigned builds. These previews have no Authenticode signature, Developer ID signature or notarization. Follow your organization's policy; don't turn off platform protections.
+
+The desktop workspace uses the OS webview and packaged local assets. No Node runtime is installed. If WebView2 is missing on Windows, install Microsoft's Evergreen WebView2 Runtime. To choose the Classic Tk workspace explicitly, start the installed launcher with `DEVTONIC_SUITE_CLASSIC=1`. Both UIs use the same Agent adapter. Existing previews can be upgraded in place; save your work and close Suite before replacing the app.
 
 The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process Devtonic Agent session and its locked core dependencies. Neither an Electron app, separate Agent CLI, gateway nor system Python is required. Opening the app does not download a runtime. It does not include credentials, model weights, provider access, optional provider SDKs or the full Agent distribution. Use a configured, supported provider; the chosen provider can receive messages. The Agent reads its normal profile **on use**. Installation and removal don't migrate or delete profiles.
 
@@ -16,9 +18,12 @@ Use **Agent activity** (F7) to check the installed Agent revision. **Use profile
 
 ## Build locally
 
-Use Python 3.12–3.14 and Git on the target OS, plus `dpkg-deb` on Linux, Xcode Command Line Tools and `hdiutil` on macOS, or Inno Setup 6.3+ (`ISCC.exe` on PATH or in the standard location) on Windows. Use a trusted Suite source tree and local checkout of [devtonic0/devtonic-agent](https://github.com/devtonic0/devtonic-agent) with a committed `devtonic/session.py`.
+Use Node 22 with npm, Python 3.12–3.14 and Git on the target OS, plus `dpkg-deb` on Linux, Xcode Command Line Tools and `hdiutil` on macOS, or Inno Setup 6.3+ (`ISCC.exe` on PATH or in the standard location) on Windows. Use a trusted Suite source tree and local checkout of [devtonic0/devtonic-agent](https://github.com/devtonic0/devtonic-agent) with a committed `devtonic/session.py`.
 
 ```sh
+npm --prefix ui ci --ignore-scripts
+npm --prefix ui test
+npm --prefix ui run build
 python -I -B scripts/build_native.py --agent-dir ../devtonic-agent --agent-sha FULL_REVIEWED_COMMIT_SHA
 ```
 
@@ -26,9 +31,12 @@ Replace `FULL_REVIEWED_COMMIT_SHA` with the checkout's 40-character commit ID. F
 
 - The build reads the fork's `pm/lock.json` at the chosen revision. It verifies SHA-256 before unpacking Astral's `python-build-standalone` and `uv`, including on cache hits. It exports the frozen core graph from `uv.lock` and installs only hash-checked binary wheels into the bundled interpreter. The fork's `pm/pip_check.py` permits only lock-approved dependency overrides (currently including Pillow); other incompatibilities stop the build.
 - The fork's `setup.py` intentionally blocks normal wheels. Instead, the builder filters `git archive` to runtime modules, necessary manifests, locales, locks and license. No editable install, copied virtual environment, checkout metadata, profile, skills collection, test server or smoke switch ships. Keep the source allowlists in `scripts/build_native.py` current when adding modules or runtime assets. The payload's `build.json` records the source revision and interpreter.
+- `ui/build.mjs` creates the offline HTML and third-party license notices from the locked npm tree. Rebuild after renderer changes. The native builder copies only these two outputs; it installs the hash-pinned wxPython and NumPy wheels from `scripts/native/requirements.txt` alongside the Agent closure.
 - The app runs the bundled interpreter with `-I -B` and disables Agent lazy installs. The launcher resolves Tcl/Tk relative to the payload on Unix. On Windows the pinned Tcl 9 DLLs contain their own script libraries; `pythonw.exe` runs without a console. Generated icons use the locked Pillow wheel.
 
 ## Verify and update CI
+
+The external `smoke_studio.py` probe starts the installed webview, exercises actual rendered controls in `smoke_studio.js`, and verifies an Agent round trip and an on-disk progress save. Passing Classic alone is not sufficient. The two probes use separate temporary homes and never use the developer's profile.
 
 Pull requests, pushes to `main` and **Actions → Native Suite installers → Run workflow** all use the same `AGENT_SHA` in `.github/workflows/native.yml`. To update it, review a **public** Agent commit and pin the full merged commit ID in a PR. Confirm that it is accessible without a private token, includes `devtonic/session.py` and has the intended locks. The workflow rejects branches, tags and placeholders, checks out both repositories without retaining credentials, verifies the resolved HEAD and uploads only after the platform's install and smoke pass. Permissions are read-only. The workflow does not publish releases.
 

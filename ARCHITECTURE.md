@@ -1,6 +1,12 @@
 # Native workspace
 
-`devtonic_suite.app.App` creates the Tk window and owns widget state. The main thread accepts prompts, renders the queue and reads completed results via `after`. It never waits synchronously for a provider response.
+Native installers start `devtonic_suite.desktop.Desktop`, a wx frame around the system webview. `ui/` adapts the sidebar, dock, CSS, icons, Markdown styling and editor conventions from [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron/tree/1aaffbb645112f0e248d3f72d85a67a46c09d6f4) under the same MIT license. React owns view state, not filesystem or provider access. The dock stores only layout metadata, theme and sidebar preference. Reset and undo use fresh layout trees; project switches remount the entire workspace. `devtonic_suite.app.App` is the Classic Tk fallback and Python wheel entry point. Its widget-specific details below apply to Classic.
+
+## Renderer boundary
+
+The launcher loads only the installed `ui/index.html`. The host blocks subsequent navigation, downloads and new windows, and injects a per-window capability only into that document. Its CSP permits the exact hashed bundle, inline styles and embedded fonts/images. WebKit's wx `RunScriptAsync` wrapper requires `unsafe-eval`; no external scripts, frames, attribute scripts or network connections are allowed. Markdown is sanitized with a restricted tag list, without images or link targets. This boundary assumes a trusted, unmodified installation and is not an OS sandbox.
+
+`studio.py` validates message envelopes; the panel controllers validate actions and arguments. Requests include a workspace generation so late actions cannot target a different project. Only a native directory dialog can choose the root. The GUI thread handles native prompts, dirty/write guards and message delivery. A serialized worker owns project documents, reviews, chat sessions and progress revisions; long provider calls run through `Workspace`, and the explicit pricing lookup runs independently against a snapshot. Results cross back as JSON. No general file, process or credential API is exposed. The controls for unsaved edits, review consent and provider selection are safety checks for a trusted user, not security against a compromised renderer.
 
 ## First run
 

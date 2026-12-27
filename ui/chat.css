@@ -2,7 +2,10 @@
 .suite-chat { position:relative; min-height:0 }
 .suite-chat .chat-meta { flex:none }
 .suite-chat .chat-meta .icon-action { flex:none }
-.suite-chat .chat-meta .session-select { text-overflow:ellipsis }
+.suite-chat .session-picker { min-width:0; position:relative; display:flex; align-items:center }
+.suite-chat .session-picker svg { position:absolute; right:4px; pointer-events:none; color:var(--dim) }
+.suite-chat .chat-meta .session-select { -webkit-appearance:none; appearance:none; text-overflow:ellipsis; padding-right:22px; max-width:100%; border-radius:6px }
+.suite-chat .chat-meta .session-select:enabled:hover { background:var(--hover) }
 .suite-chat .dot { flex:none }
 .suite-chat .dot.attention { background:var(--warn) }
 .suite-chat .chat-scroll { min-height:0; overscroll-behavior:contain }

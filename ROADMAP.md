@@ -12,6 +12,8 @@ The first milestone is an installable developer preview. A working chat window a
 
 ## Workspace
 
+- [x] Bring the Desktop sidebar, dock, light/dark themes, pane movement, command finder and CodeMirror editor to the native system webview. Keep the Tk fallback for Classic users.
+
 - [ ] Show running and queued work with meaningful, accessible progress, explicit wait states and a separate final reply.
   - F7 reports the bundled Agent revision, current turn, elapsed time and queued work. Tests cover paused follow-ups, stop and route-bound retry. No remote worker or tool-event stream yet.
 - [x] Add keyboard panel navigation, a collapsible sidebar, a resizable chat/editor split and independent in-memory chats with separate routes, drafts and sessions.

@@ -18,9 +18,11 @@
     await wait('workspace', () => q('.chat-input') && q('.ft-item[data-path="hello.py"]'));
     if (q('.conversation').getBoundingClientRect().right > q('.studio-code').getBoundingClientRect().left + 1)
       throw Error('overlapping panels');
+    const compact = !!q('.rail.compact');
     q('.identity button').click();
-    await wait('collapse', () => q('.rail.compact'));
+    await wait('toggle sidebar', () => !!q('.rail.compact') !== compact);
     q('.identity button').click();
+    await wait('restore sidebar', () => !!q('.rail.compact') === compact);
     q('[title="Switch to light theme"]').click();
     await wait('light', () => document.documentElement.dataset.theme === 'light');
     q('[title="Switch to dark theme"]').click();
@@ -34,6 +36,15 @@
     await wait('restore', () => !q('.dock-mbox-show') && q('.conversation')?.offsetWidth);
     panel('usage');
     await wait('usage', () => q('.dt-usage .du-find'));
+    panel('notes');
+    await wait('notes', () => q('.studio-notes textarea'));
+    input(q('.studio-notes textarea'), '**Local note**<img src="x" onerror="window.unsafe=true">');
+    q('.studio-notes .tb-btn').click();
+    await wait('sanitized preview', () => q('.note-preview strong')?.textContent === 'Local note');
+    if (q('.note-preview img') || window.unsafe) throw Error('unsafe Markdown');
+    q('.studio-notes .tb-btn').click();
+    await wait('edit note', () => q('.studio-notes textarea'));
+    input(q('.studio-notes textarea'), '');
     panel('code');
     await wait('preserved buffer', () => q('.cm-editor')?.offsetWidth && q('.cm-editor').textContent.includes('greeting'));
     panel('progress');
@@ -47,16 +58,32 @@
     panel('code');
     q('.composer [aria-label="Use profile model"]').click();
     await wait('public route', () => q('.chat-model')?.textContent.includes('suite-loopback'));
+    input(q('.chat-input'), 'Inspect this file');
+    panel('review');
+    const reviewButton = label => Array.from(document.querySelectorAll('.suite-review button'))
+      .find(button => button.textContent.trim() === label && !button.disabled);
+    await wait('select file', () => reviewButton('Add open file'));
+    reviewButton('Add open file').click();
+    await wait('review selection', () => reviewButton('Preview prompt'));
+    reviewButton('Preview prompt').click();
+    await wait('review consent', () => q('.sr-message')?.textContent.includes('greeting') && q('.sr-primary')?.disabled);
+    if (!q('.composer .send-btn').disabled) throw Error('chat unlocked during file preview');
+    reviewButton('Cancel').click();
+    await wait('cancel without sending', () => !q('.sr-message') && !q('.composer .send-btn').disabled);
+    panel('code');
     input(q('.chat-input'), 'Remember a color.');
     await wait('composer', () => !q('.composer .send-btn').disabled);
     q('.composer .send-btn').click();
     await wait('Agent reply', () => q('.chat-scroll')?.textContent.includes('Cobalt.'));
+    input(q('.chat-input'), 'An unsent draft');
     q('[aria-label="New chat"]').click();
-    await wait('new chat', () => q('.session-select')?.options.length === 2 && !q('.chat-scroll').textContent.includes('Cobalt.'));
+    await wait('new chat', () => q('.session-select')?.options.length === 2 && !q('.chat-input').value
+      && !q('.chat-scroll').textContent.includes('Cobalt.'));
     const select = q('.session-select');
     select.selectedIndex = 0;
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    await wait('restore chat', () => q('.chat-scroll').textContent.includes('Cobalt.'));
+    await wait('restore chat', () => q('.chat-scroll').textContent.includes('Cobalt.') && q('.chat-input').value === 'An unsent draft');
+    input(q('.chat-input'), '');
     document.title = 'probe: passed';
   } catch (error) {
     document.title = `probe: failed ${error.message}`;

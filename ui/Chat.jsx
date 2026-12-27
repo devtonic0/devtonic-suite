@@ -142,6 +142,7 @@ async function copyText(text, button) {
     field.className = 'chat-copy-target';
     button.closest('.suite-chat').append(field);
     try {
+      field.focus({ preventScroll: true });
       field.select();
       return document.execCommand('copy');
     } catch {
@@ -153,8 +154,7 @@ async function copyText(text, button) {
   }
 }
 
-function Message({ who, text }) {
-  const { notify } = useStudio();
+const Message = React.memo(function Message({ who, text, notify }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -176,7 +176,7 @@ function Message({ who, text }) {
     </div>
     <Markdown className="bubble" text={text} />
   </div>;
-}
+});
 
 function Welcome({ suggest }) {
   const { state: { project }, pick } = useStudio();
@@ -208,7 +208,7 @@ function Activity({ chat }) {
 }
 
 function Transcript({ suggest }) {
-  const { state: { chat, review }, act } = useStudio();
+  const { state: { chat, review }, act, notify } = useStudio();
   const scroll = useRef(null);
   const follow = useRef(true);
   const pin = () => {
@@ -221,12 +221,13 @@ function Transcript({ suggest }) {
     observer.observe(scroll.current);
     return () => observer.disconnect();
   }, []);
+  useLayoutEffect(() => { follow.current = true; }, [chat.turn]);
   useLayoutEffect(pin, [chat.messages.length, chat.busy, chat.canRetry]);
   return <div className="chat-scroll" ref={scroll} onScroll={({ currentTarget: el }) => {
     if (el.clientHeight) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   }}>
     {!chat.messages.length && <Welcome suggest={suggest} />}
-    {chat.messages.map((message, index) => <Message key={index} {...message} />)}
+    {chat.messages.map((message, index) => <Message key={index} {...message} notify={notify} />)}
     {chat.busy && <Activity key={chat.turn} chat={chat} />}
     {chat.canRetry && <button className="tb-btn chat-retry" disabled={review.locked}
       onClick={() => act('chat.retry', destination(chat))} title="Retry the last prompt without resuming the queue">
@@ -284,10 +285,13 @@ function ChatHeader({ hasDraft }) {
     act('chat.close', scope(chat));
   }
   return <div className="chat-meta">
-    <select className="session-select" aria-label="Conversation" value={chat.id} disabled={disabled}
-      onChange={e => act('chat.select', { ...scope(chat), target: Number(e.target.value) })}>
-      {chat.chats.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-    </select>
+    <span className="session-picker">
+      <select className="session-select" aria-label="Conversation" value={chat.id} disabled={disabled}
+        onChange={e => act('chat.select', { ...scope(chat), target: Number(e.target.value) })}>
+        {chat.chats.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+      <ChevronDown size={14} aria-hidden />
+    </span>
     <button className="icon-action" aria-label="New chat" disabled={disabled || full}
       title={full ? 'Close a chat first (eight open)' : 'New chat'} onClick={() => act('chat.new', scope(chat))}>
       <MessageSquarePlus />

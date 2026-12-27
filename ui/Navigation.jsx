@@ -20,7 +20,10 @@ export function PanelLabel({ id, label }) {
 }
 
 export default function Navigation({ tabs, open, drag, project, actions, theme, toggleTheme, active, busy }) {
-  const [compact, setCompact] = useState(() => preference('compact') === '1');
+  const [compact, setCompact] = useState(() => {
+    const saved = preference('compact');
+    return saved == null ? window.innerWidth <= 1100 : saved === '1';
+  });
   const [mode, setMode] = useState('');
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -49,13 +52,13 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
   }, [index, query, mode]);
   useEffect(() => { preference('compact', compact ? '1' : '0'); }, [compact]);
   const items = [
-    ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id)]),
+    ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id), id === 'chat' ? 'Chat' : '']),
     [FolderOpen, 'Open folder…', actions.pick],
     [FileCode2, 'Quick open file', actions.quick],
     [Search, 'Search project', actions.search],
     [PanelsTopLeft, 'Reset workspace layout', actions.reset],
     [theme === 'dark' ? Sun : Moon, `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, toggleTheme],
-  ].filter(([, label]) => label.toLowerCase().includes(query.trim().toLowerCase()));
+  ].filter(([, label, , alias]) => `${label} ${alias || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
   function choose(i) {
     if (!items[i]) return;
     dialog.current.close();

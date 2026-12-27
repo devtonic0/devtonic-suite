@@ -217,13 +217,12 @@ class StudioReviewTests(unittest.TestCase):
         replace()
         with self.assertRaises(ProjectError):
             self.act('preview', draft=self.draft, dirty=False)
-        self.assertIsNone(self.state()['preview'])
-        self.act('cancel')
+        self.assertFalse(self.state()['preview'] or self.state()['files'])
         self.preview(self.first, self.second)
         replace()
         with self.assertRaises(ProjectError):
             self.send()
-        self.assertIsNone(self.state()['preview'])
+        self.assertFalse(self.state()['preview'] or self.state()['files'])
         self.factory.assert_not_called()
 
     def test_consent_cannot_survive_changed_draft_recipient_session_or_dirty_code(self):

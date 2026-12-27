@@ -2,17 +2,25 @@
 
 A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
 
-This is an **early developer preview**, not a replacement for [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron). Standalone installers bundle Python, Tk and the Agent runtime, but no credentials, model weights or provider access. Chat and Code share a resizable workspace. The Electron app still has more panels, tools and worker features.
+The **third developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include provider credentials or model weights. This is not full Desktop feature parity: there is no terminal, Git integration, external worker management or connected accounts in Suite.
 
-![Chat alongside a project text search and the matching line in the native editor](docs/images/workspace.png)
+![Hermes alongside a syntax-highlighted Python file in the installed Suite workspace](docs/images/studio.png)
 
-*Installed Linux preview. Disposable project and local loopback conversation, not a live provider.*
+*Installed Linux preview with a disposable project. [Previous workspace](docs/images/workspace.png).*
 
 ## Platforms
 
-The [native installer workflow](https://github.com/devtonic0/devtonic-suite/actions/workflows/native.yml) targets **Windows x64** (Setup.exe), **macOS on Apple silicon** (DMG) and **Debian/Ubuntu x64** (DEB). Download only an artifact from a trusted, successful run. Each platform must install the package and pass a two-turn chat check with a local test provider before uploading its artifact. These preview builds are unsigned and not notarized. See [installation, verification and removal](docs/packaging.md).
+The [native installer workflow](https://github.com/devtonic0/devtonic-suite/actions/workflows/native.yml) targets **Windows x64** with WebView2 (Setup.exe), **macOS on Apple silicon** with WKWebView (DMG) and **Ubuntu 24.04+ / Debian 13 x64** with WebKitGTK 4.1 (DEB). Download only an artifact from a trusted successful run. CI installs each package and drives both the default workspace and Classic with a local test provider before upload. Preview builds are unsigned and not notarized. See [installation, verification and removal](docs/packaging.md).
 
-## Setup from source
+## Desktop workspace
+
+Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes. Only visual preferences are stored when the system webview allows it.
+
+**Hermes** keeps independent drafts and conversations. **Code** uses CodeMirror 6. **Map** browses the same project files by folder. **Notes** is an in-memory Markdown scratchpad; adding a note to a draft does not send it. **Agents** shows the current chat's activity. **Progress** is a separate, explicitly saved project checklist. **Usage** and **Review** are opt-in. Choose **Settings** to enter public provider/model IDs or load the profile model; configure credentials in Agent, never in the chat.
+
+## Setup from source (Classic)
+
+Use the [native build instructions](docs/packaging.md#build-locally) for the Desktop-style UI. A Python wheel or `python -m devtonic_suite` runs Classic. Set `DEVTONIC_SUITE_CLASSIC=1` to use Classic from a native installer without uninstalling anything.
 
 For chat, use [uv](https://docs.astral.sh/uv/) and Python 3.14 with Tk support. Use a separate test profile. The matching [Devtonic Agent fork](https://github.com/devtonic0/devtonic-agent) must provide the `devtonic.session` adapter; upstream Hermes alone does not provide that module. Use the fork's frozen dependency graph rather than a plain pip install of the agent.
 
@@ -47,7 +55,7 @@ On macOS use **⌘** in place of **Ctrl**. The panel finder lists actions availa
 | Ctrl+K | Find a panel or action. Type to filter, use arrows and Enter to open, Esc to cancel. |
 | Ctrl+B | Hide or restore the sidebar. |
 | Ctrl+T | New chat in the current project. Switch chats with the toolbar picker. |
-| F2 / Shift+F2 | Show Code, or open a separate editor window if none is open. |
+| F1 / F2 | Help / Code. Classic also supports Shift+F2 for a separate editor. |
 | Ctrl+P | Quick Open by partial relative path, ignoring case. |
 | Ctrl+Shift+F | Search the saved text of project files for a literal, case-sensitive phrase. |
 | F4 / F5 / F6 | Profile usage, project progress, file review. |
@@ -57,13 +65,13 @@ The Agent panel reports this chat's work, not other processes. It never lists pr
 
 ## Files & editor
 
-1. Choose a trusted **local project folder**, then **Code** (**F2**). Drag the divider to resize. In a narrow window Code temporarily replaces chat. **Chat** or **Hide code** returns to chat without losing edits. Use **Close editor** in the panel finder to release the buffer. Browsing, finding and saving never add file contents to prompts or the transcript.
-2. Select a folder or file and press **Enter**, double-click or choose **Open**. Use **Up** to return toward the project root. **Refresh** updates the list, not the current buffer. Suite checks at most the first 500 entries of one folder at a time and reports truncation.
-3. Use **Ctrl+F** (**⌘+F** on Mac) for a literal, case-sensitive search in the open file. **Enter** in Find or **F3** goes to the next match and wraps. **Tab** and **Shift+Tab** move between controls. **Esc** still stops the chat turn.
-4. An asterisk marks unsaved edits. Choose **Save** (**Ctrl+S** or **⌘+S**) to write. There's no autosave. Opening another file, reloading, changing projects or closing asks before discarding edits. Choose **No** to keep editing or save first. **New chat** leaves the editor alone.
+1. Choose a trusted **local project folder**, then **Code** (**F2**). Drag the divider to resize or maximize a pane for a narrow window. Browsing, finding and saving never add file contents to prompts or the transcript.
+2. Expand a directory and click a file to open it. **Refresh** updates the list, not the current buffer. Suite checks at most the first 500 entries of one folder at a time and reports truncation.
+3. Use **Ctrl+F** (**⌘+F** on Mac) for search in the open file. **F3** goes to the next match and wraps.
+4. A dot marks unsaved edits. Choose **Save** (**Ctrl+S** or **⌘+S**) to write. There's no autosave. Opening another file, reloading, changing projects or closing asks before discarding edits. Choose **No** to keep editing or save first. **New chat** leaves the editor alone.
 5. Save checks for outside changes, including a replacement or deletion. On a conflict, the editor keeps your buffer. Copy edits you want to keep, then choose **Reload** to read the disk version. There is no forced overwrite, automatic merge or background watcher.
 
-Use **Search** or **Quick Open**, enter a query and press Enter. Open a result to jump to the matching line. Searches are local and on demand: no index, no unsaved changes and no network traffic. They skip generated folders and stop at 200 results, 2,000 files, 200 folders, 12 levels or 32 MiB of normalized text. Partial results are labeled. Change the query or press **Stop** to cancel.
+Use **Search** or **Quick Open**, enter a query and press Enter. Open a result to jump to the matching line. Searches are local and on demand: no index, no unsaved changes and no network traffic. They skip generated folders and stop at 200 results, 2,000 files, 200 folders, 12 levels or 32 MiB of normalized text. Partial results are labeled. Changing or clearing the query retires old results.
 
 This preview edits one existing UTF-8 text file at a time, up to **256 KiB** including the optional BOM. It preserves a consistent LF, CRLF or CR convention and does not add a final newline. It refuses binary data, mixed endings and other encodings. Use a dedicated editor for files with special permissions or metadata.
 
@@ -76,7 +84,7 @@ Ordinary chat stays text-only. A file review is a **separate, one-time message**
 1. Finish chat and clear the queue. Set the provider and model, then write a draft in chat **without pressing Enter**. Open a saved text file in **Code** (F2). Press **F6** from chat or the editor and choose **Add open file**. Repeat for other files, or select one and choose **Remove**. Browsing and opening files never add them automatically.
 2. Choose **Preview prompt**. Check the provider and model, instructions, your draft, every relative path and the full file text. This is the message Suite gives Agent, not a preview of the provider's internal request. Agent controls the endpoint. If anything is sensitive or unexpected, **Cancel**. Otherwise check **I checked the full contents and destination**, then **Send once**. Suite checks the saved versions again. A changed file needs a fresh review. File reviews can't be queued or retried with **Retry**.
 3. Treat the answer as untrusted. Select a proposal, then **Show diff**. **Reject** drops just that change. **Accept & save** writes just that file, checks the result and updates a matching clean editor. A conflict or a failed verification isn't a successful save: check the file on disk. There is no force option. Malformed or unsafe responses are discarded in full.
-4. **Cancel** or **Esc** in Review drops remaining proposals or stops an active review. Closing Review also discards pending decisions. This cannot recall a sent request or undo earlier approvals. Once a save begins, wait for verification. Plain prompts queued during review are separate; finish the decisions before resuming the queue.
+4. **Cancel** or **Esc** in Review drops remaining proposals or stops an active review. Closing Review also discards pending decisions. This cannot recall a sent request or undo earlier approvals. Once a save begins, wait for verification. Resolve or cancel the review before sending another chat message.
 5. Under **Verified saves**, choose the turn and file. **Saved diff** compares the file as sent with the verified result, including if you already had local changes before sending. **Compare now** compares that result with the current file on disk. Neither uses Git HEAD, the index or unsaved editor text. The last 20 verified file changes stay in that chat's memory, even if you close Review. Closing that chat, changing projects or exiting clears them.
 
 Use up to four files, each up to 32 KiB of normalized UTF-8 text and 1,024 line breaks, and an 8 KiB draft. The editor guards still apply. No Progress files, new paths, deletes or renames. Secret filters are extra checks, not a guarantee. **Accept & save is Linux-only** in this preview and refuses files with extended attributes or ACLs. Other platforms can preview and reject, not apply. See [review limits](ARCHITECTURE.md#confirmed-file-review).
@@ -85,7 +93,7 @@ Use up to four files, each up to 32 KiB of normalized UTF-8 text and 1,024 line 
 
 Choose **Open folder** → **Progress**. This is the project's backlog, not a plan for the current prompt. A new conversation leaves it alone. Suite never creates items from chat or sends this list to the agent.
 
-- Enter a title and press **Enter** to add it. Select a row and press **Space** to toggle completion. Type a replacement title and choose **Rename selected** to change it. **Remove** asks first.
+- Enter a title and press **Enter** to add it. Toggle the checkbox to change completion. Use the pencil to edit the title. **Remove** asks first.
 - Choose **Original order**, **Unfinished first** or **Completed first**. **Hide completed** removes a finished item from view immediately. Neither control changes the file order. The completed count includes hidden items.
 - **Save** (**Ctrl+S** or **⌘+S**) writes `devtonic-progress.json` at the project root. Add, rename or clear a pending title first. There is no autosave. The file is ordinary project text: review it before sharing the project or committing it to version control.
 - Closing, switching projects or choosing **Reload** prompts before discarding work. If the file was changed, created or deleted elsewhere, Save refuses to overwrite it. Keep a copy of your edits before reloading. Unknown formats cannot be edited from Progress.
@@ -94,7 +102,7 @@ Use up to 1,000 single-line titles of 240 characters each, within the editor's 2
 
 ## Profile usage (F4)
 
-1. Open **Usage** and check the displayed runtime profile path. Choose **Load usage** to read accounting counters from that profile's `state.db`. This is **all projects**, not just the open folder or current model. To choose a different profile, launch Suite with an absolute `HERMES_HOME`. No database is created and no chat text, settings or diagnostic logs are collected.
+1. Open **Usage** and choose **Load usage** to read accounting counters from the selected Agent profile's `state.db`. This is **all projects**, not just the open folder or current model. To choose a different profile, launch Suite with an absolute `HERMES_HOME`. No database is created and no chat text, settings or diagnostic logs are collected.
 2. Compare **Today** or the last **7**, **14** or **30** local calendar days. Select a model for fresh input, output, cache reads, cache writes and auxiliary calls. **By day** groups by session start. **Refresh** takes another snapshot; switching ranges does not. *Unavailable* is a read problem, not an empty report. `—` indicates a missing count or inapplicable amount; `+` marks an incomplete count.
 3. Optional: **Find prices** downloads the public [models.dev catalog](https://models.dev/api.json) without signing in. Suite matches provider and model IDs locally. It sends no IDs, prompts, usage or profile information. These are current base rates, not historical prices, account discounts or tiered rates. A failed or unmatched lookup keeps previous prices.
 4. To work offline or override a listed rate, select a model, enter USD **per million tokens** in the relevant fields and choose **Apply rates**. Blank falls back to the listed rate; `0` explicitly prices that bucket at zero. Recorded charges and recorded estimates take priority. An unpriced amount is **Unknown**, not free. **Partial** totals omit unknowns. `≈` includes estimates, not an invoice.
@@ -112,7 +120,7 @@ Use up to 1,000 single-line titles of 240 characters each, within the editor's 2
 
 ## Design and roadmap
 
-`devtonic_suite/app.py` owns the Tk window. `workspace.py` binds one project, model and provider to one session. The agent runs on a background thread; only the GUI thread changes widgets. A queue carries results back. Provider errors are deliberately not copied verbatim into the transcript. Tests inject a local adapter, so they do not spend provider credits.
+`devtonic_suite/desktop.py` hosts the offline UI. `studio.py` routes requests to Python controllers. `app.py` owns the Classic Tk window. Both use `workspace.py` to bind one project, model and provider to one session. The Agent runs on a background thread. Provider errors are not copied verbatim into the transcript. Tests do not spend provider credits.
 
 See the [architecture](ARCHITECTURE.md) and [roadmap](ROADMAP.md) for the integration and installer checks. Manual editing does not enable agent tools. Chat requires the fork's `devtonic.session` module; a checkout without that adapter can still run the UI tests below.
 

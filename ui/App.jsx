@@ -8,6 +8,7 @@ import { UpdateProvider } from './AppUpdates.jsx';
 import Setup from './Setup.jsx';
 import Chat, { Agents, ModelSettings } from './Chat.jsx';
 import Code from './Code.jsx';
+import Git from './Git.jsx';
 import Review from './Review.jsx';
 import { Usage, Progress } from './Insights.jsx';
 import { Notes, MapPanel, Help } from './Panels.jsx';
@@ -33,7 +34,7 @@ function ProgressLabel() {
 const TABS = {};
 for (const [id, label, Component] of [
   ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
-  ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
+  ['git', 'Git', Git], ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
   ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],
 ]) {
   const permanent = id === 'chat' || id === 'code';
@@ -79,7 +80,7 @@ function useGuards(call, notify) {
   return { ...flags, markDirty, markWriting, guards: ref };
 }
 
-const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks' };
+const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks', F8: 'git' };
 export default function App({ state, request }) {
   const dockRef = useRef(null);
   const [initialLayout] = useState(() => restoreLayout(preference('layout'), Object.keys(TABS)));
@@ -154,6 +155,9 @@ export default function App({ state, request }) {
       if (event.ctrlKey || event.metaKey) {
         if (key === 'p' && !event.shiftKey) codeAction('quick-open');
         else if (key === 'f' && event.shiftKey) codeAction('search');
+        else if (key === '`' && !event.shiftKey) {
+          if (!event.repeat) act('ui.terminal');
+        }
         else if (key === 't' && !event.shiftKey) {
           if (!event.repeat) act('chat.new', { id: state.chat.id, version: state.chat.version }).then(ok => { if (ok) openTab('chat'); });
         } else return;
@@ -205,6 +209,7 @@ export default function App({ state, request }) {
     <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
         theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick,
+          terminal: () => act('ui.terminal'), reveal: () => act('ui.reveal'),
           quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
       <main className="workbench"><div className="workspace-host">
         <VisibleTabs.Provider value={active}>

@@ -2,6 +2,8 @@
 .studio .rail .dot { flex:none; margin-left:auto }
 .studio .rail .project-switch { min-width:0 }
 .rail .identity button { flex:none }
+.studio a[data-external] { cursor:pointer; text-decoration:underline; text-underline-offset:3px }
+.studio a:not([data-external]) { color:inherit }
 .studio .workspace-notice { top:auto; bottom:24px; max-width:95%; white-space:normal; overflow-wrap:anywhere }
 .studio .panel-label .guard-close { display:flex; padding:2px; border:0; background:none; color:var(--dim); border-radius:4px }
 .studio .guard-close:hover { color:var(--text); background:var(--hover) }

@@ -11,6 +11,7 @@ from threading import Thread
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
+from .desktop_actions import open_action, valid_action
 from .home import current_profile, notify_started, startup_signal
 from .profile import agent_revision
 from .setup import Setup
@@ -236,6 +237,19 @@ class Desktop:
             return
         if self.signing_in is not None or (name.startswith('setup.') and name != 'setup.catalog' and self.writing):
             self.reply(id=request.id, error='Finish the current action first.')
+            return
+        if valid_action(name, args):
+            if self.pending or self.writing:
+                self.reply(id=request.id, error='Finish the current action first.')
+                return
+            self.modal = True
+            try:
+                opened = open_action(name, args, self.worker.studio.project, self.confirm, self.wx.LaunchDefaultBrowser)
+                self.reply(id=request.id, data=opened)
+            except Exception as error:
+                self.reply(id=request.id, error=public_error(error))
+            finally:
+                self.modal = False
             return
         if name == 'setup.codex':
             self.setup.cancel.clear()

@@ -5,11 +5,13 @@ import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
+from .desktop_actions import valid_action
 from .profile import _unique
 from .project import Project, ProjectError
 from .setup import valid_request
 from .studio_chat import ChatController
 from .studio_files import FilesController
+from .studio_git import GitController
 from .studio_insights import InsightsController
 from .studio_review import ReviewController
 
@@ -46,6 +48,8 @@ def decode(raw, token):
                 or not all(type(data[k]) is int and 0 <= data[k] < 2**53 for k in ('id', 'epoch'))
                 or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
                 or not (valid_request(data['name'], data['args'])
+                        or valid_action(data['name'], data['args'])
+                        or data['name'] in ('git.status', 'git.diff')
                         or (data['name'] == 'app.updates' and len(raw) <= 512
                             and data['args'].keys() == {'action'}
                             and data['args']['action'] in ('status', 'check', 'enable', 'disable'))
@@ -77,6 +81,7 @@ class Studio:
     def _bind(self, project):
         self.project = project
         self.files = FilesController(project)
+        self.git = GitController(project)
         self.insights = InsightsController(project)
         self.review = ReviewController()
 
@@ -117,6 +122,8 @@ class Studio:
             return self.chat.handle(name, args)
         if name.startswith('files.'):
             return self.files.handle(name, args)
+        if name in ('git.status', 'git.diff'):
+            return self.git.handle(name, args)
         if name.startswith(('usage.', 'progress.')):
             return self.insights.handle(name, args)
         if name.startswith('review.'):

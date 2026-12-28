@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen,
-  MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Settings2, Sun, Waypoints, X } from 'lucide-react';
+  GitBranch, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Settings2, SquareTerminal, Sun, Waypoints, X } from 'lucide-react';
 import { DragDropDiv } from 'rc-dock';
 import logo from './logo-small.png';
 import { preference } from './bridge.js';
@@ -8,10 +8,10 @@ import { UpdateIndicator } from './AppUpdates.jsx';
 
 const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
   progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
-  settings: Settings2, help: CircleHelp };
+  git: GitBranch, settings: Settings2, help: CircleHelp };
 const groups = {
   Workspace: ['chat', 'tasks', 'code', 'review'],
-  Project: ['progress', 'notes', 'map'],
+  Project: ['git', 'progress', 'notes', 'map'],
   Account: ['usage'],
 };
 
@@ -57,6 +57,8 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
     ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id)]),
     [Settings2, 'Set up a provider or model…', () => window.dispatchEvent(new Event('studio:setup')), 'Codex · API key · Local'],
     [FolderOpen, 'Open folder…', actions.pick],
+    [FolderOpen, 'Reveal project in file manager', actions.reveal],
+    [SquareTerminal, 'Open system terminal', actions.terminal, 'Ctrl `'],
     [FileCode2, 'Quick open file', actions.quick],
     [Search, 'Search project', actions.search],
     [PanelsTopLeft, 'Reset workspace layout', actions.reset],
@@ -87,7 +89,13 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
       <FolderOpen /><span>{project || 'Open folder…'}</span><ChevronDown />
     </button>
     <button className="find" title="Find a panel (Ctrl+K)" onClick={() => show('panels')}><Search />All panels<kbd>Ctrl K</kbd></button>
-    <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <section key={group}><h2>{group}</h2>{ids.map(link)}</section>)}</nav>
+    <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <section key={group}>
+      <h2>{group}</h2>{ids.map(link)}
+      {group === 'Project' && <button disabled={!project} title="Open system terminal in this folder (Ctrl+`)"
+        aria-label="Open system terminal" onClick={actions.terminal}>
+        <span className="panel-label"><SquareTerminal aria-hidden />Terminal ↗</span>
+      </button>}
+    </section>)}</nav>
     <footer>
       <UpdateIndicator onOpen={() => open('settings')} />
       {link('settings')}

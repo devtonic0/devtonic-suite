@@ -14,8 +14,8 @@ The first milestone is an installable developer preview. A working chat window a
 
 - [x] Bring the Desktop sidebar, dock, light/dark themes, pane movement, command finder and CodeMirror editor to the native system webview. Keep the Tk fallback for Classic users.
 
-- [ ] Show running and queued work with meaningful, accessible progress, explicit wait states and a separate final reply.
-  - F7 reports the bundled Agent revision, current turn, elapsed time and queued work. Tests cover paused follow-ups, stop and route-bound retry. No remote worker or tool-event stream yet.
+- [x] Show running and queued work with meaningful, accessible progress, explicit wait states and a separate final reply.
+  - F7 shows live activity, elapsed time, route and queue. The installed probe holds a turn, edits and moves waiting messages, removes them, checks the reply and restores drafts by chat. No remote worker or tool-event stream yet.
 - [x] Add keyboard panel navigation, a collapsible sidebar, a resizable chat/editor split and independent in-memory chats with separate routes, drafts and sessions.
 - [x] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
   - One UTF-8 file at a time, explicit save and discard guards. The desktop editor also has project-scoped recent files, reveal-by-path, go to line and word wrap.
@@ -26,8 +26,10 @@ The first milestone is an installable developer preview. A working chat window a
 - [x] Add project Progress with stable completed-item views and explicit, conflict-checked saves.
   - Local preview: Linux Tk and disposable project files. This backlog is independent of current-turn progress.
 - [x] Add bounded, on-demand project text search and Quick Open, including fresh validation before jumping to a result.
-- [ ] Add per-run Git review. Verify usage and project progress in native packaged builds.
-  - F6 stores verified per-turn file diffs separately from current disk comparisons. It does not scan repositories, inspect HEAD or the index, or attribute unrelated changes.
+- [x] Add a project map with search, focus, zoom and return, plus split Markdown notes.
+- [x] Verify usage counters and project progress in the installed desktop with a loopback provider and a disposable project.
+- [ ] Attribute Git changes to specific runs. F8 shows current staged, unstaged and untracked changes. F6 stores verified per-turn saves but does not attribute other edits.
+- [ ] Add a docked terminal and external worker management. The desktop currently opens a separate system terminal after confirmation.
 - [ ] Validate the integrated workspace from a clean installation on each supported OS. Document limitations and migration before recommending replacement of Desktop.
 
 Mark a milestone complete only when its tests and user-visible result are verified. Note anything requiring a separate decision, such as code-signing credentials, rather than weakening platform protections.

@@ -69,7 +69,16 @@ def probe(payload):
     project.mkdir()
     (project / 'hello.py').write_text('greeting = "Hello"\n', encoding='utf-8')
     script = Path(__file__).with_suffix('.js').read_text(encoding='utf-8')
-    with ThreadingHTTPServer(('127.0.0.1', 0), helpers['Loopback']) as server:
+    release = threading.Event()
+
+    class QueuedTurn(helpers['Loopback']):
+        def complete(self, index, body):
+            if not release.wait(45):
+                self.send_error(408, 'Queue probe not completed')
+                return
+            super().complete(index, body)
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), QueuedTurn) as server:
         server.requests = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         endpoint = f'http://127.0.0.1:{server.server_port}/v1'
@@ -90,7 +99,10 @@ def probe(payload):
             if title.startswith('probe:'):
                 print(title, flush=True)
                 results.append(title)
+                if title == 'probe: Agent reply':
+                    release.set()
                 if title.startswith(('probe: passed', 'probe: failed')):
+                    release.set()
                     wx.CallAfter(window.frame.Close, True)
 
         def start():
@@ -122,7 +134,7 @@ def probe(payload):
         totals = read_usage(usage_path()).report(7).total
         if totals.buckets != (17, 4, 0, 0) or totals.calls != 1:
             raise RuntimeError(f'Unexpected installed usage counters: {totals.buckets}, {totals.calls}')
-        print('Installed webview passed: private setup, model lists, editor, Usage, Progress, Agent and chats.')
+        print('Installed webview passed: setup, updates, editor, Git, Map, Notes, Usage, Progress, queue and chats.')
 
 
 if __name__ == '__main__':

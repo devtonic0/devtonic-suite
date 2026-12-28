@@ -1,9 +1,10 @@
 """Run only against disposable user data. No installer is opened."""
 import hashlib
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from devtonic_suite import update_install as install
 
@@ -37,6 +38,45 @@ class InstallTests(unittest.TestCase):
         self.assertIsNone(self.lease().file)
         b.close()
         self.assertIsNotNone(self.lease().file)
+
+    @unittest.skipIf(install.os.name == 'nt', 'Windows Setup is per user')
+    def test_install_lease_spans_user_homes_and_is_scoped_to_the_bundle(self):
+        other = self.folder / 'other'
+        (other / '.devtonic').mkdir(parents=True, mode=0o700)
+        a = self.lease()
+        with patch.object(Path, 'home', return_value=other):
+            b = self.lease()
+            self.assertIsNotNone(b.file)
+            self.assertFalse(a.last())
+            a.close()
+            self.assertTrue(b.last())
+        self.assertIsNone(self.lease().file)
+        separate = install.register(other)
+        self.addCleanup(separate.close)
+        self.assertTrue(separate.last())
+
+    @unittest.skipIf(install.os.name == 'nt', 'POSIX descriptor handoff')
+    def test_helper_holds_install_exclusion_after_parent_closes(self):
+        lease = self.lease()
+        self.assertTrue(lease.last())
+        reader, writer = install.os.pipe()
+        with install.os.fdopen(reader, 'r') as pipe, install.os.fdopen(writer, 'w') as release:
+            with install.subprocess.Popen(['/bin/sh', '-c', 'read line <&2'], stdin=lease.file, stderr=pipe) as child:
+                try:
+                    lease.close()
+                    self.assertIsNone(self.lease().file)
+                finally:
+                    release.close()
+                    child.wait(timeout=5)
+        self.assertIsNotNone(self.lease().file)
+
+    @unittest.skipIf(install.os.name == 'nt', 'POSIX directory lock')
+    def test_rejects_symlinked_installation(self):
+        alias = self.folder / 'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        lease = install.register(alias)
+        self.addCleanup(lease.close)
+        self.assertIsNone(lease.file)
 
     def test_no_install_from_changed_cache_or_missing_lock(self):
         with patch.object(install.subprocess, 'Popen') as spawn:
@@ -72,6 +112,22 @@ class InstallTests(unittest.TestCase):
             spawn.assert_not_called()
         b.close()
 
+    def test_classic_only_completes_pending_install_on_confirmed_close(self):
+        launcher = Path(__file__).resolve().parents[1] / 'scripts/native/launch.py'
+        main = runpy.run_path(str(launcher))['main']
+        window = Mock(closing=False)
+        self.enterContext(patch.dict(main.__globals__, ROOT=self.root, create_window=lambda: window))
+        self.enterContext(patch.dict(install.os.environ, DEVTONIC_SUITE_CLASSIC='1'))
+        updater = self.enterContext(patch('devtonic_suite.updates.Updater')).return_value
+        main()
+        updater.finish.assert_not_called()
+        window.closing = True
+        main()
+        updater.start.assert_not_called()
+        updater.finish.assert_called_once()
+        self.assertIsNone(updater.finish.call_args.args[0].file)
+
+    @unittest.skipUnless(install.os.name == 'nt', 'Windows uses a per-user lock file')
     def test_symlinked_lock_is_refused(self):
         try:
             (self.home / 'windows.lock').symlink_to(self.file)

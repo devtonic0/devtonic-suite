@@ -9,37 +9,58 @@ from . import home
 from .project import ProjectError
 
 
+class _Bundle:
+    """A directory descriptor can be inherited by the installer but not read as a file."""
+    def __init__(self, root):
+        self.fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def fileno(self):
+        return self.fd
+
+    def close(self):
+        os.close(self.fd)
+
+
 class _Lease:
     def __init__(self):
         self.file = None
         self.slot = None
 
-    def join(self):
+    def join(self, root):
+        if os.name != 'nt':
+            # The same /opt directory or Mac bundle can be in use by several
+            # OS accounts. Never replace it based on one user's profile lock.
+            import fcntl
+            self.file = _Bundle(root)
+            fcntl.flock(self.file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if not os.path.samestat(root.lstat(), os.fstat(self.file.fileno())):
+                raise OSError('Installation changed')
+            return
+        # Windows Setup installs per user. Hold one byte per window so the
+        # final window can claim the complete range without blocking shutdown.
+        import msvcrt
         lock = Path.home() / '.devtonic' / 'windows.lock'
         home._check(lock.parent, directory=True)
         try:
             home._check(lock)
         except FileNotFoundError:
-            lock.touch(mode=0o600, exist_ok=False)
+            try:
+                lock.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass  # Another window won first launch. Check its file below.
         home._check(lock)
         self.file = lock.open('r+b', buffering=0)
         if not os.path.samestat(lock.lstat(), os.fstat(self.file.fileno())):
             raise OSError('Window lease changed')
-        if os.name == 'nt':
-            # msvcrt only offers exclusive byte ranges. Each process holds one
-            # byte; the last to quit can claim the entire range without waiting.
-            import msvcrt
-            for slot in range(256):
-                self.file.seek(slot)
-                try:
-                    msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
-                except OSError:
-                    continue
-                self.slot = slot
-                return
-            raise OSError('No available window lease')
-        import fcntl
-        fcntl.flock(self.file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        for slot in range(256):
+            self.file.seek(slot)
+            try:
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                continue
+            self.slot = slot
+            return
+        raise OSError('No available window lease')
 
     def last(self):
         if self.file is None:
@@ -68,7 +89,7 @@ def register(root):
     """Keep new windows out of an in-progress installation."""
     lease = _Lease()
     try:
-        lease.join()
+        lease.join(root)
     except (ProjectError, OSError):
         lease.close()
     return lease

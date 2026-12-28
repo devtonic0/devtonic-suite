@@ -20,7 +20,9 @@ The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process De
 
 Starting with preview 5, the installed desktop checks this repository's public `update.json` on startup and every six hours. No GitHub credentials or project data are needed. The host authenticates the manifest with its pinned Ed25519 public key, checks the version and platform, and verifies the selected file's SHA-256 and size. Downloads and preferences live in `~/.devtonic/updates`, shared by profiles. This is independent of provider access.
 
-In **Settings → App updates**, use **Check now** or switch automatic updates off. A manual check while off can download the installer but won't apply it. A ready update waits for the last desktop window to quit normally. Save work, quit all windows and let installation finish before reopening. Linux uses the system authorization prompt. macOS requires a writable Applications folder. Windows runs the per-user installer. If the OS blocks the upgrade, use the manual instructions above. Classic and source installations do not start background checks.
+In **Settings → App updates**, use **Check now** or switch automatic updates off. A manual check while off can download the installer but won't apply it. A verified update is shared between your profile windows. Classic does not start checks or downloads, but it can finish a pending update if it's the last window you close normally. Source installs do not self-update.
+
+Save work, quit all windows and let installation finish before reopening. Linux uses the system authorization prompt. macOS requires a writable Applications folder. Another account using a shared Linux or Mac installation can delay the update. Windows runs the per-user installer. If an installation was cancelled, select **Check now** to retry. If the OS blocks the upgrade, use the manual instructions above.
 
 ## Build locally
 

@@ -228,7 +228,8 @@ class UpdateTests(unittest.TestCase):
             updater = self.service()
             self.assertNotIn('private', json.dumps(self.phase(updater, 'error')))
             updater.finish(self.lease, self.install)
-            self.assertFalse(list(self.cache.iterdir()))
+            self.assertEqual({p.name for p in self.cache.iterdir()}, {'.lock', 'pending.json'})
+            self.assertNotEqual(json.loads((self.cache / 'pending.json').read_bytes())['phase'], 'ready')
         self.install.assert_not_called()
 
     def test_manual_check_while_disabled_persists_across_profiles_enable_rechecks_and_reuses(self):
@@ -330,6 +331,188 @@ class UpdateTests(unittest.TestCase):
         updater.finish(self.lease, self.install)
         self.install.assert_called_once()
 
+    def test_last_window_reverifies_shared_offer_without_network_or_own_check(self):
+        from devtonic_suite import update_install
+
+        first, last = self.service(), self.service(False)
+        a, b = update_install.register(self.root), update_install.register(self.root)
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        self.phase(first)
+        with patch.object(update_install.subprocess, 'Popen') as spawn:
+            first.finish(a)
+            spawn.assert_not_called()
+        a.close()
+        self.verify.reset_mock()
+        last.finish(b, self.install)
+        self.install.assert_called_once_with(self.root, self.cache / NAME, DIGEST, VERSION, b,
+                                             '0.1.0a9', b64encode(self.replies[FEED]).decode())
+        self.verify.assert_called_once_with(json.dumps(manifest(), indent=2).encode(), SIGNATURE)
+        self.assertEqual(self.urls, [FEED, ASSET])
+
+    def test_pending_is_private_and_rejects_bad_signature_schema_target_and_replay(self):
+        first = self.service()
+        self.phase(first)
+        pending = self.cache / 'pending.json'
+        original = pending.read_bytes()
+        if os.name == 'posix':
+            self.assertFalse(pending.stat().st_mode & 0o077)
+            pending.chmod(0o644)
+            self.service(False).finish(self.lease, self.install)
+            pending.chmod(0o600)
+        self.verify.return_value = False
+        first.finish(self.lease, self.install)
+        self.verify.return_value = True
+        for raw in (b'{}', b'x' * 200000, b'{"phase":"ready",' + original[1:],
+                    json.dumps(json.loads(original) | {'path': str(self.cache / NAME)}).encode()):
+            pending.write_bytes(raw)
+            self.service(False).finish(self.lease, self.install)
+        pending.write_bytes(original)
+        self.target.return_value = 'win32-x64'
+        self.build.write_text(json.dumps(self.metadata | {'target': 'win32-x64'}))
+        self.service(False).finish(self.lease, self.install)
+        self.target.return_value = 'linux-x64'
+        for version in (VERSION, '1.0.0'):
+            self.build.write_text(json.dumps(self.metadata | {'suite': version}))
+            self.service(False).finish(self.lease, self.install)
+        self.install.assert_not_called()
+
+    def test_pending_rejects_links_even_when_contents_are_valid(self):
+        self.phase(self.service())
+        pending, other = self.cache / 'pending.json', self.user / 'outside'
+        pending.rename(other)
+        try:
+            pending.symlink_to(other)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        self.service(False).finish(self.lease, self.install)
+        pending.unlink()
+        os.link(other, pending)
+        self.service(False).finish(self.lease, self.install)
+        self.install.assert_not_called()
+
+    def test_disable_then_enable_needs_fresh_verification_and_invalid_check_revokes_all_windows(self):
+        first = self.service()
+        self.phase(first)
+        other = self.service(False)
+        other.action('disable')
+        other.action('enable')
+        first.finish(self.lease, self.install)
+        self.service(False).finish(self.lease, self.install)
+        renewed = self.service()
+        self.phase(renewed)
+        self.replies[FEED] = b'{}'
+        self.phase(self.service(), 'error')
+        renewed.finish(self.lease, self.install)
+        self.service(False).finish(self.lease, self.install)
+        self.install.assert_not_called()
+
+    def test_disconnected_window_can_install_but_refused_attempt_needs_check_now(self):
+        self.phase(self.service())
+        self.replies[FEED] = Mock(side_effect=OSError('Network unreachable'))
+        other = self.service()
+        self.phase(other)
+        self.install.return_value = True
+        other.finish(self.lease, self.install)
+        self.install.assert_called_once()
+        self.replies[FEED] = envelope(manifest())
+        reopened = self.service()
+        self.assertIn('Check now', self.phase(reopened, 'error')['message'])
+        reopened.finish(self.lease, self.install)
+        self.install.assert_called_once()
+        retry = self.service()
+        self.phase(retry, 'error')
+        retry.action('check')
+        self.phase(retry)
+        retry.finish(self.lease, self.install)
+        self.assertEqual(self.install.call_count, 2)
+
+    def test_new_authenticated_check_repairs_a_bad_attempted_signature(self):
+        initial = self.service()
+        self.phase(initial)
+        self.install.return_value = True
+        initial.finish(self.lease, self.install)
+        path = self.cache / 'pending.json'
+        record = json.loads(path.read_bytes())
+        self.assertEqual(record['phase'], 'attempted')
+        record['feed'] = b64encode(envelope(manifest(), b'!' * 64)).decode()
+        path.write_text(json.dumps(record))
+
+        def verify(payload, signature):
+            if signature != SIGNATURE:
+                raise RuntimeError('signature rejected by verifier')
+            return True
+
+        self.verify.side_effect = verify
+        self.service(False).finish(self.lease, self.install)
+        self.install.assert_called_once()
+        fresh = self.service()
+        self.phase(fresh)
+        fresh.finish(self.lease, self.install)
+        self.assertEqual(self.install.call_count, 2)
+
+    def test_no_wait_for_blocked_refresh_and_no_exit_download(self):
+        self.phase(self.service())
+        started, release = Event(), Event()
+
+        def blocked():
+            started.set()
+            release.wait(3)
+            return response(b'{}')
+
+        self.replies[FEED] = blocked
+        last = self.service()
+        self.addCleanup(release.set)
+        self.assertTrue(started.wait(3))
+        last.finish(self.lease, self.install)
+        self.install.assert_called_once()
+        self.assertTrue(last._thread.is_alive())
+        self.assertEqual(self.urls, [FEED, ASSET, FEED])
+
+    def test_only_final_lease_records_failed_helper_start_even_offline(self):
+        from devtonic_suite import update_install
+
+        updater = self.service()
+        self.phase(updater)
+        lease = update_install.register(self.root)
+        self.addCleanup(lease.close)
+        with patch.object(update_install.subprocess, 'Popen', side_effect=OSError), \
+                patch.object(update_install.sys, 'platform', 'darwin'):
+            updater.finish(lease)
+        lease.close()
+        self.replies[FEED] = Mock(side_effect=ConnectionError())
+        reopened = self.service()
+        self.assertIn('Check now', self.phase(reopened, 'error')['message'])
+        reopened.finish(self.lease, self.install)
+        self.install.assert_not_called()
+
+    def test_bounded_cache_preserves_pending_and_protects_newer_against_late_download(self):
+        started, release = Event(), Event()
+
+        def blocked():
+            started.set()
+            release.wait(3)
+            return response(BODY)
+
+        self.replies[ASSET] = blocked
+        slow = self.service()
+        self.addCleanup(release.set)
+        self.assertTrue(started.wait(3))
+        for n in range(11, 16):
+            version = f'0.1.0a{n}'
+            name = NAME.replace(VERSION, version)
+            self.replies[FEED] = envelope(manifest(version, name))
+            self.replies[ASSET.replace(VERSION, version)] = BODY
+            self.phase(self.service())
+        release.set()
+        self.phase(slow, 'error')
+        self.assertFalse((self.cache / NAME).exists())
+        last = self.service()
+        self.phase(last)
+        self.assertLessEqual(len(list(self.cache.glob('*.deb'))), 3)
+        last.finish(self.lease, self.install)
+        self.assertEqual(self.install.call_args.args[1], self.cache / name)
+
     def test_parallel_windows_do_not_share_partial_files_and_exit_rehashes(self):
         barrier = Barrier(2, timeout=3)
 
@@ -341,7 +524,7 @@ class UpdateTests(unittest.TestCase):
         first, second = self.service(), self.service()
         for updater in (first, second):
             self.phase(updater)
-        self.assertEqual(list(self.cache.iterdir()), [self.cache / NAME])
+        self.assertEqual({p.name for p in self.cache.iterdir()}, {NAME, '.lock', 'pending.json'})
         (self.cache / NAME).write_bytes(b'x' * len(BODY))
         first.finish(self.lease, self.install)
         second.finish(None, self.install)
@@ -354,7 +537,11 @@ class UpdateTests(unittest.TestCase):
             self.cache.symlink_to(outside, target_is_directory=True)
         except OSError:
             self.skipTest('symlinks unavailable')
-        self.phase(self.service(), 'error')
+        # An invalid cache sets the error synchronously, before the background
+        # preference reader starts. Join it before replacing this fixture.
+        linked = self.service()
+        self.phase(linked, 'error')
+        self.stop(linked)
         self.assertFalse(list(outside.iterdir()))
         self.cache.unlink()
         self.cache.mkdir(mode=0o700)
@@ -362,7 +549,9 @@ class UpdateTests(unittest.TestCase):
         target.write_bytes(BODY)
         file = self.cache / NAME
         file.symlink_to(target)
-        self.phase(self.service(), 'error')
+        linked_file = self.service()
+        self.phase(linked_file, 'error')
+        self.stop(linked_file)
         self.assertTrue(file.is_symlink())
         file.unlink()
         updater = self.service()
@@ -439,9 +628,11 @@ class HostTests(unittest.TestCase):
         installer.register.return_value.file = None
         self.enterContext(patch.dict(sys.modules, wx=wx, **{'devtonic_suite.update_install': installer}))
         window = self.enterContext(patch.object(desktop, 'Desktop'))
-        self.enterContext(patch.object(desktop, 'Updater'))
+        updater = self.enterContext(patch.object(desktop, 'Updater'))
+        updater.return_value.supported = False  # build.json can be absent during replacement.
         desktop.launch(self.root)
         window.assert_not_called()
+        updater.assert_not_called()
         wx.MessageBox.assert_called_once()
 
     def test_launch_leases_once_and_hands_off_only_after_ordinary_mainloop_exit(self):

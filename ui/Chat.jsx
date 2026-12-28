@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
   FileDiff, FolderOpen, MessageSquarePlus, Plus, RotateCcw, Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { UpdateSettings } from './AppUpdates.jsx';
 import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, openSetup, useCatalog } from './ModelFields.jsx';
 import { connected, routeArgs, routeLocked, validModel, validProfile } from './model-options.mjs';
 import Markdown from './Markdown.jsx';
@@ -153,7 +154,8 @@ export function ModelSettings({ onApplied }) {
       <button className="icon-action" onClick={() => open('chat')}>Open chat <ArrowUpRight /></button>
     </header>
     <div className="route-scroll">
-      {locked && <p role="status">Finish the current turn, queue, review or save before making changes.</p>}
+      <UpdateSettings />
+      {locked && <p role="status">Finish the current turn, queue, review or save before changing your profile or chat model.</p>}
       <Profiles disabled={disabled} setSaving={setSaving} />
       <div className="route-card">
         <h2>Chat model</h2>

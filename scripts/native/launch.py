@@ -56,7 +56,19 @@ def main():
             return
         except (ImportError, RuntimeError) as exc:
             print(f'System webview unavailable ({type(exc).__name__}); using Classic.', file=sys.stderr)
-    create_window().root.mainloop()
+    window = create_window()
+    # Count Classic alongside desktop profile windows; never upgrade under a live editor.
+    from devtonic_suite.update_install import register
+    lease = register(ROOT)
+    if lease.file is None:
+        from tkinter import messagebox
+        messagebox.showinfo('Devtonic Suite', 'Please wait until the update finishes and reopen Suite.')
+        window.root.destroy()
+        return
+    try:
+        window.root.mainloop()
+    finally:
+        lease.close()
 
 
 if __name__ == '__main__':

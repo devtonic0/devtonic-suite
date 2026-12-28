@@ -187,6 +187,8 @@ def linux(payload, work, output, target):
     payload.rename(app)
     shutil.copyfile(ASSETS / 'devtonic-suite', app / 'devtonic-suite')
     (app / 'devtonic-suite').chmod(0o755)
+    shutil.copyfile(ASSETS / 'install-deb', app / 'install-deb')
+    (app / 'install-deb').chmod(0o755)
     (deb / 'usr/bin').mkdir(parents=True)
     (deb / 'usr/bin/devtonic-suite').symlink_to('../../opt/devtonic-suite/devtonic-suite')
     for source, name in [(ASSETS / 'devtonic-suite.desktop', 'applications/devtonic-suite.desktop'),
@@ -205,9 +207,10 @@ def linux(payload, work, output, target):
         'Homepage: https://github.com/devtonic0/devtonic-suite\n'
         'Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libx11-6, libxext6, libxft2, libxrender1, '
         'libgtk-3-0t64, libwebkit2gtk-4.1-0, libnotify4, libsdl2-2.0-0, libglu1-mesa, '
-        'libfontconfig1, libxss1, ca-certificates, fonts-dejavu-core\n'
+        'libfontconfig1, libxss1, ca-certificates, fonts-dejavu-core, python3-cryptography, pkexec\n'
         'Description: Native project chat with in-process Devtonic Agent\n', encoding='utf-8')
-    artifact = output / f'devtonic-suite_{version}_{arch}.deb'
+    # Keep Debian's tilde ordering in control, but use a portable release asset name.
+    artifact = output / f'devtonic-suite_{VERSION}_{arch}.deb'
     subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '-z3', '--build', deb, artifact], check=True)
     return artifact
 
@@ -218,6 +221,8 @@ def macos(payload, work, output, target):
     (contents / 'MacOS').mkdir(parents=True)
     payload.rename(contents / 'Resources')
     executable = contents / 'MacOS/devtonic-suite'
+    subprocess.run(['xcrun', 'clang', '-Os', '-mmacosx-version-min=11.0', ASSETS / 'install-update-mac.c',
+                    '-o', contents / 'Resources/install-update-mac'], check=True)
     subprocess.run(['xcrun', 'clang', '-Os', '-mmacosx-version-min=11.0', ASSETS / 'macos.c',
                     '-o', executable], check=True)
     (contents / 'Info.plist').write_bytes(plistlib.dumps({
@@ -282,6 +287,8 @@ def build(archive, revision, work, output, cache):
     copy_ui(payload)
     shutil.copyfile(ROOT / 'LICENSE', payload / 'LICENSE')
     shutil.copyfile(ASSETS / 'launch.py', payload / 'launch.py')
+    helper = 'install-update.ps1' if sys.platform == 'win32' else 'install-update.sh'
+    shutil.copyfile(ASSETS / helper, payload / helper)
     python_version = install_python(payload, work, cache, target)
     (payload / 'build.json').write_text(json.dumps({
         'suite': VERSION, 'agent': revision, 'python': python_version, 'target': target,

@@ -5,6 +5,7 @@ import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
+from .profile import _unique
 from .project import Project, ProjectError
 from .setup import valid_request
 from .studio_chat import ChatController
@@ -39,12 +40,15 @@ def decode(raw, token):
     if not token or not isinstance(raw, str) or len(raw) > 4_000_000:
         return None
     try:
-        data = json.loads(raw, parse_constant=_invalid)
+        data = json.loads(raw, parse_constant=_invalid, object_pairs_hook=_unique)
         if (not isinstance(data, dict) or data.keys() != {'token', 'id', 'epoch', 'name', 'args'}
                 or not isinstance(data['token'], str) or not secrets.compare_digest(data.pop('token'), token)
                 or not all(type(data[k]) is int and 0 <= data[k] < 2**53 for k in ('id', 'epoch'))
                 or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
                 or not (valid_request(data['name'], data['args'])
+                        or (data['name'] == 'app.updates' and len(raw) <= 512
+                            and data['args'].keys() == {'action'}
+                            and data['args']['action'] in ('status', 'check', 'enable', 'disable'))
                         or re.fullmatch(r'(?:files|chat|usage|progress|review)\.[a-z][A-Za-z0-9_-]{0,39}'
                                         r'|project\.pick|ui\.(?:confirm|guard)', data['name']))):
             return None

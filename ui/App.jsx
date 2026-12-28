@@ -4,6 +4,7 @@ import { GripVertical, Maximize2, Minimize2, Undo2, X } from 'lucide-react';
 import { defaultLayout, restoreLayout, visiblePanels } from './dock-layout.mjs';
 import { StudioContext, useStudio, preference } from './bridge.js';
 import Navigation, { PanelLabel } from './Navigation.jsx';
+import { UpdateProvider } from './AppUpdates.jsx';
 import Setup from './Setup.jsx';
 import Chat, { Agents, ModelSettings } from './Chat.jsx';
 import Code from './Code.jsx';
@@ -201,7 +202,7 @@ export default function App({ state, request }) {
   const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
   return <StudioContext.Provider value={{ state, call, act, confirm, pick, notify: setNotice, open: openTab,
     draft, setDraft, note, setNote, file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting, closeProgress }}>
-    <div className="studio">
+    <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
         theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick,
           quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
@@ -217,7 +218,7 @@ export default function App({ state, request }) {
           <button title="Dismiss" onClick={() => setNotice('')}><X size={14} /></button>
         </div>}
       </div></main>
-    </div>
+    </div></UpdateProvider>
     <Setup />
   </StudioContext.Provider>;
 }

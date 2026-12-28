@@ -2,7 +2,7 @@
 
 A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
 
-The **fourth developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite does not yet have Desktop's terminal, Git integration or external worker management.
+This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite does not yet have Desktop's terminal, Git integration or external worker management.
 
 ![Chat alongside a syntax-highlighted Python file in the installed Suite workspace](docs/images/chat.png)
 
@@ -13,6 +13,8 @@ The **fourth developer preview** uses the [Devtonic Desktop](https://github.com/
 The [native installer workflow](https://github.com/devtonic0/devtonic-suite/actions/workflows/native.yml) targets **Windows x64** with WebView2 (Setup.exe), **macOS on Apple silicon** with WKWebView (DMG) and **Ubuntu 24.04+ / Debian 13 x64** with WebKitGTK 4.1 (DEB). Download only an artifact from a trusted successful run. CI installs each package and drives both the default workspace and Classic with a local test provider before upload. Preview builds are unsigned and not notarized. See [installation, verification and removal](docs/packaging.md).
 
 ## First launch and profiles
+
+Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). From preview 5, **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. It downloads a verified newer build and installs it after you save and quit the last window. Debian packages require system authorization. Older previews need one manual upgrade. Source installs and Classic do not initiate updates.
 
 Upgrading from a previous preview? Suite now starts with its own profile in `~/.devtonic` (on Windows, `%USERPROFILE%\.devtonic`). **It does not reuse your Hermes sign-in, Codex CLI session or shell API keys.** No migration is required. Choose one of the following on first launch, or reopen the wizard from **Settings → Set up chat**:
 

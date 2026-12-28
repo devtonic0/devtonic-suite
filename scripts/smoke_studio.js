@@ -52,6 +52,10 @@
     q('[aria-label="Close model selector"]').click();
     panel('settings');
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
+    await wait('verified update ready', () => q('.app-updates')?.textContent.includes('0.1.0a999999')
+      && q('.update-ready') && q('.app-updates [role="switch"][aria-checked="true"]:enabled'));
+    q('.app-updates [role="switch"]').click();
+    await wait('opt out of update', () => q('.app-updates [role="switch"][aria-checked="false"]:enabled'));
     panel('chat');
     panel('code');
     await wait('workspace', () => q('.chat-input')?.offsetWidth && q('.ft-item[data-path="hello.py"]')?.offsetWidth);

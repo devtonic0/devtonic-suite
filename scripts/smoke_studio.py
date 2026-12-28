@@ -1,10 +1,51 @@
 """Drive the real installed system webview. This file is not shipped."""
+from base64 import b64encode
+from hashlib import sha256
 from http.server import ThreadingHTTPServer
+from io import BytesIO
+import json
 import os
 from pathlib import Path
 import runpy
 import sys
 import threading
+from unittest.mock import Mock
+
+
+def offline_updates(payload):
+    """Check the shipped crypto and update UI, never contact GitHub or execute a file."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from devtonic_suite import updates
+    private = Ed25519PrivateKey.generate()
+    der = private.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    updates._KEY = b64encode(der).decode()
+    version = '0.1.0a999999'
+    name = updates._FILES[updates._target()].format(version)
+    data = b'not an executable'
+    metadata = {'size': len(data), 'sha256': sha256(data).hexdigest()}
+    body = json.dumps({'schema': 1, 'repo': 'devtonic0/devtonic-suite', 'version': version,
+                       'commit': 'a' * 40, 'assets': {name: metadata}}).encode()
+    feed = json.dumps({'payload': b64encode(body).decode(),
+                       'signature': b64encode(private.sign(body)).decode()}).encode()
+
+    def connect(host, timeout):
+        connection = Mock()
+
+        def get():
+            method, path = connection.request.call_args.args
+            if method != 'GET' or host != 'github.com':
+                raise ValueError
+            result = {'/devtonic0/devtonic-suite/releases/latest/download/update.json': feed,
+                      f'/devtonic0/devtonic-suite/releases/download/v{version}/{name}': data}[path]
+            stream = BytesIO(result)
+            stream.status = 200
+            stream.getheader = {'Content-Length': str(len(result))}.get
+            return stream
+        connection.getresponse.side_effect = get
+        return connection
+
+    return updates.Updater(payload, connect=connect)
 
 
 def probe(payload):
@@ -34,7 +75,12 @@ def probe(payload):
         endpoint = f'http://127.0.0.1:{server.server_port}/v1'
         script = script.replace('LOCAL_TEST_ENDPOINT', endpoint)
         app = wx.App(False)
-        window = Desktop(payload, project=project)
+        temp = home / 'temp'
+        temp.mkdir()
+        os.environ.update(TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
+        updates = offline_updates(payload)
+        updates.start()
+        window = Desktop(payload, project=project, updates=updates)
         if not window.state['agent']:
             raise RuntimeError('Missing installed Agent provenance')
         results = []
@@ -57,10 +103,13 @@ def probe(payload):
         timeout = wx.CallLater(80000, window.frame.Close, True)
         wx.CallLater(80, start)
         app.MainLoop()
+        updates.stop()
         timeout.Stop()
         server.shutdown()
         if not results or results[-1] != 'probe: passed' or server.requests != [helpers['expected_history'](0)]:
             raise RuntimeError(f'Installed webview failed: {results[-3:]} ({len(server.requests)} requests)')
+        if updates.action('status')['enabled']:
+            raise RuntimeError('Unable to turn off updates from Settings')
         if 'Check the installed build' not in (project / 'devtonic-progress.json').read_text(encoding='utf-8'):
             raise RuntimeError('Progress failed to persist')
         from agent.credential_sources import adopt_external_logins_enabled

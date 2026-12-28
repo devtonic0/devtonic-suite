@@ -197,13 +197,25 @@ class PackagingTests(unittest.TestCase):
 
     def test_ci_pins_actions_and_smokes_before_upload(self):
         workflow = (ROOT / '.github/workflows/native.yml').read_text(encoding='utf-8')
+        builds, marker, publisher = workflow.partition('\n  release:\n')
+        self.assertTrue(marker)
+        self.assertIn('needs: [installer, verify]', publisher)
+        self.assertIn("github.ref == 'refs/heads/main'", publisher)
+        self.assertIn("github.event_name == 'push'", publisher)
+        self.assertIn("github.repository == 'devtonic0/devtonic-suite'", publisher)
+        self.assertIn('environment: desktop-updates', publisher)
+        self.assertIn('contents: write', publisher)
+        self.assertNotIn('secrets.', builds)
+        self.assertIn('uses: ./.github/workflows/tests.yml', builds)
         actions = re.findall(r'uses:\s+(\S+)', workflow)
         self.assertTrue(actions)
         for action in actions:
-            self.assertRegex(action, r'@[a-f0-9]{40}$')
+            if action != './.github/workflows/tests.yml':
+                self.assertRegex(action, r'@[a-f0-9]{40}$')
         self.assertIn('contents: read', workflow)
-        self.assertNotIn(': write', workflow)
-        self.assertEqual(workflow.count('persist-credentials: false'), 2)
+        self.assertNotIn(': write', builds)
+        self.assertEqual(builds.count('persist-credentials: false'), 2)
+        self.assertIn('persist-credentials: false', publisher)
         self.assertIn('repository: devtonic0/devtonic-agent', workflow)
         self.assertIn('ref: ${{ env.AGENT_SHA }}', workflow)
         self.assertRegex(workflow, r'(?m)^  AGENT_SHA: [0-9a-f]{40}$')

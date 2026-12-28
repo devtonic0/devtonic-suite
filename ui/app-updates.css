@@ -1,0 +1,18 @@
+.suite-model-settings .route-card.app-updates { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; font-size:12px; margin-bottom:12px; scroll-margin-top:16px }
+.update-heading, .update-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px }
+.update-heading span, .app-updates small { font-size:12px; color:var(--dim) }
+.update-heading span, .update-progress { font-variant-numeric:tabular-nums }
+.update-controls button { display:inline-flex; align-items:center; gap:7px; min-height:30px }
+.update-controls [role=switch] { position:relative; background:none; border:0; color:var(--text); font:inherit; text-align:left; padding:0; border-radius:5px }
+.update-controls [role=switch]::before { content:''; flex:none; width:30px; height:18px; border-radius:12px; background:var(--dim) }
+.update-controls [role=switch]::after { content:''; position:absolute; left:3px; width:12px; height:12px; border-radius:50%; background:white; transition:transform .15s }
+.update-controls [aria-checked=true]::before { background:var(--press) }
+.update-controls [aria-checked=true]::after { transform:translateX(12px) }
+.update-status[data-phase=error] { color:var(--red) }
+.update-status[data-phase=ready] { font-weight:550; color:var(--ink) }
+.update-progress { display:flex; align-items:center; gap:10px; margin-top:4px; color:var(--ink) }
+.update-progress progress { flex:1; width:0; height:8px; accent-color:var(--press) }
+.rail footer .update-ready { margin-bottom:4px; font-size:12px; font-weight:550; color:var(--ink); background:var(--selected) }
+.rail footer .update-ready:hover { color:white; background:var(--press) }
+.update-ready small { display:block; font-size:11px; font-weight:400 }
+.rail.compact .update-ready span { display:none }

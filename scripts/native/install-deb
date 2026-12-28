@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -I
+"""Installed DEB helper. Never give apt a pathname supplied by the desktop user."""
+from base64 import b64decode
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from cryptography.hazmat.primitives.serialization import load_der_public_key
+
+
+PACKAGE = 'devtonic-suite'
+REPO = 'devtonic0/devtonic-suite'
+PUBLIC_KEY = 'MCowBQYDK2VwAyEAKuPlsod3xA885ZyL4qqbo/N6+Vaq7Keiv2N7VtpJQUo='
+
+
+def stage(source, dest, key):
+    # Only signed, size-bounded input survives the privilege boundary. Recheck
+    # independently even though the unprivileged client already did this.
+    header = source.readline(96 * 1024)
+    if not header.endswith(b'\n'):
+        raise ValueError
+    envelope = json.loads(b64decode(header[:-1], validate=True))
+    raw = b64decode(envelope['payload'], validate=True)
+    load_der_public_key(b64decode(key)).verify(b64decode(envelope['signature'], validate=True), raw)
+    data = json.loads(raw)
+    version = data['version']
+    if data['schema'] != 1 or data['repo'] != REPO or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:a[0-9]+)?', version):
+        raise ValueError
+    asset = data['assets'][f'devtonic-suite_{version}_amd64.deb']
+    remaining = asset['size']
+    if type(remaining) is not int or not 0 < remaining <= 512 * 1024 * 1024:
+        raise ValueError
+    digest = hashlib.sha256()
+    while remaining:
+        chunk = source.read(min(remaining, 256 * 1024))
+        if not chunk:
+            raise ValueError
+        remaining -= len(chunk)
+        dest.write(chunk)
+        digest.update(chunk)
+    if source.read(1) or digest.hexdigest() != asset['sha256']:
+        raise ValueError
+    return version.replace('a', '~a')
+
+
+def install():
+    if os.geteuid() != 0 or len(sys.argv) != 1:
+        raise SystemExit(1)
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LC_ALL='C', DEBIAN_FRONTEND='noninteractive')
+    os.chdir('/')
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(dir='/var/cache/apt/archives', prefix='devtonic-') as folder:
+        package = Path(folder) / 'verified.deb'
+        with package.open('xb') as dest:
+            version = stage(sys.stdin.buffer, dest, PUBLIC_KEY)
+        for field, expected in [('Package', PACKAGE), ('Version', version), ('Architecture', 'amd64')]:
+            if subprocess.check_output(['/usr/bin/dpkg-deb', '-f', package, field], text=True).strip() != expected:
+                raise ValueError
+        old = subprocess.check_output(['/usr/bin/dpkg-query', '-W', '-f=${Version}', PACKAGE], text=True)
+        subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', old], check=True)
+        subprocess.run(['/usr/bin/apt-get', '--assume-yes', '--no-remove', '--only-upgrade', 'install', package], check=True)
+
+
+if __name__ == '__main__':
+    try:
+        install()
+    except Exception:
+        raise SystemExit(1) from None

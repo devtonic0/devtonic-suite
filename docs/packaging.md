@@ -1,6 +1,6 @@
 # Native Suite installers
 
-The **Native Suite installers** workflow builds an unsigned preview on each target OS. Download the matching artifact from a trusted successful Actions run, extract the ZIP and compare the installer's SHA-256 with its adjacent `.sha256` file. Checksums detect corruption; they do not replace publisher signatures. These are CI artifacts, not published releases.
+Download a preview from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). Compare the installer's SHA-256 to `SHA256SUMS` or its adjacent `.sha256` file. Checksums detect corruption; they do not replace OS publisher signatures. PR artifacts are for testing, not the update feed.
 
 | System | Install and open | Remove |
 | --- | --- | --- |
@@ -15,6 +15,12 @@ The desktop workspace uses the OS webview and packaged local assets. No Node run
 The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process Devtonic Agent session and its locked core dependencies. Neither an Electron app, separate Agent CLI, gateway nor system Python is required. Opening the app does not download a runtime. It does not include credentials, model weights, provider access, optional provider SDKs or the full Agent distribution. A chosen provider can receive messages. Installation and removal don't migrate or delete profiles.
 
 **Upgrading from preview 3 or earlier:** the desktop now shows [first-launch setup](../README.md#first-launch-and-profiles). Suite uses `~/.devtonic`, not `~/.hermes` or an inherited `HERMES_HOME`. Sign in separately or choose **Continue offline**. Existing credentials and usage are not copied. **Settings → Set up chat** reopens setup. Use **Agents** (F7) to check the installed Agent revision. If a saved profile is no longer available, launch with `DEVTONIC_SUITE_PROFILE=default` to select the default explicitly.
+
+## Automatic updates
+
+Starting with preview 5, the installed desktop checks this repository's public `update.json` on startup and every six hours. No GitHub credentials or project data are needed. The host authenticates the manifest with its pinned Ed25519 public key, checks the version and platform, and verifies the selected file's SHA-256 and size. Downloads and preferences live in `~/.devtonic/updates`, shared by profiles. This is independent of provider access.
+
+In **Settings → App updates**, use **Check now** or switch automatic updates off. A manual check while off can download the installer but won't apply it. A ready update waits for the last desktop window to quit normally. Save work, quit all windows and let installation finish before reopening. Linux uses the system authorization prompt. macOS requires a writable Applications folder. Windows runs the per-user installer. If the OS blocks the upgrade, use the manual instructions above. Classic and source installations do not start background checks.
 
 ## Build locally
 
@@ -38,7 +44,9 @@ Replace `FULL_REVIEWED_COMMIT_SHA` with the checkout's 40-character commit ID. F
 
 The external `smoke_studio.py` probe starts the installed webview, exercises actual rendered controls in `smoke_studio.js`, and verifies an Agent round trip and an on-disk progress save. Passing Classic alone is not sufficient. The two probes use separate temporary homes and never use the developer's profile.
 
-Pull requests, pushes to `main` and **Actions → Native Suite installers → Run workflow** all use the same `AGENT_SHA` in `.github/workflows/native.yml`. To update it, review a **public** Agent commit and pin the full merged commit ID in a PR. Confirm that it is accessible without a private token, includes `devtonic/session.py` and has the intended locks. The workflow rejects branches, tags and placeholders, checks out both repositories without retaining credentials, verifies the resolved HEAD and uploads only after the platform's install and smoke pass. Permissions are read-only. The workflow does not publish releases.
+Pull requests, pushes to `main` and **Actions → Native Suite installers → Run workflow** all use the same `AGENT_SHA` in `.github/workflows/native.yml`. To update it, review a **public** Agent commit and pin the full merged commit ID in a PR. Confirm that it is accessible without a private token, includes `devtonic/session.py` and has the intended locks. The workflow rejects branches, tags and placeholders, checks out both repositories without retaining credentials, verifies the resolved HEAD and uploads only after the platform's install and smoke pass.
+
+Build jobs are read-only. `node scripts/release.cjs stamp` numbers CI packages by first-parent distance from the preview-4 anchor. Reruns use the same version. The package control field retains Debian's `~a` ordering; release filenames use `a`. Only a push to the current canonical `main` can publish, and only after the wheel and native matrices pass. The `desktop-updates` environment is restricted to the main branch. Its `DEVTONIC_UPDATE_SIGNING_KEY` is a base64 PKCS#8 Ed25519 key used only in the release job, not in any application or test. CI signs the manifest and compares each draft asset digest with the build before publishing. Never move a published tag. Key rotation needs an old-key-signed transition release or a manual upgrade.
 
 Run `python -m unittest discover -s tests -v` for packaging and GUI regressions. CI separately installs the actual output: `dpkg` with an isolated root and a copy of host package metadata, `ditto` from a mounted then ejected DMG, or a silent per-user Setup run with Start shortcut verification. The Linux runner uses Xvfb; macOS and Windows need a graphical session. To repeat the smoke on an **installed copy**, run one of:
 

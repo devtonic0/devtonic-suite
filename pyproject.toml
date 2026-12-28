@@ -7,7 +7,7 @@ packages = ["devtonic_suite"]
 
 [project]
 name = "devtonic-suite"
-version = "0.1.0a4"
+version = "0.1.0a5"
 description = "Native local developer workspace and in-process Devtonic Agent chat"
 requires-python = ">=3.11,<3.15"
 readme = "README.md"

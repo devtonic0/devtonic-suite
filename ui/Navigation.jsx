@@ -4,6 +4,7 @@ import { Bot, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, Fi
 import { DragDropDiv } from 'rc-dock';
 import logo from './logo-small.png';
 import { preference } from './bridge.js';
+import { UpdateIndicator } from './AppUpdates.jsx';
 
 const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
   progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
@@ -87,7 +88,9 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
     </button>
     <button className="find" title="Find a panel (Ctrl+K)" onClick={() => show('panels')}><Search />All panels<kbd>Ctrl K</kbd></button>
     <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <section key={group}><h2>{group}</h2>{ids.map(link)}</section>)}</nav>
-    <footer>{link('settings')}
+    <footer>
+      <UpdateIndicator onOpen={() => open('settings')} />
+      {link('settings')}
       <div className="footer-row">{link('help')}<button title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggleTheme}>{theme === 'dark' ? <Sun /> : <Moon />}</button></div>
     </footer>
     <dialog className="finder" ref={dialog} onClose={() => setMode('')} onClick={e => { if (e.target === e.currentTarget) dialog.current.close(); }} aria-label="All panels">

@@ -114,6 +114,24 @@ def catalog() -> list[dict]:
     raise ProjectError('The embedded Agent provider list is unavailable.')
 
 
+def codex_models():
+    """Only the current Suite account's live list, with Agent-validated context variants."""
+    try:
+        folder, auth = _agent()
+        # Unlike get_codex_model_ids, the API-only function never falls back
+        # to ~/.codex, which may belong to a completely different account.
+        from hermes_cli.codex_models import _fetch_models_from_api
+        token, endpoint = auth.resolve_codex_catalog_credentials()
+        if (token and endpoint.rstrip('/') == auth.DEFAULT_CODEX_BASE_URL
+                and not auth._codex_access_token_is_expiring(token, 0)):
+            ids = _fetch_models_from_api(token, base_url=auth.DEFAULT_CODEX_BASE_URL)
+            _agent(folder)
+            return ids
+    except (Exception, SystemExit):
+        pass
+    return []
+
+
 def _store(home, auth):
     # Unlike load_pool / auth status helpers, do not seed, refresh, discover
     # logins, or repair corrupt data. Preflight writes for the same reason.

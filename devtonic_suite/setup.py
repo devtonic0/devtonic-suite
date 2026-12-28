@@ -1,7 +1,7 @@
 """Setup commands. Only public choices and connection flags cross the webview bridge."""
 from threading import Event
 
-from . import connections, home, profile
+from . import connections, home, model_catalog, profile
 from .project import ProjectError
 
 
@@ -14,6 +14,8 @@ _FIELDS = {
 
 
 def valid_request(name, args):
+    if name == 'setup.refresh':
+        return isinstance(args, dict) and args.keys() == {'source'} and args['source'] in ('public', 'codex')
     return isinstance(args, dict) and args.keys() == _FIELDS.get(name)
 
 
@@ -43,8 +45,13 @@ class Setup:
         if self._catalog is None:
             catalog = connections.catalog()
             self._access = connections.status()
-            self._catalog = catalog
+            self._catalog = model_catalog.with_cache(catalog)
         return self._catalog
+
+    def refresh(self, source):
+        if not self._catalog or source == 'codex' and not self._access['codex']:
+            raise ProjectError('Connect the provider before refreshing its models.')
+        return model_catalog.refresh(self._catalog, source)
 
     def _entry(self, provider):
         for entry in self.catalog():

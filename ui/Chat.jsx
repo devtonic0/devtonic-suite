@@ -1,13 +1,16 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
-  FileDiff, FolderOpen, MessageSquarePlus, Plus, RotateCcw, Sparkles, Square, UserRound, X } from 'lucide-react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
+  FileDiff, FolderOpen, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { matchingChats, nextChatIndex } from './chat-switcher.mjs';
+import { UpdateSettings } from './AppUpdates.jsx';
 import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, openSetup, useCatalog } from './ModelFields.jsx';
 import { connected, routeArgs, routeLocked, validModel, validProfile } from './model-options.mjs';
 import Markdown from './Markdown.jsx';
 import './chat.css';
 
 const scope = ({ id, version }) => ({ id, version });
+const chatName = chat => chat.chats.find(item => item.id === chat.id)?.name;
 const destination = chat => ({ ...scope(chat), provider: chat.provider, model: chat.model });
 const clock = seconds => [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
 
@@ -153,12 +156,13 @@ export function ModelSettings({ onApplied }) {
       <button className="icon-action" onClick={() => open('chat')}>Open chat <ArrowUpRight /></button>
     </header>
     <div className="route-scroll">
-      {locked && <p role="status">Finish the current turn, queue, review or save before making changes.</p>}
+      <UpdateSettings />
+      {locked && <p role="status">Finish the current turn, queue, review or save before changing your profile or chat model.</p>}
       <Profiles disabled={disabled} setSaving={setSaving} />
       <div className="route-card">
         <h2>Chat model</h2>
         <p>Default: {setup.model ? `${setup.provider} · ${setup.model}` : 'Not set'}<br />
-          Use a model for {chat.chats.find(item => item.id === chat.id)?.name} only, or save it as the profile default and apply it here.</p>
+          Use a model for {chatName(chat)} only, or save it as the profile default and apply it here.</p>
         {form}
         {!chat.turn && setup.model && <ProfileButton disabled={saving} />}
       </div>
@@ -314,28 +318,85 @@ function Transcript({ suggest }) {
   </div>;
 }
 
-function PromptQueue({ submit, canSubmit, summary = false }) {
-  const { state: { chat, review }, act } = useStudio();
+function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }) {
+  const { state: { chat, review }, act, notify } = useStudio();
   const ready = useChatReady();
   const { pending, paused, busy, stopping } = chat;
   const actions = busy && !summary && !review.locked;
-  if (!pending.length && !actions) return null;
-  return <div className="prompt-queue">
+  // Stop remains available during cancellation only for a pinned interrupt.
+  const priority = stopping && chat.canStop;
+  const [saving, setSaving] = useState(false);
+  const queue = useRef(null);
+  const stale = editing && editing.version !== chat.version;
+  const canSave = editing && !stale && !review.locked && !saving && !!editing.text.trim();
+  function focusRow(index) {
+    requestAnimationFrame(() => {
+      const el = queue.current;
+      const button = el?.querySelectorAll('.queue-edit')[index];
+      (button && !button.disabled ? button : el?.closest('.composer')?.querySelector('.chat-input'))?.focus();
+    });
+  }
+  function cancel() {
+    setEditing(null);
+    focusRow(editing.index);
+  }
+  async function save() {
+    if (!canSave) return;
+    setSaving(true);
+    // Use the original version, not the current row: a turn can finish while typing.
+    if (await act('chat.edit', editing)) cancel();
+    setSaving(false);
+  }
+  async function move(index, target) {
+    if (await act('chat.move', { ...scope(chat), index, target })) {
+      focusRow(target);
+      notify(`Moved queued prompt ${index + 1} to position ${target + 1}.`);
+    }
+  }
+  if (!pending.length && !actions && !editing) return null;
+  return <div className="prompt-queue" ref={queue}>
     {pending.length > 0 && <>
       <div className="queue-heading">
-        <span role="status">{pending.length} queued{paused && ' · Paused'}</span>
+        <span role="status">{pending.length} queued{priority ? ' · Replacement next' : paused ? ' · Paused' : ''}
+          {priority && paused && pending.length > 1 && ' · remaining paused'}</span>
         {paused && !busy && <button className="queue-resume" disabled={review.locked || !ready}
           onClick={() => act('chat.resume', destination(chat))}>Resume queue</button>}
       </div>
       <ol aria-label="Queued prompts">
-        {pending.map((text, index) => <li className="queue-row" key={index}>
+        {pending.map((text, index) => <li className="queue-row" key={`${chat.version}:${index}`} data-editing={!stale && editing?.index === index}>
           <span>{index + 1}.</span>
           <span title={summary ? undefined : text}>{summary ? `Chat prompt · ${[...text].length.toLocaleString()} characters` : text}</span>
+          {!summary && <>
+            <button className="queue-edit" title="Edit queued prompt" aria-label={`Edit queued prompt ${index + 1}`}
+              disabled={review.locked || !!editing || (priority && index === 0)}
+              onClick={() => setEditing({ ...scope(chat), index, text })}><Pencil size={13} /></button>
+            <button className="queue-up" title="Move up" aria-label={`Move queued prompt ${index + 1} up`}
+              disabled={review.locked || !!editing || index <= (priority ? 1 : 0)} onClick={() => move(index, index - 1)}><ArrowUp size={14} /></button>
+            <button className="queue-down" title="Move down" aria-label={`Move queued prompt ${index + 1} down`}
+              disabled={review.locked || !!editing || index === pending.length - 1 || (priority && index === 0)}
+              onClick={() => move(index, index + 1)}><ArrowDown size={14} /></button>
+          </>}
           <button title="Remove from queue" aria-label={`Remove queued prompt ${index + 1}`} disabled={review.locked}
             onClick={() => act('chat.remove', { ...scope(chat), index })}><X size={14} /></button>
         </li>)}
       </ol>
     </>}
+    {editing && <div className="queue-editor" onKeyDown={e => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229 || saving) return;
+      if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) e.key === 'Escape' ? cancel() : save();
+      }
+    }}>
+      <label>Editing queued prompt {editing.index + 1}
+        <textarea autoFocus rows={3} spellCheck={false} readOnly={saving || stale || review.locked}
+          value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })} />
+      </label>
+      <span role="status">{stale ? 'Queue changed. Copy your edits before closing.' : 'The original stays queued until you save.'}</span>
+      <button disabled={saving} onClick={cancel}>Cancel</button>
+      <button className="queue-save" disabled={!canSave} onClick={save} title="Save changes (Ctrl or Cmd + Enter)">Save</button>
+    </div>}
     {actions && <div className="queue-actions">
       {stopping ? <span role="status">Stopping…</span> : <button className="queue-interrupt" disabled={!canSubmit}
         onClick={() => submit(true)} title="Stop this turn and run your prompt next (Ctrl or Cmd + Enter)">Interrupt &amp; send</button>}
@@ -352,6 +413,108 @@ function Stop({ compact = false }) {
   </button>;
 }
 
+function ChatSwitcher({ disabled }) {
+  const { state: { chat }, act } = useStudio();
+  const [mode, setMode] = useState('');
+  const [text, setText] = useState('');
+  const [index, setIndex] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const id = useId();
+  const popup = useRef(null);
+  const trigger = useRef(null);
+  const active = useRef(null);
+  const rename = mode === 'rename';
+  const results = matchingChats(chat.chats, text);
+  const current = results[index];
+  const title = chatName(chat);
+  function toggle(event, next) {
+    trigger.current = event.currentTarget;
+    setText(next === 'rename' ? title : '');
+    setIndex(0);
+    setMode(mode === next ? '' : next);
+  }
+  function close() {
+    setMode('');
+    trigger.current?.focus();
+  }
+  useEffect(() => {
+    if (!mode) return;
+    if (disabled) { setMode(''); return; }
+    const dismiss = event => {
+      if (!popup.current?.contains(event.target) && !trigger.current?.contains(event.target)) setMode('');
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [mode, disabled]);
+  useEffect(() => { active.current?.scrollIntoView({ block: 'nearest' }); }, [index, text, mode]);
+  function select(target) {
+    if (disabled) return;
+    if (mode) close();
+    if (target !== chat.id) act('chat.select', { ...scope(chat), target });
+  }
+  async function save(event) {
+    event.preventDefault();
+    if (saving || disabled || !text.trim()) return;
+    setSaving(true);
+    if (text.trim() === title || await act('chat.rename', { ...scope(chat), name: text.trim() })) close();
+    setSaving(false);
+  }
+  function keyDown(e) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    } else if (!rename && e.target.tagName === 'INPUT') {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setIndex(nextChatIndex(e.key, index, results.length));
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (current && !e.repeat) select(current.id);
+      }
+    }
+  }
+  return <>
+    <span className="session-picker">
+      <select className="session-select" aria-label="Conversation" title={title} value={chat.id} disabled={disabled}
+        onChange={e => select(Number(e.target.value))}>
+        {chat.chats.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+      <ChevronDown size={14} aria-hidden />
+    </span>
+    <button className="icon-action" aria-label="Search chats" title="Search chats" disabled={disabled}
+      aria-haspopup="dialog" aria-expanded={mode === 'search'} onClick={e => toggle(e, 'search')}><Search /></button>
+    <button className="icon-action" aria-label="Rename chat" title="Rename chat" disabled={disabled}
+      aria-haspopup="dialog" aria-expanded={rename} onClick={e => toggle(e, 'rename')}><Pencil /></button>
+    {mode && !disabled && <div ref={popup} className="chat-switcher" role="dialog" aria-label={rename ? 'Rename chat' : 'Search chats'} onKeyDown={keyDown}>
+      <div><strong>{rename ? 'Rename chat' : 'Switch chat'}</strong>
+        <button className="icon-action" aria-label="Close chat switcher" onClick={close}><X /></button>
+      </div>
+      {rename ? <form onSubmit={save}>
+        <input autoFocus className="chat-name" aria-label="Chat name" maxLength={80} autoComplete="off" value={text}
+          onFocus={e => e.target.select()} onChange={e => setText(e.target.value)} readOnly={saving} />
+        <button className="tb-btn" type="submit" disabled={saving || !text.trim()}>Save</button>
+      </form> : <>
+        <input autoFocus className="chat-search" role="combobox" aria-label="Search chats" placeholder="Search by chat name"
+          aria-controls={id} aria-expanded="true" aria-autocomplete="list" aria-activedescendant={current ? `${id}-${current.id}` : undefined}
+          autoComplete="off" spellCheck={false} value={text} onChange={e => { setText(e.target.value); setIndex(0); }} />
+        <div id={id} role="listbox" aria-label="Open chats">
+          {results.map((item, i) => <div key={item.id} role="option" id={`${id}-${item.id}`} aria-selected={chat.id === item.id}
+            ref={index === i ? active : null} data-active={index === i} onMouseDown={e => e.preventDefault()} onClick={() => select(item.id)}>
+            <span>{item.name}</span>{item.id === chat.id && <Check size={14} aria-hidden />}
+          </div>)}
+        </div>
+        {!results.length && <span role="status">No matching chats.</span>}
+      </>}
+    </div>}
+  </>;
+}
+
 function ChatHeader({ hasDraft }) {
   const { state, act, confirm, open, writing } = useStudio();
   const { chat, project, review, setup } = state;
@@ -365,13 +528,7 @@ function ChatHeader({ hasDraft }) {
     act('chat.close', scope(chat));
   }
   return <div className="chat-meta">
-    <span className="session-picker">
-      <select className="session-select" aria-label="Conversation" value={chat.id} disabled={disabled}
-        onChange={e => act('chat.select', { ...scope(chat), target: Number(e.target.value) })}>
-        {chat.chats.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-      <ChevronDown size={14} aria-hidden />
-    </span>
+    <ChatSwitcher key={chat.id} disabled={disabled} />
     <button className="icon-action" aria-label="New chat" disabled={disabled || full}
       title={full ? 'Close a chat first (eight open)' : 'New chat'} onClick={() => act('chat.new', scope(chat))}>
       <MessageSquarePlus />
@@ -420,9 +577,27 @@ function useDrafts() {
 }
 
 export default function Chat() {
-  const { state, act, open, notify, writing } = useStudio();
+  const { state, act, open, notify, writing, markDirty } = useStudio();
   const { project, review, chat } = state;
   const { input, edit, drafts } = useDrafts();
+  // An original prompt can start while the user is editing it. Keep the
+  // unsent replacement with that conversation, never with a reused row.
+  const [queueDrafts, setQueueDrafts] = useState(() => new Map());
+  const editing = queueDrafts.get(chat.id);
+  function setEditing(value) {
+    setQueueDrafts(previous => {
+      const next = new Map(previous);
+      if (value) next.set(chat.id, value);
+      else next.delete(chat.id);
+      return next;
+    });
+  }
+  useLayoutEffect(() => {
+    const active = new Set(chat.chats.map(item => item.id));
+    const retained = new Map([...queueDrafts].filter(([id]) => active.has(id)));
+    if (retained.size !== queueDrafts.size) setQueueDrafts(retained);
+    markDirty('queue', retained.size > 0);
+  }, [chat.chats, queueDrafts, markDirty]);
   const composer = useRef(null);
   const previous = useRef(chat.id);
   const inFlight = useRef(false);
@@ -480,14 +655,14 @@ export default function Chat() {
     }
   }
   return <div className="panel-body conversation suite-chat">
-    <ChatHeader hasDraft={!!input} />
+    <ChatHeader hasDraft={!!input || !!editing} />
     <Transcript key={chat.id} suggest={suggest} />
     <div className="composer">
       {chat.missing && <button className="chat-hint" onClick={() => open('help')}>Agent not found · Open setup help <ArrowUpRight size={13} /></button>}
       {!chat.missing && !ready && <button className="chat-hint" data-action="setup" disabled={routeLocked(state, writing)}
         onClick={() => openSetup()}>Set up chat <ArrowUpRight size={13} /></button>}
       {review.locked && <button className="chat-hint" onClick={() => open('review')}>File review · Open review <ArrowUpRight size={13} /></button>}
-      <PromptQueue submit={submit} canSubmit={canSubmit} />
+      <PromptQueue key={`queue-${chat.id}`} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
       <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
         placeholder={queued && !review.locked ? 'Queue a follow-up…' : 'Message Devtonic…'} spellCheck={false} autoComplete="off"
         onChange={e => edit(e.target.value)} onKeyDown={keyDown} />
@@ -506,25 +681,38 @@ export default function Chat() {
 }
 
 export function Agents() {
-  const { state: { chat, agent }, open } = useStudio();
+  const { state: { chat, agent, review }, open } = useStudio();
   const working = chat.busy && !chat.stopping;
+  const last = !chat.busy && !!chat.turn && chat.status !== 'Ready';
+  const phase = chat.stopping ? 'Stopping' : working ? 'Working' : chat.pending.length ? 'Queue paused'
+    : review.locked ? 'Review pending' : 'Idle';
+  const heading = chat.busy ? 'Current turn' : last ? 'Last turn' : 'No active turn';
+  const details = chat.reviewing || chat.status === 'Review ready' ? ' · File review' : chat.busy ? ' · Chat' : '';
   return <div className="panel-body agents-panel suite-agents">
     <header><h2>Live activity</h2>
       <button className="icon-action" onClick={() => open('chat')}>Open chat <ArrowUpRight /></button>
     </header>
     <div className="agent-scroll">
       <div className="agent-card">
-        <article className="agent-turn">
+        <article className="agent-turn" aria-label={heading}>
           <div className="agent-line">
             <span className="agent-name"><Bot size={17} />Devtonic</span>
             <span className={`agent-status${working ? ' active' : ''}`} role="status">
-              {working ? <span className="agent-bars" aria-hidden><i /><i /><i /></span> : <Clock3 size={12} />}
-              {chat.busy ? chat.stopping ? 'Stopping' : 'Working' : chat.pending.length ? 'Queue paused' : 'Idle'}
+              {working ? <span className="agent-bars" aria-hidden><i /><i /><i /></span> : <Clock3 size={12} aria-hidden />}
+              {phase}
             </span>
-            {!!chat.turn && <span className="agent-elapsed" title="Elapsed time">{clock(chat.elapsed)}</span>}
+            {(chat.busy || last) && <span className="agent-elapsed" role="timer" aria-label="Elapsed time" title="Elapsed time">{clock(chat.elapsed)}</span>}
           </div>
-          <h3>{chat.turn ? `${chat.reviewing ? 'File review · ' : ''}Turn ${chat.turn} · ${chat.status}` : 'No active turn'}</h3>
+          <h3>{chatName(chat)}</h3>
+          <div className="agent-phase" role="status" aria-atomic="true">
+            <span>{heading}{(chat.busy || last) && ` ${chat.turn}${details}`}</span>
+            <strong>{chat.busy || last ? chat.status : review.locked ? 'Review pending' : 'Start a turn in Chat'}</strong>
+          </div>
           {working && <div className="agent-track" aria-hidden><div /></div>}
+          <dl className="agent-route" aria-label="Selected route">
+            <dt>Provider</dt><dd>{chat.provider || 'Not selected'}</dd>
+            <dt>Model</dt><dd>{chat.model || 'Not selected'}</dd>
+          </dl>
           {chat.canRetry && <p>Retry available in chat.</p>}
         </article>
         <PromptQueue summary />
@@ -532,12 +720,9 @@ export function Agents() {
       </div>
       <section className="agent-details">
         <h2>Embedded Agent</h2>
-        <dl>
-          <dt>Provider</dt><dd>{chat.provider || 'Not selected'}</dd>
-          <dt>Model</dt><dd>{chat.model || 'Not selected'}</dd>
-          <dt>Agent SHA</dt><dd>{agent || 'Source / unknown'}</dd>
-        </dl>
+        <dl><dt>Agent SHA</dt><dd>{agent || 'Source / unknown'}</dd></dl>
         <ProfileButton />
+        <p>Final replies appear in Chat. Saved project tasks live in <button className="agent-progress" onClick={() => open('progress')}>Progress</button>.</p>
         <p>{chat.missing ? 'Agent adapter not found.' : 'One turn at a time. Text only, no tools or remote workers.'} File reviews use a separate session. Stop cannot recall data already sent to a provider.</p>
       </section>
     </div>

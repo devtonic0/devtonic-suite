@@ -2,7 +2,7 @@
 
 A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
 
-The **fourth developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite does not yet have Desktop's terminal, Git integration or external worker management.
+This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite opens a system terminal rather than an embedded shell. Git inspection is read-only, and Agents shows this conversation rather than external workers.
 
 ![Chat alongside a syntax-highlighted Python file in the installed Suite workspace](docs/images/chat.png)
 
@@ -13,6 +13,8 @@ The **fourth developer preview** uses the [Devtonic Desktop](https://github.com/
 The [native installer workflow](https://github.com/devtonic0/devtonic-suite/actions/workflows/native.yml) targets **Windows x64** with WebView2 (Setup.exe), **macOS on Apple silicon** with WKWebView (DMG) and **Ubuntu 24.04+ / Debian 13 x64** with WebKitGTK 4.1 (DEB). Download only an artifact from a trusted successful run. CI installs each package and drives both the default workspace and Classic with a local test provider before upload. Preview builds are unsigned and not notarized. See [installation, verification and removal](docs/packaging.md).
 
 ## First launch and profiles
+
+Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). From preview 5, **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. It downloads a verified newer build and installs it after you save and quit the last window. Debian packages require system authorization. Older previews need one manual upgrade. Classic can finish a pending update but never checks for one. Source installs do not self-update.
 
 Upgrading from a previous preview? Suite now starts with its own profile in `~/.devtonic` (on Windows, `%USERPROFILE%\.devtonic`). **It does not reuse your Hermes sign-in, Codex CLI session or shell API keys.** No migration is required. Choose one of the following on first launch, or reopen the wizard from **Settings → Set up chat**:
 
@@ -31,7 +33,13 @@ Click the profile name in Chat or open **Settings → New profile**. Use a lower
 
 Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes. Only visual preferences are stored when the system webview allows it.
 
-**Chat** keeps independent drafts and conversations. **Code** uses CodeMirror 6. **Map** browses the same project files by folder. **Notes** is an in-memory Markdown scratchpad; adding a note to a draft does not send it. **Agents** shows the current chat's activity. **Progress** is a separate, explicitly saved project checklist. **Usage** and **Review** are opt-in.
+**Chat** keeps independent drafts and conversations. Search open chats by title or rename one in the header. Use the pencil and arrows to edit and reorder waiting prompts. The original stays queued until you save. If the queue changes first, your edit stays in its chat for copying rather than changing a different prompt. **Agents** shows this turn's route, elapsed time, wait state and queue count. **Progress** is a separate, explicitly saved project checklist.
+
+**Map** starts with the selected folder. Expand a branch, press `/` to search the loaded names, select a node to focus, or press Esc to return. **Open in Code** goes through the usual unsaved-file checks. **Notes** has a Markdown toolbar and split preview. Notes stay in memory, and adding a note to a chat draft doesn't send it. Links in notes and messages ask before opening outside Suite.
+
+**Git** compares HEAD, the index and saved files in a local checkout. Select a staged, unstaged or untracked file to review a snapshot. Use **Refresh Git** after editing. This is not a record of which agent made each change. It requires Git on your system path and a standalone SHA-1 checkout. Large, private, linked and unsupported files may be omitted. Keep using Git itself for commits, pushes, worktrees and full status.
+
+**Terminal** opens a separate system window in the selected folder after you confirm the path. It does not send a command. **Ctrl+K → Reveal project in file manager** opens the same folder. Use only projects you trust; your own shell may have startup hooks.
 
 ## Setup from source (Classic)
 
@@ -78,6 +86,8 @@ On macOS use **⌘** in place of **Ctrl**. The panel finder lists actions availa
 | Ctrl+Shift+F | Search the saved text of project files for a literal, case-sensitive phrase. |
 | F4 / F5 / F6 | Profile usage, project progress, file review. |
 | F7 | Agent activity: bundled revision, current turn, elapsed time, Stop, queue and Resume. |
+| F8 | Open the read-only Git panel (desktop). |
+| Ctrl+backtick | Open the project in the system terminal (desktop). |
 
 The Agent panel reports this chat's work, not other processes. It never lists private drafts or review payloads. A detected adapter does not imply working provider access.
 

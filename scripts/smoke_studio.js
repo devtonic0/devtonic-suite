@@ -52,6 +52,10 @@
     q('[aria-label="Close model selector"]').click();
     panel('settings');
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
+    await wait('verified update ready', () => q('.app-updates')?.textContent.includes('0.1.0a999999')
+      && q('.update-ready') && q('.app-updates [role="switch"][aria-checked="true"]:enabled'));
+    q('.app-updates [role="switch"]').click();
+    await wait('opt out of update', () => q('.app-updates [role="switch"][aria-checked="false"]:enabled'));
     panel('chat');
     panel('code');
     await wait('workspace', () => q('.chat-input')?.offsetWidth && q('.ft-item[data-path="hello.py"]')?.offsetWidth);
@@ -85,16 +89,31 @@
     q('.dock-mbox-show [title="Restore pane"]').click();
     // rc-dock keeps the outgoing pane in its hidden animation layer.
     await wait('restore', () => !q('.dock-mbox-show') && q('.conversation')?.offsetWidth);
+    panel('git');
+    await wait('Git in a plain folder', () => q('.studio-git .editor-start h2'));
+    if (!q('[aria-label="Open system terminal"]')) throw Error('missing project action');
+    panel('map');
+    await wait('project nodes', () => q('.map-links') && q('.map-node[data-path="hello.py"]'));
+    input(q('.map-search input'), 'hello');
+    await wait('search map', () => q('.map-results .map-node[data-path="hello.py"]'));
+    q('.map-results .map-node').click();
+    await wait('focus map', () => q('.map-focus')?.textContent.includes('hello.py'));
+    q('.map-focus [aria-label="Exit focus"]').click();
+    await wait('return to map results', () => !q('.map-focus') && q('.map-results .map-node'));
     panel('usage');
     await wait('usage', () => q('.dt-usage .du-find'));
     panel('notes');
     await wait('notes', () => q('.studio-notes textarea'));
-    input(q('.studio-notes textarea'), '**Local note**<img src="x" onerror="window.unsafe=true">');
+    input(q('.studio-notes textarea'), '**Local note**<img src="x" onerror="window.unsafe=true"> [docs](https://example.org/guide) [bad](file:///private)');
     q('.studio-notes .tb-btn').click();
     await wait('sanitized preview', () => q('.note-preview strong')?.textContent === 'Local note');
     if (q('.note-preview img') || window.unsafe) throw Error('unsafe Markdown');
+    if (document.querySelectorAll('.note-preview [data-external]').length !== 1 || q('.note-preview a[href]'))
+      throw Error('external link interception');
     q('.studio-notes .tb-btn').click();
     await wait('edit note', () => q('.studio-notes textarea'));
+    q('[aria-label="Split preview"]').click();
+    await wait('split note', () => q('.note-preview strong') && q('.studio-notes textarea'));
     input(q('.studio-notes textarea'), '');
     panel('code');
     await wait('preserved buffer', () => q('.cm-editor')?.offsetWidth && q('.cm-editor').textContent.includes('greeting'));
@@ -125,15 +144,56 @@
     input(q('.chat-input'), 'Remember a color.');
     await wait('composer', () => !q('.composer .send-btn').disabled);
     q('.composer .send-btn').click();
+    const rows = () => document.querySelectorAll('.composer .queue-row');
+    for (const [index, text] of ['First waiting', 'Second waiting'].entries()) {
+      await wait('queue ready', () => q('.composer .queue-add') && !q('.chat-input').value);
+      input(q('.chat-input'), text);
+      await wait('queue enabled', () => q('.composer .queue-add:enabled'));
+      q('.composer .queue-add').click();
+      await wait(`queued ${index + 1}`, () => rows().length === index + 1);
+    }
+    const originalRow = rows()[0];
+    rows()[1].querySelector('.queue-up').click();
+    await wait('move prompt', () => rows()[0].textContent.includes('Second waiting'));
+    if (originalRow.isConnected) throw Error('stale queue control reused');
+    rows()[0].querySelector('.queue-edit').click();
+    await wait('edit prompt', () => q('.queue-editor textarea'));
+    input(q('.queue-editor textarea'), 'Revised waiting');
+    await wait('save prompt', () => q('.queue-save:enabled') && q('.queue-editor textarea').value === 'Revised waiting');
+    q('.queue-save').click();
+    await wait('edited prompt', () => !q('.queue-editor') && rows()[0].textContent.includes('Revised waiting'));
+    panel('tasks');
+    await wait('active turn', () => q('.agent-turn[aria-label="Current turn"] .agent-phase'));
+    if (q('.suite-agents').textContent.includes('Revised waiting')) throw Error('Queue text in activity');
+    panel('code');
+    rows()[1].querySelector('.queue-edit').click();
+    await wait('another queue edit', () => q('.queue-editor textarea'));
+    input(q('.queue-editor textarea'), 'Not submitted');
+    for (const count of [1, 0]) {
+      rows()[0].querySelector('[title="Remove from queue"]').click();
+      await wait(`remove prompt ${count}`, () => rows().length === count);
+    }
     await wait('Agent reply', () => q('.chat-scroll')?.textContent.includes('Cobalt.'));
+    await wait('can rename', () => q('button[aria-label="Rename chat"]:enabled'));
+    q('button[aria-label="Rename chat"]').click();
+    await wait('rename chat', () => q('.chat-name'));
+    input(q('.chat-name'), 'Colour notes');
+    await wait('rename enabled', () => q('.chat-name').value === 'Colour notes');
+    q('.chat-switcher button[type="submit"]').click();
+    await wait('new chat name', () => q('.session-select').options[0].text === 'Colour notes' && !q('.chat-name'));
     input(q('.chat-input'), 'An unsent draft');
     q('[aria-label="New chat"]').click();
     await wait('new chat', () => q('.session-select')?.options.length === 2 && !q('.chat-input').value
       && !q('.chat-scroll').textContent.includes('Cobalt.'));
-    const select = q('.session-select');
-    select.selectedIndex = 0;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    if (q('.queue-editor')) throw Error('queue draft crossed chats');
+    q('button[aria-label="Search chats"]').click();
+    await wait('search chats', () => q('.chat-search'));
+    input(q('.chat-search'), 'colour');
+    await wait('find renamed chat', () => document.querySelectorAll('.chat-switcher [role="option"]').length === 1);
+    q('.chat-switcher [role="option"]').click();
     await wait('restore chat', () => q('.chat-scroll').textContent.includes('Cobalt.') && q('.chat-input').value === 'An unsent draft');
+    if (q('.queue-editor textarea')?.value !== 'Not submitted' || !q('.queue-save').disabled) throw Error('lost queue draft');
+    q('.queue-editor button').click();
     input(q('.chat-input'), '');
     panel('usage');
     await wait('load counters', () => q('.dt-usage .du-find:enabled')?.offsetWidth);

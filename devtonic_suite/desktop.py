@@ -11,17 +11,20 @@ from threading import Thread
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
+from .desktop_actions import open_action, valid_action
 from .home import current_profile, notify_started, startup_signal
 from .profile import agent_revision
 from .setup import Setup
 from .studio import Studio, decode, local_page, public_error
+from .updates import Updater
 
 
 class Worker:
     """Serialize project/session actions away from the GUI. Never block it on model I/O."""
-    def __init__(self, studio, deliver):
+    def __init__(self, studio, deliver, updates):
         self.studio = studio
         self.deliver = deliver
+        self.updates = updates
         self.jobs = Queue()
         self.thread = Thread(target=self.run, name='workspace', daemon=True)
         self.thread.start()
@@ -51,6 +54,8 @@ class Worker:
                     studio.check_epoch(request.epoch)
                     if request.name == 'project.pick':
                         studio.choose(path)
+                    elif request.name == 'app.updates':
+                        reply['data'] = self.updates.action(request.args['action'])
                     elif request.name == 'usage.prices' and not request.args:
                         Thread(target=self.prices, args=(request, studio.insights), daemon=True).start()
                         continue
@@ -66,12 +71,14 @@ class Worker:
 
 
 class Desktop:
-    def __init__(self, root, *, project=None):
+    def __init__(self, root, *, project=None, updates=None):
         import wx
         import wx.html2 as html
 
         self.wx = wx
         self.root = root
+        self.updates = updates or Updater()
+        self.normal_close = False
         self.entry = root / 'ui' / 'index.html'
         self.token = secrets.token_urlsafe(32)
         self.ready = self.closed = self.modal = False
@@ -108,7 +115,7 @@ class Desktop:
         if not view.AddScriptMessageHandler('suite'):
             frame.Destroy()
             raise RuntimeError('Native messaging unavailable')
-        self.worker = Worker(studio, self.deliver)
+        self.worker = Worker(studio, self.deliver, self.updates)
         frame.Bind(wx.EVT_CLOSE, self.close)
         frame.Show()
         view.LoadURL(self.entry.as_uri())
@@ -215,6 +222,9 @@ class Desktop:
         if request.epoch != self.state['epoch'] or self.modal:
             self.reply(id=request.id, error='The workspace changed. Please try again.')
             return
+        if name == 'app.updates' and args['action'] == 'status':
+            self.reply(id=request.id, data=self.updates.action('status'))
+            return
         if name == 'ui.guard':
             if args.keys() == {'dirty', 'writing'} and all(type(x) is bool for x in args.values()):
                 self.dirty, self.writing = args['dirty'], args['writing']
@@ -227,6 +237,19 @@ class Desktop:
             return
         if self.signing_in is not None or (name.startswith('setup.') and name != 'setup.catalog' and self.writing):
             self.reply(id=request.id, error='Finish the current action first.')
+            return
+        if valid_action(name, args):
+            if self.pending or self.writing:
+                self.reply(id=request.id, error='Finish the current action first.')
+                return
+            self.modal = True
+            try:
+                opened = open_action(name, args, self.worker.studio.project, self.confirm, self.wx.LaunchDefaultBrowser)
+                self.reply(id=request.id, data=opened)
+            except Exception as error:
+                self.reply(id=request.id, error=public_error(error))
+            finally:
+                self.modal = False
             return
         if name == 'setup.codex':
             self.setup.cancel.clear()
@@ -261,7 +284,8 @@ class Desktop:
     def close(self, event):
         if self.signing_in is not None:
             self.setup.cancel.set()
-        if event.CanVeto():
+        ordinary = event.CanVeto()
+        if ordinary:
             if self.modal or self.writing or self.pending:
                 event.Veto()
                 return
@@ -274,6 +298,7 @@ class Desktop:
                         return
                 finally:
                     self.modal = False
+        self.normal_close = ordinary
         self.closed = True
         self.worker.jobs.put(None)
         self.worker.thread.join(timeout=1)
@@ -282,8 +307,26 @@ class Desktop:
 
 def launch(root):
     import wx
+    from .update_install import register
     app = wx.App(False)
     app.SetAppName('Devtonic Suite')
-    window = Desktop(root)
-    app.SetTopWindow(window.frame)
-    app.MainLoop()
+    # The installer can be replacing build.json. Never use that file to
+    # decide whether to participate in the installation-wide window lock.
+    lease = register(root)
+    if lease.file is None:
+        wx.MessageBox('Suite may be updating. Try again after installation or check the installation permissions.',
+                      'Devtonic Suite', wx.OK | wx.ICON_INFORMATION)
+        return
+    updates = None
+    try:
+        updates = Updater(root)
+        window = Desktop(root, updates=updates)
+        app.SetTopWindow(window.frame)
+        updates.start()
+        app.MainLoop()
+        if window.normal_close:
+            updates.finish(lease)
+    finally:
+        if updates is not None:
+            updates.stop()
+        lease.close()

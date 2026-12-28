@@ -280,6 +280,10 @@ def smoke(install):
     with disposable_home('suite-smoke-') as home, disposable_home('suite-launch-') as launch_home:
         env = isolated_environment(home)
         # Exercise the unmodified entry point and the Classic fallback separately.
+        # Use the same persisted opt-out as a user, not a special launcher mode.
+        cache = launch_home / '.devtonic' / 'updates'
+        cache.mkdir(mode=0o700, parents=True)
+        (cache / 'automatic').write_text('off\n', encoding='utf-8')
         process = subprocess.Popen(command, cwd=launch_home, env=isolated_environment(launch_home))
         try:
             subprocess.run([python, '-I', '-B', Path(__file__).resolve(), '--probe', payload],

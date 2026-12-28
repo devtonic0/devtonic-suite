@@ -65,6 +65,10 @@ class Workspace:
             with suppress(Exception):
                 self._session.close()
         self._session = None
+        self.pause_queue()
+
+    def pause_queue(self):
+        # No automatic replacement is pending once dispatch has been refused.
         self._replacing = False
         self.paused = bool(self._pending)
 
@@ -136,6 +140,26 @@ class Workspace:
             self._cancel()
         else:
             self._pending.append(prompt.strip())
+
+    def _check_waiting(self, index):
+        if type(index) is not int or not 0 <= index < len(self._pending):
+            raise ProjectError('Choose a queued prompt.')
+        # Only the original interrupt may run automatically ahead of paused prompts.
+        if self._replacing and index == 0:
+            raise ProjectError('Wait for the interrupt to finish first.')
+
+    def edit(self, index, prompt):
+        self._check_waiting(index)
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ProjectError('Enter a question first.')
+        self._pending[index] = prompt.strip()
+
+    def move(self, index, target):
+        self._check_waiting(index)
+        self._check_waiting(target)
+        if index == target:
+            raise ProjectError('Choose a different queue position.')
+        self._pending.insert(target, self._pending.pop(index))
 
     def remove(self, index):
         self._pending.pop(index)

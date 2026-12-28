@@ -25,15 +25,22 @@ def _text(value, limit=MAX_FILE):
     check_private_text(value)
 
 
+def check_review_path(path):
+    name = unicodedata.normalize('NFKC', path.as_posix()).casefold()
+    if (not path.name or name.rsplit('/', 1)[-1] == PROGRESS_FILE
+            or re.search(r'(^|[/._ -])(dotenv|netrc|npmrc|kubeconfig)([./_ -]|$)', name)):
+        raise ProjectError('Duplicate, private or reserved file. Choose another file.')
+    return name
+
+
 def validate_selection(documents):
     if not 1 <= len(documents) <= MAX_FILES:
         raise ProjectError('Select one to four clean editor files for review.')
     names = set()
     for doc in documents:
         path = _relative(doc.path)
-        name = unicodedata.normalize('NFKC', path.as_posix()).casefold()
-        if (not path.name or name in names or name.rsplit('/', 1)[-1] == PROGRESS_FILE
-                or re.search(r'(^|[/._ -])(dotenv|netrc|npmrc|kubeconfig)([./_ -]|$)', name)):
+        name = check_review_path(path)
+        if name in names:
             raise ProjectError('Duplicate, private or reserved file. Choose another file.')
         _text(path.as_posix(), 1024)
         _text(doc.text)

@@ -18,9 +18,11 @@ _FOLDER = 'Project folder changed or unavailable. Restore it or remove queued pr
 _DESTINATION = {'provider', 'model'}
 _FIELDS = {
     'chat.new': set(), 'chat.close': set(), 'chat.select': {'target'},
+    'chat.rename': {'name'},
     'chat.profile': set(), 'chat.route': _DESTINATION,
     'chat.send': _DESTINATION | {'text'}, 'chat.stop': set(),
     'chat.retry': _DESTINATION, 'chat.resume': _DESTINATION, 'chat.remove': {'index'},
+    'chat.edit': {'index', 'text'}, 'chat.move': {'index', 'target'},
 }
 
 
@@ -170,6 +172,13 @@ class ChatController:
         self._require_idle()
         if not self.project:
             raise ProjectError('Choose a trusted project folder first.')
+        if name == 'chat.rename':
+            title = args['name']
+            if not isinstance(title, str) or not title.isprintable() or not 1 <= len(title.strip()) <= 80:
+                raise ProjectError('Enter a single-line chat name of up to 80 characters.')
+            check_private_text(title)
+            self._chat.name = title.strip()
+            return
         if name == 'chat.new':
             if len(self._chats) >= 8:
                 raise ProjectError('Close a chat before opening another. The limit is eight.')
@@ -232,12 +241,12 @@ class ChatController:
             fields.discard('interrupt')
         if fields != _FIELDS.get(name):
             raise ProjectError('Invalid chat action. Check the current chat and try again.')
-        # A stale remove by row number could otherwise delete the following prompt.
-        if 'version' in args or name == 'chat.remove':
+        # Rows shift as soon as a turn finishes. Never apply an old index to a new snapshot.
+        if 'version' in args or name in ('chat.rename', 'chat.remove', 'chat.edit', 'chat.move'):
             if type(args.get('version')) is not int or args['version'] != self._version:
                 raise ProjectError(_STALE)
         ws = self.workspace
-        if name in ('chat.new', 'chat.close', 'chat.select'):
+        if name in ('chat.new', 'chat.close', 'chat.select', 'chat.rename'):
             self._conversation(name, args)
         elif name in ('chat.route', 'chat.profile'):
             self._require_idle()
@@ -260,6 +269,12 @@ class ChatController:
             if type(index) is not int or not 0 <= index < len(ws.pending):
                 raise ProjectError('Choose a queued prompt.')
             ws.remove(index)
+        elif name in ('chat.edit', 'chat.move'):
+            self._check_project()
+            if name == 'chat.edit':
+                ws.edit(args['index'], _message(args['text']))
+            else:
+                ws.move(args['index'], args['target'])
         self._version += 1
 
     def _submit(self, name, args):
@@ -370,6 +385,6 @@ class ChatController:
                 self._check_project()
                 self._next()
             except ProjectError as error:
-                ws.paused = True
+                ws.pause_queue()
                 chat.append('system', str(error))
         return True

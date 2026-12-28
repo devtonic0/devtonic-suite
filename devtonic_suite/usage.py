@@ -13,7 +13,7 @@ from .runtime import valid_route
 
 
 PERIODS = (1, 7, 14, 30)
-_SCHEMA = 'Usage unavailable: unsupported state.db schema.'
+_SCHEMA = 'Usage unavailable: unsupported usage.db schema.'
 _CHANGED = 'Usage unavailable: database changed. Try Refresh.'
 
 
@@ -24,7 +24,7 @@ class UsageError(ValueError):
 def usage_path():
     """Select one launch profile without probing it or searching for others."""
     try:
-        return active_home() / 'state.db'
+        return active_home() / 'usage.db'
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -231,9 +231,17 @@ def _aggregate(rows):
     return groups
 
 
-def _database(path):
+def _database(path, *, create_under=None):
+    # The writer alone may create missing profile directories. Validate each
+    # ancestor before descending, including when the database does not exist.
     for folder in reversed(path.parents):
-        info = folder.lstat()
+        try:
+            info = folder.lstat()
+        except FileNotFoundError:
+            if create_under is None or not folder.is_relative_to(create_under):
+                raise
+            folder.mkdir(mode=0o700)
+            info = folder.lstat()
         if (not stat.S_ISDIR(info.st_mode)
                 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise UsageError('Select a local, non-linked runtime profile.')
@@ -242,14 +250,19 @@ def _database(path):
         try:
             info = path.with_name(path.name + suffix).lstat()
         except FileNotFoundError:
-            if not suffix:
-                raise UsageError('Usage unavailable: no state.db in the selected profile.') from None
+            if not suffix and create_under is None:
+                raise UsageError('Usage unavailable: no usage.db in the selected profile.') from None
             continue
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise UsageError('Usage unavailable: unsafe database path.')
         files[suffix] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    if set(files) not in ({''}, {'', '-wal', '-shm'}):
+    if create_under is not None:
+        # Suite writes use rollback journals only. Never adopt orphaned
+        # sidecars, recover a hot journal, or write through a live WAL.
+        if files.keys() - {''}:
+            raise UsageError(_CHANGED)
+    elif set(files) not in ({''}, {'', '-wal', '-shm'}):
         raise UsageError(_CHANGED)
     return files
 

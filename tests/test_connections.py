@@ -63,7 +63,8 @@ class ConnectionsTests(unittest.TestCase):
         self.models = {'openai-api': ['one', 'two', 'one', 'bad:online', 'https://bad.invalid'], CODEX: ['gpt']}
         cli = NS(auth=self.auth, auth_codex_browser=self.browser, auth_device_flow=self.flow)
         self.enterContext(patch.dict(sys.modules, {
-            'devtonic_suite.home': NS(active_home=lambda: self.folder),
+            'devtonic_suite.home': NS(active_home=lambda: self.folder, check_runtime=Mock()),
+            'agent.credential_sources': NS(adopt_external_logins_enabled=lambda: False),
             'hermes_constants': NS(get_hermes_home=lambda: self.folder),
             'hermes_cli': cli, 'hermes_cli.auth': self.auth, 'hermes_cli.auth_codex_browser': self.browser,
             'hermes_cli.auth_device_flow': self.flow,

@@ -37,7 +37,7 @@ class UsageTests(unittest.TestCase):
         self.enterContext(patch.object(Path, 'home', return_value=home))
         self.profile = home / '.devtonic'
         self.profile.mkdir()
-        self.path = self.profile / 'state.db'
+        self.path = self.profile / 'usage.db'
         self.enterContext(patch.dict(os.environ, DEVTONIC_SUITE_PROFILE='default'))
 
     def seed(self, *rows, schema=SCHEMA):
@@ -59,7 +59,7 @@ class UsageTests(unittest.TestCase):
             os.environ['DEVTONIC_SUITE_PROFILE'] = 'work'
             with patch('sys.platform', 'win32'):
                 os.environ['LOCALAPPDATA'] = str(self.profile)
-                self.assertEqual(usage_path(), self.profile / 'accounts/work/state.db')
+                self.assertEqual(usage_path(), self.profile / 'accounts/work/usage.db')
             os.environ['DEVTONIC_SUITE_PROFILE'] = '/../other'
             self.assertIsNone(usage_path())
 

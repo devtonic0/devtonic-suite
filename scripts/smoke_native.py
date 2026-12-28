@@ -95,15 +95,18 @@ class Loopback(BaseHTTPRequestHandler):
     def complete(self, index, body):
         message = {'role': 'assistant', 'content': TURNS[index][1]}
         response = {'id': f'chatcmpl-{index}', 'model': body['model'], 'created': int(time.time())}
+        usage = {'prompt_tokens': 17, 'completion_tokens': 4, 'total_tokens': 21}
         if body.get('stream'):
             response['object'] = 'chat.completion.chunk'
             frames = []
             for delta, reason in [(message, None), ({}, 'stop')]:
                 response['choices'] = [{'index': 0, 'delta': delta, 'finish_reason': reason}]
                 frames.append('data: ' + json.dumps(response) + '\n\n')
+            frames.append('data: ' + json.dumps({**response, 'choices': [], 'usage': usage}) + '\n\n')
             self.reply((''.join(frames) + 'data: [DONE]\n\n').encode(), 'text/event-stream')
         else:
             response['object'] = 'chat.completion'
+            response['usage'] = usage
             response['choices'] = [{'index': 0, 'message': message, 'finish_reason': 'stop'}]
             self.reply(json.dumps(response).encode())
 

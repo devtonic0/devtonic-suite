@@ -8,9 +8,10 @@ import secrets
 import subprocess
 import sys
 from threading import Thread
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from .home import current_profile
+from .home import current_profile, notify_started, startup_signal
 from .profile import agent_revision
 from .setup import Setup
 from .studio import Studio, decode, local_page, public_error
@@ -120,6 +121,7 @@ class Desktop:
         if not self.ready and local_page(event.GetURL(), self.entry):
             self.ready = True
             self.send('startStudio', {'token': self.token, 'state': self.state})
+            notify_started()
 
     def send(self, callback, payload):
         if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
@@ -191,10 +193,17 @@ class Desktop:
         for key in ('DEVTONIC_SUITE_MODEL', 'DEVTONIC_SUITE_PROVIDER', 'HERMES_HOME', 'WEBVIEW2_USER_DATA_FOLDER'):
             env.pop(key, None)
         env['DEVTONIC_SUITE_PROFILE'] = name
-        child = subprocess.Popen([sys.executable, '-I', '-B', self.root / 'launch.py'],
-                                 cwd=self.root, env=env, close_fds=True)
-        Thread(target=child.wait, name='profile-window', daemon=True).start()
-        return True
+        with startup_signal() as (signal, ready):
+            env['DEVTONIC_SUITE_WINDOW'] = signal
+            child = subprocess.Popen([sys.executable, '-I', '-B', self.root / 'launch.py'],
+                                     cwd=self.root, env=env, close_fds=True)
+            Thread(target=child.wait, name='profile-window', daemon=True).start()
+            deadline = monotonic() + 15
+            while child.poll() is None and monotonic() < deadline:
+                if ready():
+                    return True
+                sleep(.05)
+        return False
 
     def message(self, event):
         if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):

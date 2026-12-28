@@ -211,8 +211,8 @@ class Project:
         try:
             # Use the launch path only to exclude a nonstandard runtime home.
             # Never probe or resolve the profile itself.
-            runtime = os.getenv('HERMES_HOME')
-            self._profile = Path(os.path.abspath(runtime)) if runtime else None
+            excluded = (os.getenv('HERMES_HOME'), os.getenv('DEVTONIC_SUITE_EXCLUDE'))
+            self._profiles = tuple(Path(os.path.abspath(folder)) for folder in excluded if folder)
             if not valid_root(self.root, Path.home()) or self._in_profile(self.root):
                 raise ProjectError(_ROOT)
             # Reject linked ancestors as well as a linked final component.
@@ -227,7 +227,7 @@ class Project:
             raise ProjectError(_ROOT) from None
 
     def _in_profile(self, path):
-        return self._profile is not None and path.is_relative_to(self._profile)
+        return any(path.is_relative_to(folder) for folder in self._profiles)
 
     @contextmanager
     def _folder(self, relative):

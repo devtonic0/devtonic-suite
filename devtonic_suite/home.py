@@ -1,4 +1,5 @@
 """One private Agent root per Suite window. Initialize before importing the runtime."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,10 @@ from .runtime import route_defaults, valid_route
 
 
 _PROFILE = 'DEVTONIC_SUITE_PROFILE'
+_WINDOW = 'DEVTONIC_SUITE_WINDOW'
+_EXCLUDE = 'DEVTONIC_SUITE_EXCLUDE'
+_MANAGED = Path('/etc/hermes') if os.name == 'posix' else None
+_bound = None
 _UNSAFE = 'Cannot use this Devtonic profile. Check ~/.devtonic and its permissions.'
 # Do not try to enumerate every provider's credentials, endpoints and profile overrides.
 # Keep only the OS, GUI, certificate and locale settings required by the desktop process.
@@ -72,17 +77,16 @@ def _write(path, text):
         _check(path)
     except FileNotFoundError:
         pass
-    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
-        tmp = Path(stream.name)
-        try:
+    stream = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
             stream.write(text + '\n')
             stream.flush()
             os.fsync(stream.fileno())
-            stream.close()
-            os.replace(tmp, path)
-        finally:
-            stream.close()
-            tmp.unlink(missing_ok=True)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _validate(provider, model, endpoint):
@@ -102,41 +106,91 @@ def settings():
     try:
         text, _ = _read(active_home() / 'config.yaml', 16384)
         config = json.loads(text, object_pairs_hook=_unique)
-        if (not isinstance(config, dict) or config.keys() - {'auth', 'model', 'devtonic'}
+        if (not isinstance(config, dict) or config.keys() - {'auth', 'model', 'devtonic', 'providers'}
                 or config.get('auth') != {'adopt_external_logins': False}
                 or config['auth']['adopt_external_logins'] is not False):
             raise ValueError
         complete = config['devtonic']['complete']
         route = config.get('model', {})
         if (type(complete) is not bool or not isinstance(route, dict)
-                or route.keys() - {'default', 'provider', 'base_url'}):
+                or route.keys() - {'default', 'provider'} or config['devtonic'].keys() != {'complete'}):
             raise ValueError
+        endpoint = ''
+        if 'providers' in config:
+            endpoint = config['providers']['suite-local']['base_url']
+            if config['providers'] != {'suite-local': {'base_url': endpoint}}:
+                raise ValueError
+            _validate('custom', 'local', endpoint)
         if not route:
-            return complete, '', '', ''
-        pair = route['provider'], route['default'], route.get('base_url', '')
-        _validate(*pair)
-        return complete, *pair
+            return complete, '', '', endpoint
+        provider, model = route['provider'], route['default']
+        _validate(provider, model, endpoint if provider == 'custom' else '')
+        return complete, provider, model, endpoint
     except (KeyError, OSError, TypeError, ValueError, RecursionError):
         raise ProjectError(_UNSAFE) from None
 
 
 def _store(complete, provider='', model='', endpoint=''):
+    global _bound
     config = {'auth': {'adopt_external_logins': False}, 'devtonic': {'complete': complete}}
-    if provider or model or endpoint:
-        _validate(provider, model, endpoint)
+    if provider or model:
         config['model'] = {'provider': provider, 'default': model}
-        if endpoint:
-            config['model']['base_url'] = endpoint
+    if endpoint:
+        # A top-level model.base_url can disable the OpenRouter credential pool
+        # even for an explicitly selected cloud chat. Bind only this local route.
+        config['providers'] = {'suite-local': {'base_url': endpoint}}
     _write(active_home() / 'config.yaml', json.dumps(config, indent=2))
+    _bound = revision()
+
+
+def revision():
+    from .profile import route_version
+    folder = active_home()
+    return folder, route_version(folder / 'config.yaml')
+
+
+def check_current():
+    if _bound != revision() or _bound[1] is None:
+        raise ProjectError('This profile changed in another window. Reopen Suite before sending.')
+
+
+def check_runtime():
+    """Refuse non-Suite overrides before Agent imports, including plugin discovery."""
+    check_current()
+    folder = active_home()
+    if str(folder) != os.environ.get('HERMES_HOME'):
+        raise ProjectError(_UNSAFE)
+    for path in (_MANAGED, folder / 'plugins', folder / '.env'):
+        if path is None:
+            continue
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise ProjectError(_UNSAFE) from None
+        raise ProjectError('External Agent settings detected. Use a separate Devtonic profile.')
+
+
+def connection_changed():
+    # Publish a new config file identity even when only the login changed.
+    check_current()
+    _store(*settings())
 
 
 def save(provider='', model='', endpoint=''):
-    _, *old = settings()
-    _store(True, *(old if (provider, model, endpoint) == ('', '', '') else (provider, model, endpoint)))
+    check_current()
+    _, previous, default, local = settings()
+    if (provider, model, endpoint) == ('', '', ''):
+        _store(True, previous, default, local)
+    else:
+        _validate(provider, model, endpoint)
+        _store(True, provider, model, endpoint or local)
 
 
 def initialize():
     """Select a profile once, for this process only. Never inherit CLI logins or keys."""
+    global _bound
     from .profile import _read
     try:
         root = _root()
@@ -162,10 +216,15 @@ def initialize():
             _check(folder / 'config.yaml')
         except FileNotFoundError:
             _store(False)
+        _bound = revision()
         _, provider, model, _ = settings()
+        check_current()
         route = route_defaults()
+        inherited = os.environ.get('HERMES_HOME', '').strip()
+        if inherited and inherited != str(folder):
+            os.environ[_EXCLUDE] = os.path.abspath(os.path.expanduser(inherited))
         for key in tuple(os.environ):
-            if key != _PROFILE and key.upper() not in _KEEP and not key.startswith(('LC_', 'XDG_')):
+            if key not in (_PROFILE, _EXCLUDE, _WINDOW) and key.upper() not in _KEEP and not key.startswith(('LC_', 'XDG_')):
                 del os.environ[key]
         os.environ.update(HERMES_HOME=str(folder), HERMES_DISABLE_LAZY_INSTALLS='1')
         if route[0]:
@@ -175,6 +234,26 @@ def initialize():
         return folder
     except (OSError, RuntimeError, ValueError):
         raise ProjectError(_UNSAFE) from None
+
+
+@contextmanager
+def startup_signal():
+    """The child acknowledges a loaded workspace, not just a successful spawn."""
+    with tempfile.TemporaryDirectory(prefix='.launch-', dir=_root()) as directory:
+        path = Path(directory)
+        yield path.name, (path / 'ready').is_file
+
+
+def notify_started():
+    name = os.environ.pop(_WINDOW, '')
+    if not re.fullmatch(r'\.launch-[a-z0-9_]{8}', name):
+        return
+    directory = _root() / name
+    try:
+        _check(directory, directory=True)
+        (directory / 'ready').touch(mode=0o600, exist_ok=False)
+    except (OSError, ProjectError):
+        pass  # A timed-out parent may already have removed its private directory.
 
 
 def profiles():

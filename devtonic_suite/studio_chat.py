@@ -72,6 +72,7 @@ class ChatController:
         self._number = 0
         self._chats = []
         self.default_route = None
+        self.check_connection = None
         self.project: Project | None = None
         self.review_result: tuple[int, review.Reply] | None = None
         self._new(*route_defaults())
@@ -325,8 +326,16 @@ class ChatController:
         return changed
 
     def _next(self, *, resume=False):
+        if self.check_connection and (resume or not self.workspace.paused):
+            try:
+                self.check_connection(self.provider)
+            except ProjectError:
+                self.workspace.pause_connection()
+                raise
         try:
             prompt = self.workspace.start_next(resume=resume)
+        except ProjectError:
+            raise
         except (ValueError, RuntimeError, OSError):
             raise ProjectError(_FOLDER) from None
         if prompt is not None:
@@ -360,7 +369,7 @@ class ChatController:
             try:
                 self._check_project()
                 self._next()
-            except ProjectError:
+            except ProjectError as error:
                 ws.paused = True
-                chat.append('system', _FOLDER)
+                chat.append('system', str(error))
         return True

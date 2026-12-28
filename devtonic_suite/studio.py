@@ -65,6 +65,7 @@ class Studio:
         self.setup = setup
         if setup:
             self.chat.default_route = setup.default
+            self.chat.check_connection = setup.require
         self.agent = agent
         self.epoch = 0
         self._bind(None)

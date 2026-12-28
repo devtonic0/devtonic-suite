@@ -69,6 +69,10 @@ def probe(payload):
             raise RuntimeError('Unexpected external credential fallback')
         if suite_home.settings() != (True, 'custom', helpers['MODEL'], endpoint):
             raise RuntimeError('Setup did not persist the selected local model')
+        from devtonic_suite.usage import read_usage, usage_path
+        totals = read_usage(usage_path()).report(7).total
+        if totals.buckets != (17, 4, 0, 0) or totals.calls != 1:
+            raise RuntimeError(f'Unexpected installed usage counters: {totals.buckets}, {totals.calls}')
         print('Installed webview passed: private setup, model lists, editor, Usage, Progress, Agent and chats.')
 
 

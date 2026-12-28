@@ -26,7 +26,7 @@ class InsightsTests(unittest.TestCase):
         self.enterContext(patch.object(Path, 'home', return_value=home))
         profile = home / '.devtonic'
         profile.mkdir()
-        self.db = profile / 'state.db'
+        self.db = profile / 'usage.db'
         self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(profile)}))
         self.enterContext(patch('devtonic_suite.usage.datetime', wraps=datetime)).now.return_value = NOW
         self.today = self.enterContext(patch('devtonic_suite.studio_insights.date')).today

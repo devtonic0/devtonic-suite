@@ -135,6 +135,11 @@
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await wait('restore chat', () => q('.chat-scroll').textContent.includes('Cobalt.') && q('.chat-input').value === 'An unsent draft');
     input(q('.chat-input'), '');
+    panel('usage');
+    await wait('load counters', () => q('.dt-usage .du-find:enabled')?.offsetWidth);
+    q('.dt-usage .du-find').click();
+    await wait('measured turn', () => q('.du-model')?.textContent.includes('suite-loopback')
+      && q('.du-metrics b')?.textContent === '21' && q('.du-find:enabled')?.textContent.includes('Find prices'));
     document.title = 'probe: passed';
   } catch (error) {
     document.title = `probe: failed ${error.message}`;

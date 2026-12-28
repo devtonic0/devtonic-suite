@@ -73,8 +73,8 @@ class UsageWindow:
         location.configure(state='readonly')
         location.pack(fill='x', pady=(6, 0))
         location.xview_moveto(1)
-        tk.Label(window, fg=MUTED, bg=BG, text='Read only · All projects · Local session start date · '
-                 'Includes auxiliary calls · No messages or logs').pack(anchor='w')
+        tk.Label(window, fg=MUTED, bg=BG, text='All projects · Local turn completion date · '
+                 'No messages or logs').pack(anchor='w')
         tk.Label(window, fg=BLUE, bg=BG, textvariable=self.as_of).pack(anchor='w', pady=(6, 0))
         tk.Label(window, fg=TEXT, bg=BG, justify='left', anchor='w', textvariable=self.summary,
                  wraplength=750).pack(fill='x', pady=(4, 8))
@@ -204,7 +204,7 @@ class UsageWindow:
         can_find = self.data and self.data.groups and not self.job.busy
         self.find_button.configure(state='normal' if can_find else 'disabled')
         self.table.delete(*self.table.get_children())
-        self.table.heading('name', text='Session start' if self.by_day.get() else 'Provider / model')
+        self.table.heading('name', text='Turn date' if self.by_day.get() else 'Provider / model')
         self.rows = {}
         self.summary.set('')
         self.alert.set('')

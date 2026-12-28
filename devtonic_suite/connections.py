@@ -25,7 +25,8 @@ _LABELS = {_CODEX: 'ChatGPT / Codex', 'zai': 'Z.AI / GLM', 'huggingface': 'Huggi
 def _agent(expected=None):
     # The launcher secures the profile before any Agent import. Also check the
     # Agent's thread-local override and reject any global credential fallback.
-    from .home import active_home
+    from .home import active_home, check_runtime
+    check_runtime()
     home = active_home()
     root = Path.home() / '.devtonic'
     if (not home.is_absolute() or (home != root and home.parent != root / 'accounts')
@@ -50,6 +51,9 @@ def _agent(expected=None):
         raise ValueError
     from hermes_cli import auth
     if auth._auth_file_path() != home / 'auth.json' or auth._global_auth_file_path() is not None:
+        raise ValueError
+    from agent.credential_sources import adopt_external_logins_enabled
+    if adopt_external_logins_enabled():
         raise ValueError
     return home, auth
 
@@ -156,6 +160,19 @@ def status() -> dict:
     except (Exception, SystemExit):
         pass
     raise ProjectError('Could not read the current profile’s connections.')
+
+
+def runtime_provider(provider, model):
+    """Authorize every real turn, including Classic, file reviews and automatic follow-ups."""
+    from .home import check_runtime, settings
+    check_runtime()
+    if valid_route(provider, model) and 'online' not in model.lower().split(':')[1:]:
+        access = status()  # Recheck the local store; never rely on a stale renderer snapshot.
+        if provider == 'custom' and settings()[3]:
+            return 'custom:suite-local'
+        if provider in access['keys'] or provider == _CODEX and access['codex']:
+            return provider
+    raise ProjectError('Set up this provider and model in Devtonic Settings before sending.')
 
 
 def save_key(provider: str, value: str) -> None:

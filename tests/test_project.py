@@ -74,11 +74,14 @@ class ProjectTests(unittest.TestCase):
                 project.Project(self.root / name)
 
     def test_nonstandard_runtime_home_is_never_a_project_or_descendant(self):
+        from devtonic_suite.home import initialize
         runtime = self.root / 'other-data'
         nested = runtime / 'sub'
         nested.mkdir(parents=True)
         (nested / 'note.txt').write_bytes(b'fixture')
-        with patch('os.getenv', side_effect={'HERMES_HOME': str(runtime)}.get):
+        with patch.dict(os.environ, {'HERMES_HOME': str(runtime)}, clear=True):
+            initialize()
+            self.assertNotEqual(os.environ['HERMES_HOME'], str(runtime))
             files = project.Project(self.root)
             self.assertEqual(files.listing()[0], [('note.txt', False)])
             for root in (runtime, nested):

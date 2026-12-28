@@ -74,7 +74,9 @@ Missing means an empty, unsaved backlog. Duplicate keys, unknown fields, malform
 
 ## Profile accounting
 
-`usage_view.UsageWindow` shows one launch profile before the user opts in. `usage.usage_path` selects the current Devtonic profile only, ignoring inherited Agent environment variables. There is no log fallback, Agent import or background refresh. Only **Load usage** or **Refresh** opens that profile's `state.db`. No credentials, endpoint URLs, session names, messages or tool records are queried.
+The embedded adapter disables conversation persistence. `accounting.py` samples cumulative Agent counters before and after each real `Session.ask`, including reviews. It records deltas with local completion time, provider, model and a positive estimate if available. The profile's `usage.db` is separate from Agent's `state.db`; it has no columns for messages, project paths, session identifiers or credentials. Recording is best effort. A locked or invalid database must not cause a completed turn to be retried.
+
+`usage.usage_path` selects the current Devtonic profile only, ignoring inherited Agent environment variables. The Usage panel reads a snapshot on **Load usage** or **Refresh**. There is no log fallback, account discovery or background network refresh.
 
 `usage.read_usage` rejects linked paths and unexpected schemas. It uses a read-only SQLite URI, query-only mode, an untrusted schema, bound time parameters and a single transaction. An idle standalone database uses `immutable=1` with file checks before and after to avoid creating WAL sidecars. When both WAL and shared memory already exist, normal SQLite read locking keeps committed WAL rows visible; SQLite may update shared-memory reader marks. Incomplete sidecar sets, a busy/changed database or an oversized report can require a refresh. No database copy or migration is made.
 

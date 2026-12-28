@@ -31,7 +31,7 @@ class Setup:
     @property
     def default(self):
         _, provider, model, _ = self._settings
-        return (provider, model) if provider else None
+        return provider, model
 
     def state(self):
         complete, provider, model, endpoint = self._settings
@@ -53,6 +53,7 @@ class Setup:
         raise ProjectError('Choose a provider from the list in Settings.')
 
     def require(self, provider, *, saving=False):
+        home.check_current()
         kind = self._entry(provider)['kind']
         if (kind == 'key' and provider not in self._access['keys']
                 or kind == 'codex' and not self._access['codex']
@@ -68,6 +69,7 @@ class Setup:
             return self.catalog()
         if chat.blocked or locked:
             raise ProjectError('Finish the turn, queue or review before changing settings.')
+        home.check_current()
         if name == 'setup.import':
             pair = profile.import_route()
             if not pair:
@@ -86,7 +88,7 @@ class Setup:
             if not profile.public_route(provider, model):
                 raise ProjectError('Enter a public model ID, not a key or URL.')
             home.save(provider, model, endpoint)
-            if endpoint != self._settings[3]:
+            if endpoint and endpoint != self._settings[3]:
                 chat.forget_connection('custom')
             self._settings = home.settings()
             chat.default_route = self.default
@@ -106,6 +108,7 @@ class Setup:
                 if not connections.sign_in(self.open_browser, self.cancel):
                     return False
             chat.forget_connection(provider)
+            home.connection_changed()
             self._access = connections.status()
         else:
             # Cancellation bypasses the serialized worker in Desktop.message.

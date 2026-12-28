@@ -213,11 +213,11 @@ const UsagePanel = React.memo(function UsagePanel({ call, notify }) {
         </div>
       </div>
       <div className="du-note" role="status">{busy ? 'Updating usage…' : report
-        ? `state.db · ${report.days.at(-1).day} – ${report.asOf} local` : 'Read-only · Selected runtime profile'}</div>
-      <div className="du-note">All projects · Local session start date · Includes auxiliary calls</div>
+        ? `usage.db · ${report.days.at(-1).day} – ${report.asOf} local` : 'Selected Devtonic profile'}</div>
+      <div className="du-note">All projects · Local turn completion date</div>
       {error && <p className="du-message" role="alert">{error}</p>}
       {report ? <UsageReport report={report} busy={busy} request={request} />
-        : !error && <p className="du-message">Load usage reads accounting counters from the profile’s state.db. No messages, credentials or logs are read.</p>}
+        : !error && <p className="du-message">Load usage reads this profile’s local Chat and Review counters. No messages, credentials or project paths are stored in usage.db.</p>}
     </div>
   </div>;
 });

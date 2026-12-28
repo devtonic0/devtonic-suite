@@ -35,7 +35,7 @@ class HomeTests(unittest.TestCase):
                      'OPENAI_BASE_URL'):
             self.assertNotIn(name, os.environ)
         self.assertEqual(profile.config_path(), self.root / 'config.yaml')
-        self.assertEqual(usage_path(), self.root / 'state.db')
+        self.assertEqual(usage_path(), self.root / 'usage.db')
         data = json.loads(profile.config_path().read_text())
         self.assertIs(data['auth']['adopt_external_logins'], False)
         self.assertFalse(data.get('model'))
@@ -64,7 +64,7 @@ class HomeTests(unittest.TestCase):
         os.environ.pop('DEVTONIC_SUITE_PROFILE')
         self.assertEqual(home.initialize(), self.root / 'accounts/work-2')
         self.assertEqual(home.settings(), (False, '', '', ''))
-        self.assertEqual(usage_path(), self.root / 'accounts/work-2/state.db')
+        self.assertEqual(usage_path(), self.root / 'accounts/work-2/usage.db')
         self.assertEqual(route_defaults(), ('', ''))
         home.save()
         home.open_profile('default', False, lambda _: True)
@@ -74,6 +74,9 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(route_defaults(), ('custom', 'demo'))
         home.save('openai', 'example', '')
         self.assertNotIn('base_url', json.loads(profile.config_path().read_text())['model'])
+        self.assertEqual(home.settings()[3], 'http://127.0.0.1:11434/v1')
+        self.assertEqual(json.loads(profile.config_path().read_text())['providers'],
+                         {'suite-local': {'base_url': 'http://127.0.0.1:11434/v1'}})
         self.assertIs(json.loads(profile.config_path().read_text())['auth']['adopt_external_logins'], False)
 
     def test_rejects_non_local_endpoints_and_invalid_names(self):
@@ -103,6 +106,26 @@ class HomeTests(unittest.TestCase):
             with self.assertRaises(ProjectError):
                 home.initialize()
             self.assertEqual(profile.config_path().read_text(), data)
+
+    def test_runtime_does_not_load_external_plugins_or_managed_overrides(self):
+        home.initialize()
+        home.check_runtime()
+        with patch.object(home, '_MANAGED', self.user), self.assertRaises(ProjectError):
+            home.check_runtime()
+        (self.root / 'plugins').mkdir()
+        with self.assertRaises(ProjectError):
+            home.check_runtime()
+
+    def test_profile_child_must_signal_startup_inside_the_private_root(self):
+        home.initialize()
+        with home.startup_signal() as (name, ready):
+            self.assertFalse(ready())
+            os.environ['DEVTONIC_SUITE_WINDOW'] = name
+            home.initialize()
+            home.notify_started()
+            self.assertTrue(ready())
+            self.assertNotIn('DEVTONIC_SUITE_WINDOW', os.environ)
+        self.assertFalse(ready())
 
     def test_profile_and_credential_store_links_are_not_followed(self):
         target = self.user / 'unrelated'

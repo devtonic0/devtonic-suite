@@ -14,6 +14,7 @@ from devtonic_suite.project import ProjectError
 from devtonic_suite.setup import Setup
 from devtonic_suite.studio import Studio, decode
 from devtonic_suite.studio_chat import ChatController
+from devtonic_suite.workspace import Workspace
 
 
 LOCAL = 'http://127.0.0.1:11434/v1'
@@ -148,6 +149,46 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.studio.state()['setup']['profiles'], ['default', 'demo'])
         self.assertEqual(home.active_home(), self.root)
 
+    def test_chat_only_choice_does_not_fill_an_unset_default(self):
+        project = self.user / 'work'
+        project.mkdir()
+        self.call('skip')
+        self.call('key', provider='openai-api')
+        self.studio.choose(project)
+        self.studio.handle(1, 'chat.route', self.scope('openai-api'))
+        self.studio.handle(1, 'chat.new', {'id': self.chat.active})
+        self.assertEqual((self.chat.provider, self.chat.model), ('', ''))
+
+    def test_connection_changes_in_another_window_stop_queued_sends(self):
+        self.call('save', **self.scope(), endpoint=LOCAL)
+        project = self.user / 'work'
+        project.mkdir()
+        self.studio.choose(project)
+        ws = self.chat.workspace
+        ws._session = self.session
+        ws._key = (project, 'demo', 'custom')
+        ws._pending = ['waiting']
+        config = self.root / 'config.yaml'
+        other = self.root / 'new'
+        other.write_bytes(config.read_bytes())
+        other.replace(config)
+        with self.assertRaisesRegex(ProjectError, 'profile changed'):
+            self.chat._next()
+        self.assertEqual(ws.pending, ('waiting',))
+        self.assertTrue(ws.paused)
+        self.session.close.assert_called_once()
+        self.session.ask.assert_not_called()
+        with self.assertRaisesRegex(ProjectError, 'profile changed'):
+            self.studio.handle(1, 'chat.resume', self.scope())
+
+    def test_credential_update_invalidates_other_windows_even_with_same_defaults(self):
+        self.call('key', provider='openai-api')
+        self.call('save', **self.scope('openai-api'), endpoint='')
+        first = home.revision()
+        self.call('key', provider='openai-api')
+        self.assertNotEqual(first, home.revision())
+        self.assertEqual(home.settings(), (True, 'openai-api', 'demo', ''))
+
     def test_only_known_setup_actions_and_no_renderer_urls_or_secrets(self):
         def request(name, **args):
             return decode(json.dumps(dict(token='window', id=1, epoch=0, name='setup.' + name, args=args)), 'window')
@@ -167,3 +208,24 @@ class SetupTests(unittest.TestCase):
         host.wx.LaunchDefaultBrowser.assert_not_called()
         self.assertTrue(host.open_browser('https://auth.openai.com/oauth/authorize?test=1'))
         host.wx.LaunchDefaultBrowser.assert_called_once()
+
+    def test_shared_dispatch_refuses_ambient_providers_and_retired_accounts(self):
+        from devtonic_suite import connections
+        with patch.object(connections, 'status', return_value={'keys': [], 'codex': False}):
+            for provider in ('custom', 'auto', 'bedrock', 'openai-api', 'openai-codex', 'custom:other'):
+                ws = Workspace()
+                ws._session = self.session
+                ws._ask((self.user, 'demo', provider), 'never send', None)
+                self.assertEqual(ws.receive()[0], 'error')
+                self.assertIsNone(ws._session)
+            self.session.ask.assert_not_called()
+
+    def test_local_and_cloud_runtime_destinations_are_distinct(self):
+        from devtonic_suite import connections
+        home.save('custom', 'demo', LOCAL)
+        with patch.object(connections, 'status', return_value={'keys': ['openrouter'], 'codex': True}):
+            self.assertEqual(connections.runtime_provider('custom', 'demo'), 'custom:suite-local')
+            self.assertEqual(connections.runtime_provider('openrouter', 'demo'), 'openrouter')
+            self.assertEqual(connections.runtime_provider('openai-codex', 'demo'), 'openai-codex')
+            with self.assertRaises(ProjectError):
+                connections.runtime_provider('custom', 'demo:online')

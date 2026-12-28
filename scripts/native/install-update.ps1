@@ -13,24 +13,26 @@ if ($parent -and !$parent.WaitForExit(60000)) { exit 1 }
 # Acquire exclusive access before touching the installation. New Suite windows
 # must be able to register here and will defer startup while this handle is held.
 $lock = [IO.Path]::Combine($env:USERPROFILE, '.devtonic', 'windows.lock')
-if ([IO.File]::Exists($lock)) {
-    $lease = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')
-}
+if (![IO.File]::Exists($lock)) { exit 1 }
 $destination = $PSScriptRoot
 $metadata = [IO.Path]::Combine($destination, 'build.json')
-foreach ($path in @($Package, [IO.Path]::GetDirectoryName($Package), $destination, $metadata)) {
+foreach ($path in @($Package, [IO.Path]::GetDirectoryName($Package), $destination, $metadata, $lock, [IO.Path]::GetDirectoryName($lock))) {
     if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
 }
+try {
+    $lease = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')
+} catch { exit 1 }
 # Hold a read-only share until CreateProcess has opened the exact file checked.
 $stream = [IO.File]::OpenRead($Package)
 try {
     if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $Digest) { exit 1 }
-    # A window may have reopened since the parent released its last-window lease.
+    # The lease protects all editors. Also catch a copy of this interpreter
+    # still initializing; unrelated inaccessible Python processes aren't Suite.
     foreach ($name in 'pythonw', 'python') {
         $exe = [IO.Path]::Combine($destination, 'python', $name + '.exe')
         foreach ($instance in [Diagnostics.Process]::GetProcessesByName($name)) {
-            $image = $instance.MainModule.FileName
-            if (!$image -or $image -eq $exe) { exit 1 }
+            try { $image = $instance.MainModule.FileName } catch { continue }
+            if ($image -eq $exe) { exit 1 }
         }
     }
     $build = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($metadata))
@@ -41,5 +43,5 @@ try {
     $stream.Dispose()
 }
 $setup.WaitForExit()
-if ($lease) { $lease.Dispose() }
+$lease.Dispose()
 exit $setup.ExitCode

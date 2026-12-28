@@ -67,6 +67,11 @@ def main():
         return
     try:
         window.root.mainloop()
+        if window.closing:
+            # No checks or downloads in Classic. If the desktop handed off a
+            # verified update, this may be the last remaining editor.
+            from devtonic_suite.updates import Updater
+            Updater(ROOT).finish(lease)
     finally:
         lease.close()
 

@@ -293,18 +293,19 @@ class Desktop:
 
 def launch(root):
     import wx
+    from .update_install import register
     app = wx.App(False)
     app.SetAppName('Devtonic Suite')
-    updates = Updater(root)
-    lease = None
-    if updates.supported:
-        from .update_install import register
-        lease = register(root)
-        if lease.file is None:
-            wx.MessageBox('Suite may be updating. Try again after installation or check ~/.devtonic/windows.lock.',
-                          'Devtonic Suite', wx.OK | wx.ICON_INFORMATION)
-            return
+    # The installer can be replacing build.json. Never use that file to
+    # decide whether to participate in the installation-wide window lock.
+    lease = register(root)
+    if lease.file is None:
+        wx.MessageBox('Suite may be updating. Try again after installation or check the installation permissions.',
+                      'Devtonic Suite', wx.OK | wx.ICON_INFORMATION)
+        return
+    updates = None
     try:
+        updates = Updater(root)
         window = Desktop(root, updates=updates)
         app.SetTopWindow(window.frame)
         updates.start()
@@ -312,6 +313,6 @@ def launch(root):
         if window.normal_close:
             updates.finish(lease)
     finally:
-        updates.stop()
-        if lease is not None:
-            lease.close()
+        if updates is not None:
+            updates.stop()
+        lease.close()

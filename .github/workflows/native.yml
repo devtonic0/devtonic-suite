@@ -118,8 +118,24 @@ jobs:
           $version = (Get-Content -Raw "$app\build.json" | ConvertFrom-Json).suite
           Remove-Item -LiteralPath "$app\ui\index.html"
           Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$app\install-update.ps1" 2147483647 $setup $hash $version
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path "$app\ui\index.html")) { throw 'Update failed' }
+          $profileRoot = $env:USERPROFILE
+          try {
+            $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'Update probe'
+            $lock = Join-Path $env:USERPROFILE '.devtonic\windows.lock'
+            $null = New-Item -ItemType Directory -Path (Split-Path $lock)
+            function Try-Update {
+              powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$app\install-update.ps1" 2147483647 $setup $hash $version
+            }
+            Try-Update
+            if ($LASTEXITCODE -eq 0 -or (Test-Path "$app\ui\index.html")) { throw 'Missing lease accepted' }
+            $lease = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'ReadWrite')
+            try {
+              Try-Update
+              if ($LASTEXITCODE -eq 0 -or (Test-Path "$app\ui\index.html")) { throw 'Busy lease accepted' }
+            } finally { $lease.Dispose() }
+            Try-Update
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path "$app\ui\index.html")) { throw 'Update failed' }
+          } finally { $env:USERPROFILE = $profileRoot }
           $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Devtonic Suite.lnk'
           if (!(Test-Path $link)) { throw 'Start menu shortcut missing' }
           $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)

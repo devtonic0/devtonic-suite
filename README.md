@@ -14,7 +14,7 @@ The [native installer workflow](https://github.com/devtonic0/devtonic-suite/acti
 
 ## First launch and profiles
 
-Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). From preview 5, **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. It downloads a verified newer build and installs it after you save and quit the last window. Debian packages require system authorization. Older previews need one manual upgrade. Source installs and Classic do not initiate updates.
+Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). From preview 5, **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. It downloads a verified newer build and installs it after you save and quit the last window. Debian packages require system authorization. Older previews need one manual upgrade. Classic can finish a pending update but never checks for one. Source installs do not self-update.
 
 Upgrading from a previous preview? Suite now starts with its own profile in `~/.devtonic` (on Windows, `%USERPROFILE%\.devtonic`). **It does not reuse your Hermes sign-in, Codex CLI session or shell API keys.** No migration is required. Choose one of the following on first launch, or reopen the wizard from **Settings → Set up chat**:
 

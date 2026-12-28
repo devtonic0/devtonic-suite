@@ -45,7 +45,8 @@
     q('.chat-route-pop [aria-label="Show providers"]').click();
     await wait('subscription option', () => q('.chat-route-pop [data-value="openai-codex"]'));
     q('.chat-route-pop [data-value="openai-codex"]').click();
-    await wait('model picker', () => !q('.chat-route-pop [aria-label="Model ID"]').disabled);
+    await wait('model picker', () => q('.chat-route-pop [aria-label="Provider"]')?.value.includes('Codex')
+      && q('.chat-route-pop [aria-label="Show models"]:enabled'));
     q('.chat-route-pop [aria-label="Show models"]').click();
     await wait('Codex models', () => q('.chat-route-pop [role="option"][data-value^="gpt-"]'));
     q('[aria-label="Close model selector"]').click();
@@ -53,7 +54,7 @@
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
     panel('chat');
     panel('code');
-    await wait('workspace', () => q('.chat-input') && q('.ft-item[data-path="hello.py"]'));
+    await wait('workspace', () => q('.chat-input')?.offsetWidth && q('.ft-item[data-path="hello.py"]')?.offsetWidth);
     if (q('.conversation').getBoundingClientRect().right > q('.studio-code').getBoundingClientRect().left + 1)
       throw Error('overlapping panels');
     const compact = !!q('.rail.compact');
@@ -66,7 +67,9 @@
     q('[title="Switch to dark theme"]').click();
     await wait('dark', () => document.documentElement.dataset.theme === 'dark');
     q('.ft-item[data-path="hello.py"]').click();
-    await wait('CodeMirror', () => q('.cm-editor')?.textContent.includes('greeting'));
+    // CodeMirror attaches its DOM before React commits the file toolbar on WKWebView.
+    await wait('CodeMirror', () => q('.cm-editor')?.textContent.includes('greeting')
+      && q('.code-line-wrap:enabled') && q('.code-position:enabled') && q('.code-recent-toggle:enabled'));
     q('.code-line-wrap').click();
     await wait('line wrapping', () => q('.cm-content.cm-lineWrapping'));
     q('.code-position').click();

@@ -4,6 +4,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
+from . import accounting, connections, home
 from .project import ProjectError
 
 
@@ -54,17 +55,26 @@ class Workspace:
         if not self.busy:
             self._prompt = None
 
-    def reset(self):
-        if self.busy:
-            raise RuntimeError('Stop the current turn before changing the conversation.')
-        self.generation += 1
+    def forget_connection(self, provider):
+        if self._key and self._key[2] == provider:
+            self.reset()
+
+    def pause_connection(self):
+        """Retire credentials but retain unsubmitted prompts for the user."""
         if self._session is not None:
             with suppress(Exception):
                 self._session.close()
         self._session = None
+        self._replacing = False
+        self.paused = bool(self._pending)
+
+    def reset(self):
+        if self.busy:
+            raise RuntimeError('Stop the current turn before changing the conversation.')
+        self.generation += 1
+        self.pause_connection()
         self._key = None
         self._prompt = None
-        self._replacing = False
         self._pending.clear()
         self.cancel_failed = False
         self.paused = False
@@ -138,6 +148,12 @@ class Workspace:
     def start_next(self, *, resume=False):
         if self.busy or not self._pending or (self.paused and not (resume or self._replacing)):
             return None
+        if self.factory is open_session:
+            try:
+                home.check_current()
+            except ProjectError:
+                self.pause_connection()
+                raise
         if not self._key[0].is_dir() or self._key[0].resolve() != self._key[0]:
             self._replacing = False
             self.paused = True
@@ -150,7 +166,17 @@ class Workspace:
         self._start(prompt)
         return prompt
 
-    def _review(self, request):
+    def _run_turn(self, session, text):
+        if self.factory is not open_session:
+            return session.ask(text)
+        _, model, provider = self._key
+        before = accounting.sample(session)
+        try:
+            return session.ask(text)
+        finally:
+            accounting.record(provider, model, before, accounting.sample(session))
+
+    def _review(self, request, provider):
         # A regular session would send these files again in subsequent history.
         stale = ('error', 'Selected files changed or unavailable. Reload and review again.')
         try:
@@ -160,7 +186,7 @@ class Workspace:
         if self._stop.is_set():
             return 'stopped', 'Turn stopped.'
         session = self._review_session = self.factory(project_root=request.project.root,
-                                                      model=request.model, provider=request.provider)
+                                                      model=request.model, provider=provider)
         try:
             message = request.message
             try:
@@ -170,7 +196,7 @@ class Workspace:
             if self._stop.is_set():
                 return 'stopped', 'Turn stopped.'
             self._asking.set()
-            answer = session.ask(message)
+            answer = self._run_turn(session, message)
             try:
                 return 'review', request.parse(answer)
             except ProjectError as exc:
@@ -184,14 +210,21 @@ class Workspace:
         root, model, provider = key
         result = ('error', 'No answer returned. Check the provider and try again.')
         try:
+            if self.factory is open_session:
+                try:
+                    provider = connections.runtime_provider(provider, model)
+                except ProjectError as error:
+                    self.pause_connection()
+                    result = ('error', str(error))
+                    return
             if request is not None:
-                result = self._review(request)
+                result = self._review(request, provider)
                 return
             if self._session is None:
                 self._session = self.factory(project_root=root, model=model, provider=provider)
             if not self._stop.is_set():
                 self._asking.set()
-                text = self._session.ask(prompt)
+                text = self._run_turn(self._session, prompt)
                 if isinstance(text, str) and text.strip():
                     result = ('answer', text.strip())
         except ImportError:

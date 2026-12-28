@@ -4,6 +4,7 @@ import { GripVertical, Maximize2, Minimize2, Undo2, X } from 'lucide-react';
 import { defaultLayout, restoreLayout, visiblePanels } from './dock-layout.mjs';
 import { StudioContext, useStudio, preference } from './bridge.js';
 import Navigation, { PanelLabel } from './Navigation.jsx';
+import Setup from './Setup.jsx';
 import Chat, { Agents, ModelSettings } from './Chat.jsx';
 import Code from './Code.jsx';
 import Review from './Review.jsx';
@@ -30,7 +31,7 @@ function ProgressLabel() {
 
 const TABS = {};
 for (const [id, label, Component] of [
-  ['chat', 'Hermes', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
+  ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
   ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
   ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],
 ]) {
@@ -217,5 +218,6 @@ export default function App({ state, request }) {
         </div>}
       </div></main>
     </div>
+    <Setup />
   </StudioContext.Provider>;
 }

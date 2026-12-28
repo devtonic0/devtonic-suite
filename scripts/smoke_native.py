@@ -95,15 +95,18 @@ class Loopback(BaseHTTPRequestHandler):
     def complete(self, index, body):
         message = {'role': 'assistant', 'content': TURNS[index][1]}
         response = {'id': f'chatcmpl-{index}', 'model': body['model'], 'created': int(time.time())}
+        usage = {'prompt_tokens': 17, 'completion_tokens': 4, 'total_tokens': 21}
         if body.get('stream'):
             response['object'] = 'chat.completion.chunk'
             frames = []
             for delta, reason in [(message, None), ({}, 'stop')]:
                 response['choices'] = [{'index': 0, 'delta': delta, 'finish_reason': reason}]
                 frames.append('data: ' + json.dumps(response) + '\n\n')
+            frames.append('data: ' + json.dumps({**response, 'choices': [], 'usage': usage}) + '\n\n')
             self.reply((''.join(frames) + 'data: [DONE]\n\n').encode(), 'text/event-stream')
         else:
             response['object'] = 'chat.completion'
+            response['usage'] = usage
             response['choices'] = [{'index': 0, 'message': message, 'finish_reason': 'stop'}]
             self.reply(json.dumps(response).encode())
 
@@ -173,13 +176,15 @@ def probe(payload):
         server.requests = []
         server.waiting, server.release = threading.Event(), threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        with (profile / 'config.yaml').open('x', encoding='utf-8') as config:
-            config.write(f'model:\n  provider: custom\n  default: {MODEL}\n'
-                         f'  base_url: http://127.0.0.1:{server.server_port}/v1\n'
-                         '  context_length: 128000\nagent:\n  api_max_retries: 1\n')
-        ui = runpy.run_path(str(payload / 'launch.py'))['create_window']()
+        launcher = runpy.run_path(str(payload / 'launch.py'))
+        launcher['prepare']()
+        from devtonic_suite import home as suite_home
+        suite_home.save('custom', MODEL, f'http://127.0.0.1:{server.server_port}/v1')
+        ui = launcher['create_window']()
         ui.root.withdraw()
         try:
+            if Path(os.environ['HERMES_HOME']) != home / '.devtonic' or any(profile.iterdir()):
+                raise RuntimeError('Classic did not isolate the Suite home')
             ui.choose(project)
             check_workspace(ui, project, pump)
             for index, (question, answer) in enumerate(TURNS):
@@ -272,10 +277,10 @@ def smoke(install):
     with disposable_home('suite-studio-') as home:
         subprocess.run([python, '-I', '-B', Path(__file__).resolve().with_name('smoke_studio.py'), payload],
                        cwd=home, env=isolated_environment(home), timeout=110, check=True)
-    with disposable_home('suite-smoke-') as home:
+    with disposable_home('suite-smoke-') as home, disposable_home('suite-launch-') as launch_home:
         env = isolated_environment(home)
         # Exercise the unmodified entry point and the Classic fallback separately.
-        process = subprocess.Popen(command, cwd=home, env=env)
+        process = subprocess.Popen(command, cwd=launch_home, env=isolated_environment(launch_home))
         try:
             subprocess.run([python, '-I', '-B', Path(__file__).resolve(), '--probe', payload],
                            cwd=home, env=env, timeout=150, check=True)

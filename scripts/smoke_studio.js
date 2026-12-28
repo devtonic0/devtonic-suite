@@ -15,7 +15,46 @@
     node.dispatchEvent(new Event('input', { bubbles: true }));
   };
   try {
-    await wait('workspace', () => q('.chat-input') && q('.ft-item[data-path="hello.py"]'));
+    const tour = selector => q(`.setup-tour[open] ${selector}`);
+    const action = name => tour(`[data-action="${name}"]`);
+    await wait('first launch', () => action('key') && !action('key').disabled);
+    if (!q('[data-panel="chat"][aria-label="Chat"]') || action('codex').disabled) throw Error('missing chat setup');
+    action('key').click();
+    await wait('provider list', () => tour('[aria-label="Show providers"]'));
+    tour('[aria-label="Show providers"]').click();
+    await wait('API providers', () => tour('[data-value="openai-api"]') && tour('[data-value="anthropic"]'));
+    input(tour('[aria-label="Provider"]'), 'anthropic');
+    await wait('filtered providers', () => !tour('[data-value="openai-api"]') && tour('[data-value="anthropic"]'));
+    tour('[data-value="anthropic"]').click();
+    await wait('native key entry only', () => action('add-key') && !action('add-key').disabled);
+    if (tour('input[type="password"]')) throw Error('key input in webview');
+    action('back').click();
+    await wait('choose local', () => action('local'));
+    action('local').click();
+    await wait('local endpoint', () => tour('[aria-label="Local endpoint"]'));
+    input(tour('[aria-label="Local endpoint"]'), 'LOCAL_TEST_ENDPOINT');
+    await wait('local route', () => !action('next').disabled && tour('[aria-label="Local endpoint"]').value === 'LOCAL_TEST_ENDPOINT');
+    action('next').click();
+    await wait('model input', () => tour('[aria-label="Model ID"]'));
+    input(tour('[aria-label="Model ID"]'), 'suite-loopback');
+    await wait('save default', () => !action('save').disabled);
+    action('save').click();
+    await wait('setup complete', () => !q('.setup-tour[open]') && q('.chat-model')?.textContent.includes('suite-loopback'));
+    q('.chat-model').click();
+    await wait('chat picker', () => q('.chat-route-pop [aria-label="Show providers"]'));
+    q('.chat-route-pop [aria-label="Show providers"]').click();
+    await wait('subscription option', () => q('.chat-route-pop [data-value="openai-codex"]'));
+    q('.chat-route-pop [data-value="openai-codex"]').click();
+    await wait('model picker', () => q('.chat-route-pop [aria-label="Provider"]')?.value.includes('Codex')
+      && q('.chat-route-pop [aria-label="Show models"]:enabled'));
+    q('.chat-route-pop [aria-label="Show models"]').click();
+    await wait('Codex models', () => q('.chat-route-pop [role="option"][data-value^="gpt-"]'));
+    q('[aria-label="Close model selector"]').click();
+    panel('settings');
+    await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
+    panel('chat');
+    panel('code');
+    await wait('workspace', () => q('.chat-input')?.offsetWidth && q('.ft-item[data-path="hello.py"]')?.offsetWidth);
     if (q('.conversation').getBoundingClientRect().right > q('.studio-code').getBoundingClientRect().left + 1)
       throw Error('overlapping panels');
     const compact = !!q('.rail.compact');
@@ -28,7 +67,19 @@
     q('[title="Switch to dark theme"]').click();
     await wait('dark', () => document.documentElement.dataset.theme === 'dark');
     q('.ft-item[data-path="hello.py"]').click();
-    await wait('CodeMirror', () => q('.cm-editor')?.textContent.includes('greeting'));
+    // CodeMirror attaches its DOM before React commits the file toolbar on WKWebView.
+    await wait('CodeMirror', () => q('.cm-editor')?.textContent.includes('greeting')
+      && q('.code-line-wrap:enabled') && q('.code-position:enabled') && q('.code-recent-toggle:enabled'));
+    q('.code-line-wrap').click();
+    await wait('line wrapping', () => q('.cm-content.cm-lineWrapping'));
+    q('.code-position').click();
+    await wait('go to line', () => q('.code-goto input'));
+    input(q('.code-goto input'), '1:4');
+    q('.code-goto [type="submit"]').click();
+    await wait('cursor position', () => q('.code-position')?.textContent.includes('Col 4'));
+    q('.code-recent-toggle').click();
+    await wait('recent files', () => q('.code-recents[open] [data-path="hello.py"]'));
+    q('[aria-label="Close recent files"]').click();
     q('[title="Maximize pane"]').click();
     await wait('maximize', () => q('.dock-mbox-show [title="Restore pane"]'));
     q('.dock-mbox-show [title="Restore pane"]').click();
@@ -84,6 +135,11 @@
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await wait('restore chat', () => q('.chat-scroll').textContent.includes('Cobalt.') && q('.chat-input').value === 'An unsent draft');
     input(q('.chat-input'), '');
+    panel('usage');
+    await wait('load counters', () => q('.dt-usage .du-find:enabled')?.offsetWidth);
+    q('.dt-usage .du-find').click();
+    await wait('measured turn', () => q('.du-model')?.textContent.includes('suite-loopback')
+      && q('.du-metrics b')?.textContent === '21' && q('.du-find:enabled')?.textContent.includes('Find prices'));
     document.title = 'probe: passed';
   } catch (error) {
     document.title = `probe: failed ${error.message}`;

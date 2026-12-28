@@ -1,20 +1,31 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
-  FileDiff, FolderOpen, MessageSquarePlus, RotateCcw, Sparkles, Square, X } from 'lucide-react';
+  FileDiff, FolderOpen, MessageSquarePlus, Plus, RotateCcw, Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, openSetup, useCatalog } from './ModelFields.jsx';
+import { connected, routeArgs, routeLocked, validModel, validProfile } from './model-options.mjs';
 import Markdown from './Markdown.jsx';
 import './chat.css';
 
 const scope = ({ id, version }) => ({ id, version });
 const destination = chat => ({ ...scope(chat), provider: chat.provider, model: chat.model });
-const locked = ({ chat, review }) => chat.busy || !!chat.pending.length || review.locked;
 const clock = seconds => [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
 
+function useChatReady() {
+  const { state: { chat, setup } } = useStudio();
+  const { entries } = useCatalog();
+  return validModel(chat.model) && connected(entries.find(entry => entry.id === chat.provider), setup);
+}
+
 function ProfileButton({ compact = false, disabled = false }) {
-  const { state, act, notify } = useStudio();
+  const { state, act, notify, writing } = useStudio();
+  const { entries } = useCatalog();
   const [loading, setLoading] = useState(false);
-  const { chat } = state;
+  const { chat, setup } = state;
+  const entry = entries.find(item => item.id === setup.provider);
+  const ready = connected(entry, setup) && validModel(setup.model);
   async function load() {
+    if (!ready) return openSetup(entry ? modelDraft(entry, setup, chat) : undefined);
     setLoading(true);
     if (await act('chat.profile', scope(chat))) {
       notify('Profile model loaded. Check the provider and model before sending.');
@@ -22,75 +33,141 @@ function ProfileButton({ compact = false, disabled = false }) {
     setLoading(false);
   }
   return <button type="button" className={compact ? 'chat-router' : 'tb-btn'} aria-label="Use profile model"
-    title={chat.turn ? 'Start a new chat to use the profile model' : 'Use profile model · Read only the public provider and model IDs'}
-    disabled={loading || disabled || locked(state) || !!chat.turn} onClick={load}>
+    title={chat.turn || chat.canRetry ? 'Start a new chat to use the profile model' : ready ? `Use ${setup.profile} · ${setup.model}` : 'Set up a profile model'}
+    disabled={loading || disabled || routeLocked(state, writing) || !!chat.turn || chat.canRetry} onClick={load}>
     {loading ? 'Loading…' : compact ? 'Profile model' : 'Use profile model'}
   </button>;
 }
 
-function RouteForm({ onApplied }) {
-  const { state, act, notify } = useStudio();
-  const { chat } = state;
-  const [provider, setProvider] = useState(chat.provider);
-  const [model, setModel] = useState(chat.model);
-  const [saving, setSaving] = useState(false);
-  const disabled = locked(state) || saving;
-  const changed = provider !== chat.provider || model !== chat.model;
-  function edit(value, set) {
-    // Keep accidental pasted keys and URLs out of the ID fields. Python validates both IDs again.
-    if (!/^[a-zA-Z0-9._+:/-]{0,192}$/.test(value) || value.includes('//') ||
-        /(?:^|[/:])(?:sk[-_]|gh[pousr]_|github_pat_|hf_|xox[baprs]-|AIza|AKIA|ASIA|glpat-|eyJ)/i.test(value)) {
-      notify('Use public provider and model IDs only, not keys or URLs.');
-      return;
-    }
-    set(value);
-  }
-  async function apply(event) {
-    event.preventDefault();
-    if (disabled || !changed || !provider || !model) return;
+function RouteForm({ onApplied, disabled, setSaving }) {
+  const { state: { chat, setup }, act, call, notify } = useStudio();
+  const { entries, error: catalogError } = useCatalog();
+  const [draft, setDraft] = useState(() => ({ ...modelDraft(null, setup, chat),
+    provider: chat.provider || setup.provider, model: chat.provider ? chat.model : setup.model }));
+  const [error, setError] = useState('');
+  const entry = entries.find(item => item.id === draft.provider);
+  const ready = connected(entry, setup);
+  const local = entry?.kind === 'local';
+  const codex = entry?.kind === 'codex';
+  const route = routeArgs(chat, setup, entry, draft);
+  const save = routeArgs(chat, setup, entry, draft, true);
+  const changed = draft.provider !== chat.provider || draft.model !== chat.model;
+  const edit = next => { setError(''); setDraft(next); };
+  async function apply(persist) {
+    const args = persist ? save : route;
+    if (disabled || !args) return;
     setSaving(true);
-    if (await act('chat.route', { ...scope(chat), provider, model })) onApplied?.();
-    setSaving(false);
+    setError('');
+    try {
+      if (persist) {
+        if (await call('setup.save', args)) notify('Default saved and applied to this chat.');
+      } else if (await act('chat.route', args)) {
+        notify('Model applied to this chat only.');
+        onApplied?.();
+      }
+    } catch (err) { setError(err.message); }
+    finally { setSaving(false); }
   }
-  return <form className="suite-route" autoComplete="off" onSubmit={apply}>
-    <label>Provider ID<input aria-label="Provider ID" spellCheck={false} autoCapitalize="none" disabled={disabled}
-      value={provider} onChange={e => edit(e.target.value, setProvider)} /></label>
-    <label>Model ID<input aria-label="Model ID" spellCheck={false} autoCapitalize="none" disabled={disabled}
-      value={model} onChange={e => edit(e.target.value, setModel)} /></label>
-    <p>{chat.turn ? 'Changing models starts a new Agent session. The transcript stays here.'
-      : 'Public IDs only. Keep credentials in Agent. Your provider receives the text you send.'}</p>
+  if (!entries.length) return <CatalogNotice error={catalogError} disabled={disabled} />;
+  return <div className="suite-route">
+    <ProviderField entries={entries} value={draft.provider} disabled={disabled}
+      onChange={id => edit(modelDraft(entries.find(item => item.id === id), setup, chat))} />
+    {draft.provider && !entry && <span className="model-warning" role="alert">Provider unavailable. Choose another provider.</span>}
+    <ModelField entry={entry} value={draft.model} disabled={disabled} onChange={model => edit({ ...draft, model })} />
+    {local && !onApplied && <EndpointField value={draft.endpoint} disabled={disabled} onChange={endpoint => edit({ ...draft, endpoint })} />}
+    {entry && <div className="route-connection">
+      <span>{local ? onApplied && ready ? setup.endpoint : 'Local server' : codex ? ready ? 'Sign-in saved' : 'Sign-in needed'
+        : ready ? 'Key saved · not verified' : 'API key needed'}</span>
+      {(!onApplied || !ready) && <button className="tb-btn" data-action="configure" disabled={disabled}
+        onClick={() => { onApplied?.(); openSetup(draft); }}>
+        {local ? 'Local setup' : codex ? ready ? 'Reconnect' : 'Connect ChatGPT / Codex' : ready ? 'Replace API key' : 'Add API key'}
+      </button>}
+    </div>}
+    {!!chat.turn && <p>Changing models starts a new session. The transcript stays here.</p>}
+    {error && <span role="alert" className="model-warning">{error}</span>}
     <div className="route-actions">
-      {!onApplied && <ProfileButton disabled={saving} />}
-      <button type="submit" className="tb-btn active" disabled={disabled || !provider || !model || !changed}>
-        {saving ? 'Applying…' : 'Apply model'}
+      <button className="tb-btn" data-action="apply" disabled={disabled || !route || !changed} onClick={() => apply(false)}>Use for this chat</button>
+      {!onApplied && <button className="tb-btn active" data-action="save" disabled={disabled || !save} onClick={() => apply(true)}>Save as default</button>}
+    </div>
+  </div>;
+}
+
+function Profiles({ disabled, setSaving }) {
+  const { state: { setup }, call, notify } = useStudio();
+  const [creating, setCreating] = useState(false);
+  const [profile, setProfile] = useState(setup.profile);
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const exists = setup.profiles.includes(name);
+  const valid = creating ? validProfile(name) && !exists : profile !== setup.profile && setup.profiles.includes(profile);
+  async function launch(event) {
+    event.preventDefault();
+    if (disabled || !valid) return;
+    setSaving(true);
+    setError('');
+    const target = creating ? name : profile;
+    try {
+      if (await call('setup.open', { profile: target, create: creating })) {
+        setCreating(false);
+        setName('');
+        setProfile(setup.profile);
+        notify(`Opened ${target} in a new window. This window still uses ${setup.profile}.`);
+      }
+    } catch (err) { setError(err.message); }
+    finally { setSaving(false); }
+  }
+  return <form className="route-card profile-card" autoComplete="off" onSubmit={launch}>
+    <h2><UserRound size={15} />Profile · {setup.profile}</h2>
+    <p>Each profile has its own accounts and defaults. Opening one launches a new window and makes it the default for next time.</p>
+    <div className="profile-row">
+      {creating ? <input autoFocus aria-label="New profile name" placeholder="Profile name" value={name} disabled={disabled}
+        autoCapitalize="none" spellCheck={false} onChange={e => { setName(e.target.value); setError(''); }} /> :
+        <select aria-label="Devtonic profile" value={profile} disabled={disabled} onChange={e => { setProfile(e.target.value); setError(''); }}>
+          {setup.profiles.map(id => <option key={id} value={id}>{id}</option>)}
+        </select>}
+      <button type="submit" className="tb-btn" data-action="open-profile" disabled={disabled || !valid}>
+        {creating ? 'Create & open' : 'Open profile'} <ArrowUpRight size={13} />
+      </button>
+      <button type="button" className="tb-btn" data-action="new-profile" disabled={disabled} onClick={() => { setCreating(!creating); setError(''); }}>
+        {creating ? 'Cancel' : <><Plus size={13} />New profile</>}
       </button>
     </div>
+    {creating && <span className={name && !valid ? 'model-warning' : 'model-hint'}>{exists ? 'That name is taken.'
+      : 'Start with a lowercase letter. Use 1–32 lowercase letters, digits, hyphens or underscores.'}</span>}
+    {error && <span role="alert" className="model-warning">{error}</span>}
   </form>;
 }
 
 export function ModelSettings({ onApplied }) {
-  const { state, open } = useStudio();
-  const { chat } = state;
-  const form = <RouteForm key={JSON.stringify([chat.id, chat.provider, chat.model])} onApplied={onApplied} />;
+  const { state, open, writing } = useStudio();
+  const { chat, setup } = state;
+  const [saving, setSaving] = useState(false);
+  const locked = routeLocked(state, writing);
+  const disabled = locked || saving;
+  const form = <RouteForm key={JSON.stringify([chat.id, chat.provider, chat.model, setup.provider, setup.model, setup.endpoint])}
+    onApplied={onApplied} disabled={disabled} setSaving={setSaving} />;
   if (onApplied) return form;
   return <section className="panel-body suite-model-settings">
-    <header className="studio-bar"><strong>Chat model</strong>
+    <header className="studio-bar"><strong>Settings</strong>
+      <button className="tb-btn" data-action="setup" disabled={disabled} onClick={() => openSetup()}>Set up chat</button>
       <button className="icon-action" onClick={() => open('chat')}>Open chat <ArrowUpRight /></button>
     </header>
     <div className="route-scroll">
+      {locked && <p role="status">Finish the current turn, queue, review or save before making changes.</p>}
+      <Profiles disabled={disabled} setSaving={setSaving} />
       <div className="route-card">
-        <h2>{chat.chats.find(item => item.id === chat.id)?.name}</h2>
-        <p>{locked(state) ? 'Finish the turn, queue or file review before changing models.'
-          : 'Choose the destination for this conversation. This does not change your Agent profile.'}</p>
+        <h2>Chat model</h2>
+        <p>Default: {setup.model ? `${setup.provider} · ${setup.model}` : 'Not set'}<br />
+          Use a model for {chat.chats.find(item => item.id === chat.id)?.name} only, or save it as the profile default and apply it here.</p>
         {form}
-        {!chat.turn && <p>Use profile model reads the public IDs from your local profile. It does not sign in or send a message.</p>}
+        {!chat.turn && setup.model && <ProfileButton disabled={saving} />}
       </div>
     </div>
   </section>;
 }
 
 function ModelPicker() {
-  const { state } = useStudio();
+  const { state, writing } = useStudio();
   const { chat } = state;
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef(null);
@@ -114,7 +191,7 @@ function ModelPicker() {
   }, [expanded]);
   const label = chat.model ? `${chat.provider} · ${chat.model}` : 'Choose model';
   return <>
-    <button ref={toggle} className="chat-model" aria-label="Choose model" title={label} disabled={locked(state)}
+    <button ref={toggle} className="chat-model" aria-label="Choose model" title={label} disabled={routeLocked(state, writing)}
       aria-expanded={expanded} aria-haspopup="dialog" onClick={() => setExpanded(!expanded)}>
       <span>{label}</span><ChevronDown size={12} />
     </button>
@@ -169,7 +246,7 @@ const Message = React.memo(function Message({ who, text, notify }) {
   }
   if (who === 'system') return <div className="msg-system">{text}</div>;
   return <div className={`msg ${who}`}>
-    <div className="who">{who === 'user' ? 'You' : 'Hermes'}
+    <div className="who">{who === 'user' ? 'You' : 'Devtonic'}
       <button className="icon-action" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={copy}>
         {copied ? <Check /> : <Copy />}
       </button>
@@ -183,11 +260,11 @@ function Welcome({ suggest }) {
   return <div className="welcome">
     <Sparkles size={28} /><h1>What are we building?</h1>
     {project ? <>
-      <p>Ask Hermes about {project} or start with a suggestion.</p>
+      <p>Ask Devtonic about {project} or start with a suggestion.</p>
       {['Explain this project', 'Review my changes', 'What’s left before launch?'].map(prompt =>
         <button key={prompt} onClick={() => suggest(prompt)}>{prompt}</button>)}
     </> : <>
-      <p>Open a trusted project folder to chat with Hermes.</p>
+      <p>Open a trusted project folder to chat with Devtonic.</p>
       <button onClick={pick}><FolderOpen size={15} />Open folder</button>
     </>}
   </div>;
@@ -196,7 +273,7 @@ function Welcome({ suggest }) {
 function Activity({ chat }) {
   const [expanded, setExpanded] = useState(true);
   return <div className="msg hermes">
-    <div className="who">Hermes</div>
+    <div className="who">Devtonic</div>
     <div className="activity-box turn-feed">
       <button className="activity-head" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <ChevronRight size={13} /><span className="dot busy" />
@@ -209,6 +286,7 @@ function Activity({ chat }) {
 
 function Transcript({ suggest }) {
   const { state: { chat, review }, act, notify } = useStudio();
+  const ready = useChatReady();
   const scroll = useRef(null);
   const follow = useRef(true);
   const pin = () => {
@@ -229,7 +307,7 @@ function Transcript({ suggest }) {
     {!chat.messages.length && <Welcome suggest={suggest} />}
     {chat.messages.map((message, index) => <Message key={index} {...message} notify={notify} />)}
     {chat.busy && <Activity key={chat.turn} chat={chat} />}
-    {chat.canRetry && <button className="tb-btn chat-retry" disabled={review.locked}
+    {chat.canRetry && <button className="tb-btn chat-retry" disabled={review.locked || !ready}
       onClick={() => act('chat.retry', destination(chat))} title="Retry the last prompt without resuming the queue">
       <RotateCcw size={13} /> Retry
     </button>}
@@ -238,6 +316,7 @@ function Transcript({ suggest }) {
 
 function PromptQueue({ submit, canSubmit, summary = false }) {
   const { state: { chat, review }, act } = useStudio();
+  const ready = useChatReady();
   const { pending, paused, busy, stopping } = chat;
   const actions = busy && !summary && !review.locked;
   if (!pending.length && !actions) return null;
@@ -245,7 +324,7 @@ function PromptQueue({ submit, canSubmit, summary = false }) {
     {pending.length > 0 && <>
       <div className="queue-heading">
         <span role="status">{pending.length} queued{paused && ' · Paused'}</span>
-        {paused && !busy && <button className="queue-resume" disabled={review.locked}
+        {paused && !busy && <button className="queue-resume" disabled={review.locked || !ready}
           onClick={() => act('chat.resume', destination(chat))}>Resume queue</button>}
       </div>
       <ol aria-label="Queued prompts">
@@ -274,12 +353,13 @@ function Stop({ compact = false }) {
 }
 
 function ChatHeader({ hasDraft }) {
-  const { state, act, confirm } = useStudio();
-  const { chat, project, review } = state;
-  const disabled = locked(state) || !project;
+  const { state, act, confirm, open, writing } = useStudio();
+  const { chat, project, review, setup } = state;
+  const disabled = routeLocked(state, writing) || !project;
+  const ready = useChatReady();
   const full = chat.chats.length >= 8;
   const status = chat.stopping ? 'Stopping…' : chat.busy ? 'Working…' : chat.pending.length ? 'Queue paused'
-    : review.locked ? 'Review pending' : !project ? 'Open a folder' : !chat.model ? 'Choose model' : 'Ready';
+    : review.locked ? 'Review pending' : !project ? 'Open a folder' : !ready ? 'Set up chat' : 'Ready';
   async function close() {
     if ((hasDraft || chat.turn) && !await confirm('Discard this chat, its draft and review history?')) return;
     act('chat.close', scope(chat));
@@ -297,6 +377,10 @@ function ChatHeader({ hasDraft }) {
       <MessageSquarePlus />
     </button>
     <button className="icon-action" aria-label="Close chat" title="Close chat" disabled={disabled} onClick={close}><X /></button>
+    <button className="icon-action chat-profile" aria-label={`Profile: ${setup.profile}. Open settings`}
+      title={`Profile: ${setup.profile} · Open settings`} onClick={() => open('settings')}>
+      <UserRound /><span>{setup.profile}</span>
+    </button>
     <span className="turn-status" role="status" title={chat.busy ? chat.status : status}>
       <span className={`dot${chat.busy ? ' busy' : status !== 'Ready' ? ' attention' : ''}`} />{status}
     </span>
@@ -336,14 +420,15 @@ function useDrafts() {
 }
 
 export default function Chat() {
-  const { state, act, open, notify } = useStudio();
+  const { state, act, open, notify, writing } = useStudio();
   const { project, review, chat } = state;
   const { input, edit, drafts } = useDrafts();
   const composer = useRef(null);
   const previous = useRef(chat.id);
   const inFlight = useRef(false);
   const [sending, setSending] = useState(false);
-  const canSubmit = !sending && !chat.missing && !review.locked && !!project && !!chat.provider && !!chat.model && !!input.trim();
+  const ready = useChatReady();
+  const canSubmit = !sending && !chat.missing && !review.locked && !!project && ready && !!input.trim();
   const queued = chat.busy || !!chat.pending.length;
   useEffect(() => {
     const focus = () => composer.current?.focus();
@@ -370,7 +455,7 @@ export default function Chat() {
     if (review.locked) return notify('Finish or cancel the file review before sending.');
     if (!project) return notify('Open a trusted project folder first.');
     if (chat.missing) return notify('Agent adapter not found. Check Agent setup.');
-    if (!chat.model || !chat.provider) return notify('Choose a provider and model before sending.');
+    if (!ready) return notify('Set up a provider and model before sending.');
     if (!canSubmit || (interrupt && chat.stopping)) return;
     inFlight.current = true;
     setSending(true);
@@ -399,10 +484,12 @@ export default function Chat() {
     <Transcript key={chat.id} suggest={suggest} />
     <div className="composer">
       {chat.missing && <button className="chat-hint" onClick={() => open('help')}>Agent not found · Open setup help <ArrowUpRight size={13} /></button>}
+      {!chat.missing && !ready && <button className="chat-hint" data-action="setup" disabled={routeLocked(state, writing)}
+        onClick={() => openSetup()}>Set up chat <ArrowUpRight size={13} /></button>}
       {review.locked && <button className="chat-hint" onClick={() => open('review')}>File review · Open review <ArrowUpRight size={13} /></button>}
       <PromptQueue submit={submit} canSubmit={canSubmit} />
-      <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Hermes"
-        placeholder={queued && !review.locked ? 'Queue a follow-up…' : 'Message Hermes…'} spellCheck={false} autoComplete="off"
+      <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
+        placeholder={queued && !review.locked ? 'Queue a follow-up…' : 'Message Devtonic…'} spellCheck={false} autoComplete="off"
         onChange={e => edit(e.target.value)} onKeyDown={keyDown} />
       <div className="compose-tools">
         <ModelPicker key={chat.id} />
@@ -429,7 +516,7 @@ export function Agents() {
       <div className="agent-card">
         <article className="agent-turn">
           <div className="agent-line">
-            <span className="agent-name"><Bot size={17} />Hermes</span>
+            <span className="agent-name"><Bot size={17} />Devtonic</span>
             <span className={`agent-status${working ? ' active' : ''}`} role="status">
               {working ? <span className="agent-bars" aria-hidden><i /><i /><i /></span> : <Clock3 size={12} />}
               {chat.busy ? chat.stopping ? 'Stopping' : 'Working' : chat.pending.length ? 'Queue paused' : 'Idle'}

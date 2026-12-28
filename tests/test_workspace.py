@@ -521,12 +521,12 @@ class WorkspaceTests(unittest.TestCase):
         self.wait_gui(ui, widget.winfo_viewable)
 
     def usage_fixture(self, *, seed=True):
-        profile = self.path.parent / 'account'
+        profile = self.path.parent / '.devtonic'
         profile.mkdir()
         self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(profile)}))
         self.network = self.enterContext(patch('http.client.HTTPSConnection', side_effect=AssertionError))
         self.addCleanup(self.network.assert_not_called)
-        path = profile / 'state.db'
+        path = profile / 'usage.db'
         if seed:
             # A test straddling midnight should not move today's charge.
             now = datetime(2025, 3, 9, 17, 45)
@@ -621,13 +621,13 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(path.exists())
         with closing(sqlite3.connect(path)) as db:
             db.execute('CREATE TABLE sessions(id TEXT, started_at REAL, input_tokens INTEGER, output_tokens INTEGER)')
-        with patch.dict(os.environ, {'HERMES_HOME': str(self.path)}):
+        with patch.dict(os.environ, DEVTONIC_SUITE_PROFILE='other'):
             panel.load_button.invoke()
             self.wait_gui(ui, lambda: not panel.job.busy)
             self.assertIn('No recorded usage', panel.summary.get())
             self.assertEqual(panel.find_button['state'], 'disabled')
             ui.close_usage()
-            self.assertEqual(self.open_usage(ui).path, self.path / 'state.db')
+            self.assertEqual(self.open_usage(ui).path, path.parent / 'accounts/other/usage.db')
         self.assertFalse(list(self.path.iterdir()))
 
     @requires_gui

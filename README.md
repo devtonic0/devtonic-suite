@@ -2,21 +2,36 @@
 
 A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
 
-The **third developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include provider credentials or model weights. This is not full Desktop feature parity: there is no terminal, Git integration, external worker management or connected accounts in Suite.
+The **fourth developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite does not yet have Desktop's terminal, Git integration or external worker management.
 
-![Hermes alongside a syntax-highlighted Python file in the installed Suite workspace](docs/images/studio.png)
+![Chat alongside a syntax-highlighted Python file in the installed Suite workspace](docs/images/chat.png)
 
-*Installed Linux preview with a disposable project. [Previous workspace](docs/images/workspace.png).*
+*Installed Linux preview with a disposable project and test profile. [Previous workspace](docs/images/studio.png).*
 
 ## Platforms
 
 The [native installer workflow](https://github.com/devtonic0/devtonic-suite/actions/workflows/native.yml) targets **Windows x64** with WebView2 (Setup.exe), **macOS on Apple silicon** with WKWebView (DMG) and **Ubuntu 24.04+ / Debian 13 x64** with WebKitGTK 4.1 (DEB). Download only an artifact from a trusted successful run. CI installs each package and drives both the default workspace and Classic with a local test provider before upload. Preview builds are unsigned and not notarized. See [installation, verification and removal](docs/packaging.md).
 
+## First launch and profiles
+
+Upgrading from a previous preview? Suite now starts with its own profile in `~/.devtonic` (on Windows, `%USERPROFILE%\.devtonic`). **It does not reuse your Hermes sign-in, Codex CLI session or shell API keys.** No migration is required. Choose one of the following on first launch, or reopen the wizard from **Settings → Set up chat**:
+
+- **Connect ChatGPT / Codex** opens the system browser for a separate sign-in. Use a ChatGPT account with Codex access. Allow the return to `localhost:1455` on this machine. Close any other Codex sign-in if that port is busy. This is separate from OpenAI API billing.
+- **Use an API key** lets you search for a provider. Enter the key only in the native masked prompt. Keys are saved locally by Agent, not verified with a test request. Never enter one in Chat or a model field.
+- **Use a local model** connects to an OpenAI-compatible server you already run. For example, enter `http://127.0.0.1:11434/v1`, then your exact local model ID. Only loopback HTTP with an explicit port and `/v1` is accepted. Suite does not start or download a model.
+- **Continue offline** opens the workspace without connecting anything. **Import model IDs from Hermes** is optional and reads only the public provider and model pair from the standard profile. It does not copy authentication or server addresses.
+
+![First launch on an 800 by 560 display](docs/images/setup.png)
+
+Search the built-in list or type an exact model ID. Suggestions are offline, not a guarantee of access. **Save & use** makes this the default for the profile and the current chat. In [Chat's model picker](docs/images/providers.png), **Use for this chat** leaves the default alone. Switching models or replacing credentials can start a fresh Agent session; the visible conversation stays in the window.
+
+Click the profile name in Chat or open **Settings → New profile**. Use a lowercase name such as `work` or `personal-2`. Opening a profile starts a separate window and selects it for the next launch, without changing existing windows. Each named profile lives under `~/.devtonic/accounts/` with its own defaults, Agent credential store and usage. A new profile starts with the wizard. Keep this folder private; `auth.json` can contain usable credentials. Uninstalling the app does not delete these files.
+
 ## Desktop workspace
 
 Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes. Only visual preferences are stored when the system webview allows it.
 
-**Hermes** keeps independent drafts and conversations. **Code** uses CodeMirror 6. **Map** browses the same project files by folder. **Notes** is an in-memory Markdown scratchpad; adding a note to a draft does not send it. **Agents** shows the current chat's activity. **Progress** is a separate, explicitly saved project checklist. **Usage** and **Review** are opt-in. Choose **Settings** to enter public provider/model IDs or load the profile model; configure credentials in Agent, never in the chat.
+**Chat** keeps independent drafts and conversations. **Code** uses CodeMirror 6. **Map** browses the same project files by folder. **Notes** is an in-memory Markdown scratchpad; adding a note to a draft does not send it. **Agents** shows the current chat's activity. **Progress** is a separate, explicitly saved project checklist. **Usage** and **Review** are opt-in.
 
 ## Setup from source (Classic)
 
@@ -40,7 +55,7 @@ python -m devtonic_suite
 
 The installed GUI entry point is `devtonic-suite`. The window opens without credentials. For local editing only, run `python -m devtonic_suite` from the Suite checkout with Python 3.11–3.14 and Tk. Skip Agent setup and go straight to **Open folder** → **Code**.
 
-1. Choose **Agent setup** or press **F1** for the local guide. If the adapter is missing, check that Suite and the matching Agent fork are installed together. Configure provider access in **Agent**, in the profile you use with Suite. The guide doesn't launch anything, change settings or check your account. Never put a key in Suite or in chat.
+1. Choose **Agent setup** or press **F1** for the local guide. If the adapter is missing, check that Suite and the matching Agent fork are installed together. Classic uses the same isolated Suite profile. Use the standard installer's first-launch wizard to configure the account; the Classic guide does not sign you in.
 2. Use **Open folder** to choose a trusted project. Check the **provider name** and **model ID**. Enter them if blank. You can use **Tab** and **Shift+Tab** to leave the composer and navigate the controls.
 3. Press **Enter** or choose **Send**. Your provider may receive prompt and project data. Local UI does not guarantee local inference.
 
@@ -57,6 +72,9 @@ On macOS use **⌘** in place of **Ctrl**. The panel finder lists actions availa
 | Ctrl+T | New chat in the current project. Switch chats with the toolbar picker. |
 | F1 / F2 | Help / Code. Classic also supports Shift+F2 for a separate editor. |
 | Ctrl+P | Quick Open by partial relative path, ignoring case. |
+| Ctrl+Shift+O | Recent files in the current project (desktop editor only). |
+| Ctrl+G | Go to line or `line:column` (desktop editor). |
+| Alt+Z | Toggle line wrapping without changing the file (desktop editor). |
 | Ctrl+Shift+F | Search the saved text of project files for a literal, case-sensitive phrase. |
 | F4 / F5 / F6 | Profile usage, project progress, file review. |
 | F7 | Agent activity: bundled revision, current turn, elapsed time, Stop, queue and Resume. |
@@ -72,6 +90,8 @@ The Agent panel reports this chat's work, not other processes. It never lists pr
 5. Save checks for outside changes, including a replacement or deletion. On a conflict, the editor keeps your buffer. Copy edits you want to keep, then choose **Reload** to read the disk version. There is no forced overwrite, automatic merge or background watcher.
 
 Use **Search** or **Quick Open**, enter a query and press Enter. Open a result to jump to the matching line. Searches are local and on demand: no index, no unsaved changes and no network traffic. They skip generated folders and stop at 200 results, 2,000 files, 200 folders, 12 levels or 32 MiB of normalized text. Partial results are labeled. Changing or clearing the query retires old results.
+
+In the desktop editor, click a breadcrumb to reveal that folder or file in the tree. **Recent files** remembers up to ten opened paths in memory only, not their contents. Switching projects clears the list. Reopening still checks for unsaved changes and review locks.
 
 This preview edits one existing UTF-8 text file at a time, up to **256 KiB** including the optional BOM. It preserves a consistent LF, CRLF or CR convention and does not add a final newline. It refuses binary data, mixed endings and other encodings. Use a dedicated editor for files with special permissions or metadata.
 
@@ -102,8 +122,8 @@ Use up to 1,000 single-line titles of 240 characters each, within the editor's 2
 
 ## Profile usage (F4)
 
-1. Open **Usage** and choose **Load usage** to read accounting counters from the selected Agent profile's `state.db`. This is **all projects**, not just the open folder or current model. To choose a different profile, launch Suite with an absolute `HERMES_HOME`. No database is created and no chat text, settings or diagnostic logs are collected.
-2. Compare **Today** or the last **7**, **14** or **30** local calendar days. Select a model for fresh input, output, cache reads, cache writes and auxiliary calls. **By day** groups by session start. **Refresh** takes another snapshot; switching ranges does not. *Unavailable* is a read problem, not an empty report. `—` indicates a missing count or inapplicable amount; `+` marks an incomplete count.
+1. After a Chat or Review turn, open **Usage** and choose **Load usage**. Suite saves reported counters in the selected profile's `usage.db`, not in your project. This covers **all projects in that profile**. No prompts, replies, credentials or paths are stored in this database. It does not import old Hermes usage. A fresh profile may have no database until its first measured turn.
+2. Compare **Today** or the last **7**, **14** or **30** local calendar days. Select a model for fresh input, output, cache reads and cache writes. **By day** groups by local turn completion date. **Refresh** takes another snapshot; switching ranges does not. *Unavailable* is a read problem, not an empty report. `—` indicates a missing count or inapplicable amount; `+` marks an incomplete count.
 3. Optional: **Find prices** downloads the public [models.dev catalog](https://models.dev/api.json) without signing in. Suite matches provider and model IDs locally. It sends no IDs, prompts, usage or profile information. These are current base rates, not historical prices, account discounts or tiered rates. A failed or unmatched lookup keeps previous prices.
 4. To work offline or override a listed rate, select a model, enter USD **per million tokens** in the relevant fields and choose **Apply rates**. Blank falls back to the listed rate; `0` explicitly prices that bucket at zero. Recorded charges and recorded estimates take priority. An unpriced amount is **Unknown**, not free. **Partial** totals omit unknowns. `≈` includes estimates, not an invoice.
 5. Subscription **API equivalent** is for comparison only. It never contributes to cost or alerts. **Set alerts** checks the known cost for today, including estimates. Alerts only display a message; they don't stop calls. Zero or blank disables a threshold. Prices, overrides and alerts last only until the Usage window closes.

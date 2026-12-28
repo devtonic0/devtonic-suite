@@ -13,13 +13,7 @@ from .usage import usage_path
 
 def config_path():
     """Use the same launch profile as Usage, without opening its database."""
-    custom = os.getenv('HERMES_HOME', '')
-    if custom and (custom != custom.strip() or not Path(custom).is_absolute()):
-        return None
-    try:
-        path = usage_path()
-    except (OSError, RuntimeError, ValueError):
-        return None
+    path = usage_path()
     return path.with_name('config.yaml') if path else None
 
 
@@ -127,6 +121,20 @@ def read_route(path):
     """Return only validated IDs and the version of the file that supplied them."""
     if path is None or path != config_path():
         return None
+    return _read_pair(path)
+
+
+def import_route():
+    """User-initiated import of two IDs only, never a CLI-selected path or auth data."""
+    if sys.platform == 'win32':
+        folder = Path(os.getenv('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'hermes'
+    else:
+        folder = Path.home() / '.hermes'
+    result = _read_pair(folder / 'config.yaml')
+    return result[0] if result else None
+
+
+def _read_pair(path):
     try:
         import ruamel.yaml as yaml  # Already in the Agent's frozen runtime.
     except ImportError:

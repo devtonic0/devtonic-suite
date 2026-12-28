@@ -7,8 +7,8 @@ The first milestone is an installable developer preview. A working chat window a
 - [x] Native project picker, provider/model selection, serialized background turns and a queue with remove, interrupt, pause and resume.
 - [x] Verify a two-turn conversation against the packaged in-process [Agent adapter](https://github.com/devtonic0/devtonic-agent) without a CLI or external daemon. The Linux installed-copy test also checks Stop, a follow-up and a project change with a loopback provider.
 - [x] Build and launch the [native installers](docs/packaging.md) from clean runners: Linux x64 DEB, Windows x64 Setup and macOS arm64 DMG. Each [installed copy](https://github.com/devtonic0/devtonic-suite/actions/runs/52141265896) passed the bundled runtime smoke before artifact upload. These previews are unsigned.
-- [ ] Provide first-run provider discovery and a safe handoff for unconfigured profiles. Keep credentials out of the prompt and logs.
-  - Optional launch-supplied IDs, explicit **Use profile model**, manual overrides and an offline Agent setup guide. The installed probe loads a disposable profile. Account discovery and live provider verification are not part of this preview.
+- [x] Provide first-run provider discovery and a safe handoff for unconfigured profiles. Keep credentials out of the prompt and logs.
+  - The desktop wizard supports offline use, local models, a native API key prompt and separate ChatGPT / Codex sign-in. Searchable model IDs come from the bundled catalog. The installed probe sets up a disposable local profile; it does not verify live accounts.
 
 ## Workspace
 
@@ -18,7 +18,7 @@ The first milestone is an installable developer preview. A working chat window a
   - F7 reports the bundled Agent revision, current turn, elapsed time and queued work. Tests cover paused follow-ups, stop and route-bound retry. No remote worker or tool-event stream yet.
 - [x] Add keyboard panel navigation, a collapsible sidebar, a resizable chat/editor split and independent in-memory chats with separate routes, drafts and sessions.
 - [x] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
-  - Local preview: one existing UTF-8 file at a time, literal in-file Find, explicit save and discard guards. Verified with disposable projects and native Tk on Linux. Packaged cross-platform validation remains separate.
+  - One UTF-8 file at a time, explicit save and discard guards. The desktop editor also has project-scoped recent files, reveal-by-path, go to line and word wrap.
 - [x] Support explicit file sharing, review, rejection, cancellation and verified per-file saves in Suite without granting the agent tools.
   - Local preview: F6 uses one-shot text sessions. Linux Tk with injected sessions and disposable projects; approval writes require Linux permission checks. The installed Agent and provider integration remain separate gates.
 - [x] Add opt-in profile usage and local pricing estimates, with subscription equivalents separate from spend.

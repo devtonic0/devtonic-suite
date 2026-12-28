@@ -6,6 +6,7 @@ import secrets
 from urllib.parse import unquote, urlsplit
 
 from .project import Project, ProjectError
+from .setup import valid_request
 from .studio_chat import ChatController
 from .studio_files import FilesController
 from .studio_insights import InsightsController
@@ -43,8 +44,9 @@ def decode(raw, token):
                 or not isinstance(data['token'], str) or not secrets.compare_digest(data.pop('token'), token)
                 or not all(type(data[k]) is int and 0 <= data[k] < 2**53 for k in ('id', 'epoch'))
                 or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
-                or not re.fullmatch(r'(?:files|chat|usage|progress|review)\.[a-z][A-Za-z0-9_-]{0,39}'
-                                    r'|project\.pick|ui\.(?:confirm|guard)', data['name'])):
+                or not (valid_request(data['name'], data['args'])
+                        or re.fullmatch(r'(?:files|chat|usage|progress|review)\.[a-z][A-Za-z0-9_-]{0,39}'
+                                        r'|project\.pick|ui\.(?:confirm|guard)', data['name']))):
             return None
         return Request(**data)
     except (ValueError, RecursionError, TypeError):
@@ -58,8 +60,12 @@ def public_error(exc):
 
 class Studio:
     """One owner, one queue. Project roots are only supplied by the native picker."""
-    def __init__(self, chat=None, *, agent=''):
+    def __init__(self, chat=None, *, agent='', setup=None):
         self.chat = chat or ChatController()
+        self.setup = setup
+        if setup:
+            self.chat.default_route = setup.default
+            self.chat.check_connection = setup.require
         self.agent = agent
         self.epoch = 0
         self._bind(None)
@@ -72,6 +78,7 @@ class Studio:
 
     def state(self):
         return {'project': self.project.root.name if self.project else '', 'epoch': self.epoch,
+                'setup': self.setup.state() if self.setup else None,
                 'agent': self.agent, 'chat': self.chat.state(), 'review': self.review.state(self.chat)}
 
     def choose(self, path):
@@ -88,10 +95,20 @@ class Studio:
 
     def handle(self, epoch, name, args):
         self.check_epoch(epoch)
-        if self.review.state(self.chat)['locked'] and (
+        locked = self.review.state(self.chat)['locked']
+        if self.setup and name.startswith('setup.'):
+            return self.setup.handle(name, args, self.chat, locked)
+        if locked and (
                 name in ('files.save', 'files.open', 'progress.save')
                 or name.startswith('chat.') and name != 'chat.stop'):
             raise ProjectError('Finish or cancel the current review first.')
+        if self.setup:
+            if name in ('chat.route', 'chat.send', 'chat.retry', 'chat.resume'):
+                self.setup.require(args.get('provider'))
+            elif name == 'chat.profile':
+                self.setup.require(self.setup.state()['provider'])
+            elif name == 'review.send':
+                self.setup.require(self.chat.provider)
         if name.startswith('chat.'):
             return self.chat.handle(name, args)
         if name.startswith('files.'):

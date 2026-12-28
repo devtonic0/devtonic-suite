@@ -11,7 +11,7 @@ const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: B
 const groups = {
   Workspace: ['chat', 'tasks', 'code', 'review'],
   Project: ['progress', 'notes', 'map'],
-  Hermes: ['usage'],
+  Account: ['usage'],
 };
 
 export function PanelLabel({ id, label }) {
@@ -34,7 +34,8 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
   }
   useEffect(() => {
     function shortcut(e) {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.defaultPrevented || e.isComposing
+          || (!dialog.current.open && document.querySelector('dialog[open]'))) return;
       if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setCompact(c => !c);
@@ -52,7 +53,8 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
   }, [index, query, mode]);
   useEffect(() => { preference('compact', compact ? '1' : '0'); }, [compact]);
   const items = [
-    ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id), id === 'chat' ? 'Chat' : '']),
+    ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id)]),
+    [Settings2, 'Set up a provider or model…', () => window.dispatchEvent(new Event('studio:setup')), 'Codex · API key · Local'],
     [FolderOpen, 'Open folder…', actions.pick],
     [FileCode2, 'Quick open file', actions.quick],
     [Search, 'Search project', actions.search],

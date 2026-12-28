@@ -31,7 +31,7 @@ class ActivityTests(unittest.TestCase):
         from devtonic_suite.app import App
         self.addCleanup(gc.collect)
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.profile = home / 'selected'
+        self.profile = home / '.devtonic'
         self.profile.mkdir()
         (self.profile / 'config.yaml').write_text('model: {provider: local, default: demo}\n')
         self.project = home / 'work'
@@ -329,14 +329,14 @@ class ActivityTests(unittest.TestCase):
         self.wait(lambda: not panel.job.busy)
         self.assertEqual(self.route(), ('local', 'demo'))
         release, _ = self.slow_read()
-        os.environ['HERMES_HOME'] = str(self.profile / 'other')
+        os.environ['DEVTONIC_SUITE_PROFILE'] = 'other'
         release.set()
         self.wait(lambda: not panel.job.busy)
         self.assertEqual(self.route(), ('local', 'demo'))
 
     def test_no_project_config_and_no_late_read_after_turn_and_reset(self):
         panel = self.open_panel()
-        with patch.dict(os.environ, {'HERMES_HOME': str(self.project)}), \
+        with patch('devtonic_suite.profile.config_path', return_value=self.project / 'config.yaml'), \
                 patch('devtonic_suite.profile.read_route') as read:
             panel.load_route()
             read.assert_not_called()

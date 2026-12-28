@@ -10,7 +10,11 @@ The launcher loads only the installed `ui/index.html`. The host blocks subsequen
 
 ## First run
 
-`devtonic_suite.runtime` accepts two opt-in launch hints: `DEVTONIC_SUITE_PROVIDER` and `DEVTONIC_SUITE_MODEL`. The pair is validated together. ID fields restrict length and characters and reject common credential prefixes. This is a guard against mistakes, not secret detection for arbitrary text. **Agent setup** is a static, local handoff, not a credential form or link launcher.
+Before importing Agent, `home.initialize` selects `~/.devtonic` or `~/.devtonic/accounts/<name>`, drops inherited provider settings and sets `HERMES_HOME` in this process only. Using `accounts/` rather than the Agent's `profiles/` layout avoids fallback to the default profile's auth store. The Suite-owned `config.yaml` is a bounded JSON subset of YAML with external login adoption disabled. It contains setup completion, public IDs and, for a local model, a loopback endpoint. Two optional launch hints, `DEVTONIC_SUITE_PROVIDER` and `DEVTONIC_SUITE_MODEL`, are validated as a pair. ID checks guard against common mistakes, not arbitrary secret detection.
+
+`setup.py` reads the offline catalog and connection flags on the serialized worker. The renderer gets only public values. `connections.py` uses the bundled Agent's credential store. API keys are entered in a native dialog, never a webview field. Codex uses the system browser and a temporary loopback authorization callback with state and PKCE; the CLI login is not imported. Changing a connection retires affected sessions. Profile changes launch only the same installed interpreter and adjacent launcher, in a separate process with the new profile name, not a user-supplied command. This prevents live windows sharing mutable Agent globals.
+
+The optional import action reads just the two public IDs in the standard Hermes config using the same bounded parser as **Use profile model**. It never selects a custom path or copies credentials. The installed webview owns the interactive wizard; Classic uses the same profile and offers a static setup guide.
 
 **Use profile model** explicitly reads the selected profile's regular, unlinked `config.yaml` outside the project (256 KiB maximum). `profile.py` uses the Agent's pinned ruamel.yaml to compose bounded nodes without constructing arbitrary objects, expanding variables, aliases or tags. Only the validated provider/model pair and file version return to Tk. Sending is blocked until the read completes or is cancelled. Delivery rechecks the file version, launch path, workspace, session generation and manual edits. There is no automatic discovery or access probe. Installed builds identify their Agent via adjacent `build.json` and the isolated launcher's path, never project metadata.
 
@@ -70,7 +74,9 @@ Missing means an empty, unsaved backlog. Duplicate keys, unknown fields, malform
 
 ## Profile accounting
 
-`usage_view.UsageWindow` shows one launch profile before the user opts in. `usage.usage_path` prefers `HERMES_HOME`, otherwise the platform default (`~/.hermes` or Windows local app data `hermes`) with `HERMES_DATA_DIR_SUFFIX`. There is no profile enumeration, log fallback, Agent import or background refresh. Only **Load usage** or **Refresh** opens that profile's `state.db`. No credentials, endpoint URLs, session names, messages or tool records are queried.
+The embedded adapter disables conversation persistence. `accounting.py` samples cumulative Agent counters before and after each real `Session.ask`, including reviews. It records deltas with local completion time, provider, model and a positive estimate if available. The profile's `usage.db` is separate from Agent's `state.db`; it has no columns for messages, project paths, session identifiers or credentials. Recording is best effort. A locked or invalid database must not cause a completed turn to be retried.
+
+`usage.usage_path` selects the current Devtonic profile only, ignoring inherited Agent environment variables. The Usage panel reads a snapshot on **Load usage** or **Refresh**. There is no log fallback, account discovery or background network refresh.
 
 `usage.read_usage` rejects linked paths and unexpected schemas. It uses a read-only SQLite URI, query-only mode, an untrusted schema, bound time parameters and a single transaction. An idle standalone database uses `immutable=1` with file checks before and after to avoid creating WAL sidecars. When both WAL and shared memory already exist, normal SQLite read locking keeps committed WAL rows visible; SQLite may update shared-memory reader marks. Incomplete sidecar sets, a busy/changed database or an oversized report can require a refresh. No database copy or migration is made.
 

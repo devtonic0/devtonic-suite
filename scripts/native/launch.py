@@ -23,17 +23,17 @@ def configure_tk(python):
 def prepare():
     if Path(sys.prefix).resolve() != ROOT / 'python' or not sys.flags.isolated:
         raise RuntimeError('Start Devtonic Suite from the installed launcher.')
-    configure_tk(ROOT / 'python')
-    os.environ['HERMES_DISABLE_LAZY_INSTALLS'] = '1'
     # pythonw has no console. The agent's logging/stdio setup expects streams.
     for stream in ('stdout', 'stderr'):
         if getattr(sys, stream) is None:
             setattr(sys, stream, open(os.devnull, 'w', encoding='utf-8'))
     sys.path[:0] = [str(ROOT), str(ROOT / 'runtime')]
+    from devtonic_suite.home import initialize
+    profile = initialize()
+    configure_tk(ROOT / 'python')
     if sys.platform == 'win32':
         # WebView2 must not try to write next to the installed interpreter.
-        cache = Path(os.environ['LOCALAPPDATA']) / 'Devtonic Suite' / 'WebView2'
-        os.environ['WEBVIEW2_USER_DATA_FOLDER'] = str(cache)
+        os.environ['WEBVIEW2_USER_DATA_FOLDER'] = str(profile / 'WebView2')
 
 
 def create_window():

@@ -130,8 +130,9 @@ class App:
         messagebox.showinfo('Agent setup', (
             '1. Native installers include Devtonic Agent. Running from source? '
             'Follow Setup in the Suite README.\n\n'
-            '2. In Agent’s provider settings for this profile, sign in and choose a model. '
-            'Keep credentials in Agent, never in Suite.\n\n'
+            '2. Open the standard Suite window and choose Settings → Set up chat. '
+            'Sign-ins and defaults belong to your Devtonic profile under ~/.devtonic. '
+            'Never paste a key into Chat.\n\n'
             '3. In a new chat, choose Use profile model or enter both IDs manually. '
             'Check the destination before sending. F7 shows Agent activity.\n\n'
             'Agent instructions: https://github.com/devtonic0/devtonic-agent'
@@ -750,6 +751,8 @@ class App:
 
 
 def main():
+    from .home import initialize
+    initialize()
     root = tk.Tk()
     App(root)
     root.mainloop()

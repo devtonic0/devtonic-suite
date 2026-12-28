@@ -18,7 +18,7 @@ class StudioChatTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, 'home', return_value=self.home))
-        self.config = self.home / 'selected' / 'config.yaml'
+        self.config = self.home / '.devtonic' / 'config.yaml'
         self.config.parent.mkdir()
         self.enterContext(patch.dict(os.environ, {
             'HERMES_HOME': str(self.config.parent),

@@ -2,6 +2,8 @@
 .suite-chat { position:relative; min-height:0 }
 .suite-chat .chat-meta { flex:none }
 .suite-chat .chat-meta .icon-action { flex:none }
+.suite-chat .chat-meta .chat-profile { gap:4px; color:var(--ink); max-width:28% }
+.suite-chat .chat-profile span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .suite-chat .session-picker { min-width:0; position:relative; display:flex; align-items:center }
 .suite-chat .session-picker svg { position:absolute; right:4px; pointer-events:none; color:var(--dim) }
 .suite-chat .chat-meta .session-select { -webkit-appearance:none; appearance:none; text-overflow:ellipsis; padding-right:22px; max-width:100%; border-radius:6px }
@@ -46,24 +48,36 @@
   background:var(--panel); border:1px solid var(--border2); border-radius:12px;
   box-shadow:0 8px 32px #0002; padding:10px 14px 14px;
 }
-.suite-chat .chat-route-pop > div { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px }
+.suite-chat .chat-route-pop > div:first-child { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px }
 .suite-chat .chat-route-pop strong { font-size:13px; font-weight:600 }
+.suite-chat .chat-route-pop .model-list { max-height:min(118px,22vh) }
+.suite-model-settings { container:suite-settings / inline-size; overflow-wrap:anywhere }
 .suite-model-settings .studio-bar { flex:none; font-size:12px }
 .suite-model-settings .studio-bar .icon-action { gap:6px }
 .suite-model-settings .route-scroll { flex:1; min-height:0; overflow:auto; padding:16px }
 .suite-model-settings .route-card { max-width:550px; margin:auto; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--bg2) }
-.suite-model-settings .route-card h2 { font-size:14px; font-weight:600; margin:0; letter-spacing:-.2px }
-.suite-model-settings .route-card > p { font-size:12px; margin:6px 0 16px; color:var(--dim) }
-.suite-model-settings .route-card > p:last-child { margin:16px 0 0; border-top:1px solid var(--border); padding-top:12px }
-.suite-model-settings .route-card input { background:var(--panel) }
-.suite-route { display:grid; min-width:0; gap:10px; color:var(--text); font:500 12px/1.5 Inter,sans-serif }
-.suite-route label { display:grid; min-width:0; gap:4px }
-.suite-route input { width:100%; min-width:0; font:12px/1.5 var(--mono); color:var(--text); padding:6px 8px;
-  background:var(--bg2); border:1px solid var(--border2); border-radius:7px }
+.suite-model-settings .route-card h2 { display:flex; align-items:center; gap:6px; font-size:14px; font-weight:600; margin:0; letter-spacing:-.2px }
+.suite-model-settings .route-card > p { font-size:12px; margin:6px 0 12px; color:var(--dim) }
+.suite-model-settings .route-card > button { margin-top:10px }
+.suite-model-settings .profile-card { margin-bottom:12px }
+.suite-model-settings .profile-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
+.suite-model-settings .profile-row :is(input,select) { flex:1 1 132px }
+.suite-model-settings .profile-row button { display:inline-flex; align-items:center; gap:4px; min-height:32px }
+.suite-model-settings .profile-card > span { display:block; margin-top:8px }
+.suite-route { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:10px; color:var(--text); font:500 12px/1.5 Inter,sans-serif }
+.suite-route .route-connection { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-weight:400; color:var(--dim); overflow-wrap:anywhere }
+.suite-route .route-connection button { margin-left:auto; color:var(--ink) }
 .suite-route p { font-weight:400; color:var(--dim); margin:0; overflow-wrap:anywhere }
-.suite-route .route-actions { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px }
+.suite-route .route-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px }
 .suite-route .route-actions .active { margin-left:auto; background:var(--selected); color:var(--ink) }
 .suite-route .route-actions .active:enabled:hover { background:var(--press); color:white }
+@container suite-settings (max-width:365px) {
+  .suite-model-settings .route-scroll { padding:8px }
+  .suite-model-settings .route-card { padding:11px }
+  .suite-model-settings .studio-bar { padding:5px 8px; max-height:40%; overflow:auto }
+  .suite-model-settings .profile-row :is(input,select) { flex-basis:100% }
+  .suite-model-settings .route-actions button { flex:1 1 auto; min-height:32px }
+}
 
 /* Desktop prompt queue, shared by the composer and the privacy-preserving Agents view. */
 :is(.suite-chat,.suite-agents) .prompt-queue { margin:-2px 0 8px; padding-bottom:7px; border-bottom:1px solid var(--border2); font-size:12px; color:var(--dim) }
@@ -119,6 +133,8 @@
 @container (max-width:290px) {
   .suite-chat .compose-tools { flex-wrap:wrap }
   .suite-chat .compose-tools .chat-model { max-width:100% }
+  .suite-chat .chat-route-pop { width:calc(100% - 12px); left:6px; padding:9px }
+  .suite-chat .chat-meta .chat-profile { max-width:24%; padding-inline:2px }
 }
 @container suite-agents (max-width:320px) {
   .suite-agents .agent-scroll { padding:9px }

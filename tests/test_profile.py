@@ -19,23 +19,22 @@ CONFIG = 'model:\n  provider: local-test\n  default: "org/model:small"\n'
 class ProfileTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.root = self.home / 'selected'
+        self.root = self.home / '.devtonic'
         self.root.mkdir()
         self.path = self.root / 'config.yaml'
         self.enterContext(patch.object(Path, 'home', return_value=self.home))
-        self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(self.root)}))
+        self.enterContext(patch.dict(os.environ, DEVTONIC_SUITE_PROFILE='default'))
 
     def test_only_the_launch_profile_without_discovery_or_relative_paths(self):
         with patch('os.scandir') as scan, patch('os.open') as opened:
             self.assertEqual(profile.config_path(), self.path)
             for value in ('relative', '~/other', str(self.root / '..' / 'other'), self.root.anchor):
                 os.environ['HERMES_HOME'] = value
-                self.assertIsNone(profile.config_path())
-            with patch('sys.platform', 'linux'):
-                os.environ.update(HERMES_HOME='', HERMES_DATA_DIR_SUFFIX='-dev')
-                self.assertEqual(profile.config_path(), self.home / '.hermes-dev/config.yaml')
-                os.environ['HERMES_DATA_DIR_SUFFIX'] = '/../other'
-                self.assertIsNone(profile.config_path())
+                self.assertEqual(profile.config_path(), self.path)
+            os.environ.update(HERMES_HOME='', HERMES_DATA_DIR_SUFFIX='-dev')
+            self.assertEqual(profile.config_path(), self.path)
+            os.environ['DEVTONIC_SUITE_PROFILE'] = '../other'
+            self.assertIsNone(profile.config_path())
             opened.assert_not_called()
             scan.assert_not_called()
 
@@ -62,7 +61,7 @@ class ProfileTests(unittest.TestCase):
         with patch('os.open', side_effect=AssertionError) as opened:
             self.assertIsNone(profile.read_route(self.home / 'config.yaml'))
             self.assertIsNone(profile.read_route(self.root / 'other.yaml'))
-            os.environ['HERMES_HOME'] = str(self.home)
+            os.environ['DEVTONIC_SUITE_PROFILE'] = 'other'
             self.assertIsNone(profile.read_route(self.path))
             opened.assert_not_called()
 
@@ -133,8 +132,21 @@ class ProfileTests(unittest.TestCase):
         self.path.write_text(CONFIG, encoding='utf-8')
         alias = self.home / 'alias'
         alias.symlink_to(self.root, target_is_directory=True)
-        os.environ['HERMES_HOME'] = str(alias)
-        self.assertIsNone(profile.read_route(alias / 'config.yaml'))
+        with patch.object(Path, 'home', return_value=alias):
+            self.assertIsNone(profile.read_route(profile.config_path()))
+
+    @requires_yaml
+    def test_explicit_import_returns_only_two_public_ids_from_the_standard_profile(self):
+        with patch('sys.platform', 'linux'):
+            source = self.home / '.hermes/config.yaml'
+            source.parent.mkdir()
+            source.write_text(CONFIG + 'other: private\n')
+            os.environ['HERMES_HOME'] = str(self.home / 'another')
+            self.assertIsNone(profile.read_route(source))
+            self.assertEqual(profile.import_route(), ('local-test', 'org/model:small'))
+            self.assertFalse(self.path.exists())
+            source.write_text(CONFIG.replace('local-test', 'sk-' + 'x' * 32))
+            self.assertIsNone(profile.import_route())
 
 
 class BuildTests(unittest.TestCase):

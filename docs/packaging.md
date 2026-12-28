@@ -12,9 +12,9 @@ Windows SmartScreen or macOS Gatekeeper may block unsigned builds. These preview
 
 The desktop workspace uses the OS webview and packaged local assets. No Node runtime is installed. If WebView2 is missing on Windows, install Microsoft's Evergreen WebView2 Runtime. To choose the Classic Tk workspace explicitly, start the installed launcher with `DEVTONIC_SUITE_CLASSIC=1`. Both UIs use the same Agent adapter. Existing previews can be upgraded in place; save your work and close Suite before replacing the app.
 
-The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process Devtonic Agent session and its locked core dependencies. Neither an Electron app, separate Agent CLI, gateway nor system Python is required. Opening the app does not download a runtime. It does not include credentials, model weights, provider access, optional provider SDKs or the full Agent distribution. Use a configured, supported provider; the chosen provider can receive messages. The Agent reads its normal profile **on use**. Installation and removal don't migrate or delete profiles.
+The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process Devtonic Agent session and its locked core dependencies. Neither an Electron app, separate Agent CLI, gateway nor system Python is required. Opening the app does not download a runtime. It does not include credentials, model weights, provider access, optional provider SDKs or the full Agent distribution. A chosen provider can receive messages. Installation and removal don't migrate or delete profiles.
 
-Use **Agent activity** (F7) to check the installed Agent revision. **Use profile model** reads the selected profile's public provider and model IDs on request, not on launch. A missing profile does not prevent local editing.
+**Upgrading from preview 3 or earlier:** the desktop now shows [first-launch setup](../README.md#first-launch-and-profiles). Suite uses `~/.devtonic`, not `~/.hermes` or an inherited `HERMES_HOME`. Sign in separately or choose **Continue offline**. Existing credentials and usage are not copied. **Settings → Set up chat** reopens setup. Use **Agents** (F7) to check the installed Agent revision. If a saved profile is no longer available, launch with `DEVTONIC_SUITE_PROFILE=default` to select the default explicitly.
 
 ## Build locally
 

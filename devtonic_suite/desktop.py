@@ -1,12 +1,18 @@
 """Native WebKit / WebView2 host for the installed, offline Suite workspace."""
+from concurrent.futures import Future
 import json
+import os
 from pathlib import Path
 from queue import Empty, Queue
 import secrets
+import subprocess
 import sys
 from threading import Thread
+from urllib.parse import urlsplit
 
+from .home import current_profile
 from .profile import agent_revision
+from .setup import Setup
 from .studio import Studio, decode, local_page, public_error
 
 
@@ -51,7 +57,7 @@ class Worker:
                         reply['data'] = studio.handle(request.epoch, request.name, request.args)
                 except Exception as error:
                     reply['error'] = public_error(error)
-                if request.name.startswith(('chat.', 'review.', 'project.')):
+                if request.name.startswith(('chat.', 'review.', 'project.', 'setup.')):
                     reply['state'] = studio.state()
                 self.deliver(**reply)
             if studio.chat.workspace.busy and studio.tick():
@@ -64,19 +70,22 @@ class Desktop:
         import wx.html2 as html
 
         self.wx = wx
+        self.root = root
         self.entry = root / 'ui' / 'index.html'
         self.token = secrets.token_urlsafe(32)
         self.ready = self.closed = self.modal = False
         self.dirty = self.writing = False
         self.pending = set()
-        studio = Studio(agent=agent_revision(root / 'launch.py') or '')
+        self.signing_in = None
+        self.setup = Setup(self.ask_key, self.open_browser, self.launch_profile)
+        studio = Studio(agent=agent_revision(root / 'launch.py') or '', setup=self.setup)
         if project is not None:
             studio.choose(project)
         self.state = studio.state()
         backend = html.WebViewBackendEdge if sys.platform == 'win32' else html.WebViewBackendWebKit
         if not self.entry.is_file() or not html.WebView.IsBackendAvailable(backend):
             raise RuntimeError('System webview unavailable')
-        frame = self.frame = wx.Frame(None, title='Devtonic Suite')
+        frame = self.frame = wx.Frame(None, title=f'Devtonic Suite · {current_profile()}')
         frame.SetBackgroundColour('#101116')
         frame.SetMinSize(frame.FromDIP((800, 560)))
         area = wx.GetClientDisplayRect()
@@ -127,6 +136,8 @@ class Desktop:
         if self.closed:
             return
         self.pending.discard(reply.get('id'))
+        if reply.get('id') == self.signing_in:
+            self.signing_in = None
         if 'state' in reply:
             if reply['state']['epoch'] != self.state['epoch']:
                 self.dirty = self.writing = False
@@ -138,6 +149,52 @@ class Desktop:
         with wx.MessageDialog(self.frame, text, 'Devtonic Suite',
                               wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION) as dialog:
             return dialog.ShowModal() == wx.ID_YES
+
+    def _native(self, action):
+        # Invoked only by the serialized worker. No secret or authorization URL
+        # is part of a Request, a job queue entry or a message to the renderer.
+        result = Future()
+
+        def run():
+            try:
+                result.set_result(None if self.closed else action())
+            except Exception:
+                result.set_exception(RuntimeError('Native dialog unavailable.'))
+
+        self.wx.CallAfter(run)
+        return result.result()
+
+    def ask_key(self, label):
+        def prompt():
+            wx = self.wx
+            self.modal = True
+            try:
+                text = (f'{label} API key for “{current_profile()}”\n\n'
+                        'Saved in this Devtonic profile on this computer.\n'
+                        'This replaces the previous key for this provider.')
+                with wx.PasswordEntryDialog(self.frame, text, 'Devtonic Suite · API key') as dialog:
+                    return dialog.GetValue() if dialog.ShowModal() == wx.ID_OK else None
+            finally:
+                self.modal = False
+        return self._native(prompt)
+
+    def open_browser(self, url):
+        parsed = urlsplit(url)
+        if ((parsed.scheme, parsed.netloc, parsed.path) != ('https', 'auth.openai.com', '/oauth/authorize')
+                or not parsed.query or parsed.fragment or not url.isprintable()):
+            return False
+        return bool(self._native(lambda: self.wx.LaunchDefaultBrowser(url)))
+
+    def launch_profile(self, name):
+        # Always start the adjacent isolated launcher, never a project executable.
+        env = os.environ.copy()
+        for key in ('DEVTONIC_SUITE_MODEL', 'DEVTONIC_SUITE_PROVIDER', 'HERMES_HOME', 'WEBVIEW2_USER_DATA_FOLDER'):
+            env.pop(key, None)
+        env['DEVTONIC_SUITE_PROFILE'] = name
+        child = subprocess.Popen([sys.executable, '-I', '-B', self.root / 'launch.py'],
+                                 cwd=self.root, env=env, close_fds=True)
+        Thread(target=child.wait, name='profile-window', daemon=True).start()
+        return True
 
     def message(self, event):
         if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
@@ -154,6 +211,17 @@ class Desktop:
                 self.dirty, self.writing = args['dirty'], args['writing']
             self.reply(id=request.id)
             return
+        if name == 'setup.cancel':
+            if self.signing_in is not None:
+                self.setup.cancel.set()
+            self.reply(id=request.id, data=self.signing_in is not None)
+            return
+        if self.signing_in is not None or (name.startswith('setup.') and name != 'setup.catalog' and self.writing):
+            self.reply(id=request.id, error='Finish the current action first.')
+            return
+        if name == 'setup.codex':
+            self.setup.cancel.clear()
+            self.signing_in = request.id
         path = None
         if name in ('project.pick', 'ui.confirm'):
             self.modal = True
@@ -182,6 +250,8 @@ class Desktop:
         self.worker.jobs.put((request, path))
 
     def close(self, event):
+        if self.signing_in is not None:
+            self.setup.cancel.set()
         if event.CanVeto():
             if self.modal or self.writing or self.pending:
                 event.Veto()

@@ -3,14 +3,11 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from decimal import Decimal
-import os
-from pathlib import Path
-import re
 import sqlite3
 import stat
-import sys
 from time import monotonic
 
+from .home import active_home
 from .prices import FIELDS, money, normalize_route
 from .runtime import valid_route
 
@@ -26,24 +23,10 @@ class UsageError(ValueError):
 
 def usage_path():
     """Select one launch profile without probing it or searching for others."""
-    custom = os.getenv('HERMES_HOME', '').strip()
-    if custom:
-        root = Path(custom)
-        if root.parts[:1] == ('~',):
-            root = Path.home().joinpath(*root.parts[1:])
-    else:
-        suffix = os.getenv('HERMES_DATA_DIR_SUFFIX', '')
-        if not re.fullmatch(r'[A-Za-z0-9._-]*', suffix):
-            return None
-        if sys.platform == 'win32':
-            base = os.getenv('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local'
-            root = Path(base) / ('hermes' + suffix)
-        else:
-            root = Path.home() / ('.hermes' + suffix)
-    if (not root.is_absolute() or not root.name or '..' in root.parts
-            or root.anchor.startswith(('//', '\\\\')) or not str(root).isprintable()):
+    try:
+        return active_home() / 'state.db'
+    except (OSError, RuntimeError, ValueError):
         return None
-    return root / 'state.db'
 
 
 def _usd(amount):

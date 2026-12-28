@@ -1,0 +1,90 @@
+/* The same inputs live in a resizable dock, the composer and a modal. */
+.model-field { display:grid; gap:5px; min-width:0; color:var(--text); font:550 12px/1.5 Inter,sans-serif }
+.model-field input, .suite-model-settings :is(input, select) {
+  min-width:0; width:100%; border:1px solid var(--border2); border-radius:7px; padding:7px 9px;
+  font:400 12px/1.5 var(--mono); background:var(--panel); color:var(--text); text-overflow:ellipsis;
+}
+.model-field input:disabled, .suite-model-settings select:disabled { opacity:.6 }
+.model-search { position:relative; min-width:0 }
+.model-field .model-search input { padding-right:32px }
+.model-field .model-search button {
+  display:grid; position:absolute; inset:1px 1px 1px auto; place-items:center; border:0;
+  background:none; color:var(--dim); width:30px; border-radius:6px; padding:0;
+}
+.model-search button:enabled:hover { color:var(--ink); background:var(--hover) }
+.model-search [aria-expanded=true] + button svg { transform:rotate(180deg) }
+.model-list {
+  min-width:0; background:var(--panel); border:1px solid var(--border2); border-radius:8px;
+  max-height:min(150px,25vh); padding:4px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+}
+.model-list > div { display:flex; align-items:center; gap:6px; font-weight:450; padding:6px; border-radius:5px; overflow-wrap:anywhere }
+.model-list [role=option] { cursor:pointer }
+.model-list [role=option]:hover { background:var(--hover) }
+.model-list [role=option][data-active=true] { background:var(--selected); outline:1px solid var(--accent); outline-offset:-1px }
+.model-list [aria-selected=true] { color:var(--ink); background:var(--selected) }
+.model-list small { margin-left:auto; font-size:10px; text-align:right; color:var(--dim) }
+.model-list svg { flex:none }
+.model-hint, .model-list [role=status], .model-warning { font:400 12px/1.5 Inter,sans-serif; color:var(--dim) }
+.model-warning, .setup-tour [role=alert] { color:var(--red); overflow-wrap:anywhere }
+
+.setup-tour {
+  width:min(740px,95vw); max-height:94vh; padding:0; border:1px solid var(--border2); border-radius:17px;
+  background:var(--panel); color:var(--text); box-shadow:0 24px 90px #0006; font:13px/1.55 Inter,sans-serif;
+}
+.setup-tour::backdrop { background:#06081199; backdrop-filter:blur(4px) }
+.tour-grid { display:grid; grid-template-columns:188px minmax(0,1fr); min-height:min(452px,90vh) }
+.tour-grid aside {
+  display:flex; flex-direction:column; padding:28px 22px; border-right:1px solid var(--border);
+  background:radial-gradient(ellipse at 0 100%,var(--selected),transparent 72%),var(--bg2);
+}
+.tour-brand, .tour-grid li, .tour-kicker, .tour-methods button, .tour-grid footer, .tour-status button, .tour-grid footer button { display:flex; align-items:center; gap:9px }
+.tour-brand { font-size:20px; letter-spacing:-.7px; font-weight:640 }
+.tour-brand img { width:30px; height:30px }
+.tour-grid ol { padding:0; margin:36px 0; list-style:none }
+.tour-grid li { color:var(--dim); font-weight:500; padding-block:9px }
+.tour-grid li[aria-current] { color:var(--text); font-weight:620 }
+.tour-grid li span { display:grid; place-items:center; border-radius:50%; width:25px; height:25px; font-size:12px; border:1px solid var(--border2) }
+.tour-grid li[aria-current] span { background:var(--press); color:white; border-color:transparent }
+.tour-grid li.done span { color:var(--ok) }
+.tour-home { margin-top:auto; font-size:12px; color:var(--dim) }
+.tour-home code { display:block; margin-top:4px; color:var(--text) }
+.tour-grid section { display:flex; flex-direction:column; min-width:0; overflow-wrap:anywhere; padding:26px 30px 22px }
+.tour-kicker { color:var(--ink); font-size:12px; font-weight:580; gap:6px }
+.tour-grid h1 { margin:5px 0 9px; font-size:25px; font-weight:620; line-height:1.25; letter-spacing:-.8px; outline:none }
+.tour-body { display:grid; grid-template-columns:minmax(0,1fr); gap:14px }
+.tour-grid p { color:var(--dim); margin:0 }
+.tour-grid section > p { margin-top:10px }
+.tour-grid svg { flex:none }
+.tour-grid button { font:500 12px/1.4 Inter,sans-serif; color:var(--text); background:var(--bg2); border:1px solid var(--border2); border-radius:8px; padding:8px 12px }
+.tour-grid button:enabled:hover { background:var(--selected); border-color:var(--accent) }
+.tour-grid button.primary { background:var(--press); border-color:transparent; color:#fff }
+.tour-grid button.primary:enabled:hover { background:var(--press); filter:brightness(1.1) }
+.tour-methods { display:grid; gap:7px }
+.tour-methods button { gap:13px; text-align:left; padding:10px 14px; border-radius:10px }
+.tour-methods svg:first-child { color:var(--accent) }
+.tour-methods svg:last-child { margin-left:auto; color:var(--dim) }
+.tour-methods strong { font-size:13px; font-weight:600 }
+.tour-methods small { display:block; font-size:12px; font-weight:400; color:var(--dim); margin-top:2px }
+.tour-import { font-size:12px; color:var(--dim) }
+.tour-import button { padding:2px 0; background:none; color:var(--ink); border:0 }
+.tour-import button:enabled:hover { text-decoration:underline; background:none }
+.tour-status { background:var(--bg2); border:1px solid var(--border); padding:14px; border-radius:10px }
+.tour-status progress { width:100%; margin:10px 0; accent-color:var(--accent) }
+.tour-status p { margin-top:4px; font-size:12px }
+.tour-status button { margin-top:14px }
+.tour-body .tour-provider { color:var(--ink); font-weight:500 }
+.tour-body .model-field input { background:var(--bg2) }
+.tour-grid footer { flex-wrap:wrap; margin-top:auto; padding-top:18px; gap:6px }
+.tour-grid footer button { gap:6px }
+.tour-grid footer :is(.primary,[data-action=skip]) { margin-left:auto }
+@media (max-width:680px) {
+  .tour-grid { grid-template-columns:minmax(0,1fr); min-height:0 }
+  .tour-grid aside { display:none }
+  .tour-grid section { padding:20px }
+  .tour-grid h1 { font-size:21px }
+}
+@media (max-height:600px) {
+  .tour-grid section { padding-block:18px }
+  .tour-body { gap:11px }
+  .tour-grid footer { padding-top:12px }
+}

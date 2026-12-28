@@ -1,6 +1,6 @@
 import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileCode2, FileSearch, FolderOpen, LockKeyhole, PanelLeft,
-  RefreshCw, RotateCcw, Save, Search, TriangleAlert, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileCode2, FileSearch, FolderOpen, History, LockKeyhole, PanelLeft,
+  RefreshCw, RotateCcw, Save, Search, TriangleAlert, WrapText, X } from 'lucide-react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter,
   highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view';
@@ -21,6 +21,7 @@ import { rust } from '@codemirror/lang-rust';
 import { sql } from '@codemirror/lang-sql';
 import { xml } from '@codemirror/lang-xml';
 import { useStudio } from './bridge.js';
+import { breadcrumbs, cursorPosition, lineAnchor, rememberFile } from './editor-tools.mjs';
 import './code.css';
 
 function language(path) {
@@ -43,6 +44,8 @@ function language(path) {
 
 const palette = new Compartment();
 const access = new Compartment();
+const wrapping = new Compartment();
+const wrapLines = enabled => enabled ? EditorView.lineWrapping : [];
 const colors = theme => theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle);
 const permissions = locked => [EditorState.readOnly.of(locked), EditorView.editable.of(!locked)];
 
@@ -70,10 +73,12 @@ function display(buffer, parent, data, needle) {
     keymap.of([indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap,
       ...historyKeymap, ...foldKeymap, ...completionKeymap]),
     palette.of(colors(buffer.studio.theme)), access.of(permissions(!!buffer.studio.state.review.locked)),
+    wrapping.of(wrapLines(buffer.wrapped)),
     EditorView.contentAttributes.of({ 'aria-label': path, tabindex: '0' }),
     EditorState.changeFilter.of(tr => !tr.startState.readOnly),
     EditorView.updateListener.of(update => {
       if (update.docChanged) syncDirty(buffer, update.state.doc);
+      if (update.selectionSet || update.docChanged) buffer.cursor.current?.update(update.state);
     }),
   ] });
   if (buffer.view) buffer.view.setState(state);
@@ -86,14 +91,15 @@ function display(buffer, parent, data, needle) {
     const anchor = row.from + row.text.indexOf(needle);
     view.dispatch({ selection: { anchor, head: anchor + needle.length },
       effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
-  }
+  } else buffer.cursor.current?.update(state);
   return state.doc;
 }
 
 // List only expanded folders. Don't redraw hundreds of rows on each keystroke
 // in the search box or the chat composer in the adjacent pane.
-const Directory = memo(function Branch({ path = '', depth = 0, ...tree }) {
+const Directory = memo(function Branch({ path = '', depth = 0, reveal, ...tree }) {
   const { call, notify, refresh, selected, blocked, onOpen } = tree;
+  const target = useRef(null);
   const [data, setData] = useState(null);
   const [expanded, setExpanded] = useState(new Set());
   const [retry, setRetry] = useState(0);
@@ -108,6 +114,24 @@ const Directory = memo(function Branch({ path = '', depth = 0, ...tree }) {
     });
     return () => { current = false; };
   }, [path, refresh, retry, call, notify]);
+
+  // Follow just the requested branch as its listings arrive. Revealing a
+  // breadcrumb never opens a file or changes the editor's revision.
+  useLayoutEffect(() => {
+    if (!reveal || !data) return;
+    const child = data.entries?.find(item => item.path === reveal.path || reveal.path.startsWith(item.path + '/'));
+    if (!child) {
+      reveal.done();
+      if (!data.error) notify('Path not visible in the tree. Try refreshing files.');
+      return;
+    }
+    if (child.folder) setExpanded(previous => new Set(previous).add(child.path));
+    if (target.current) {
+      if (document.activeElement === reveal.source) target.current.focus({ preventScroll: true });
+      target.current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      reveal.done();
+    }
+  }, [data, reveal, notify]);
 
   function toggle(child) {
     setExpanded(previous => {
@@ -127,12 +151,14 @@ const Directory = memo(function Branch({ path = '', depth = 0, ...tree }) {
       const Arrow = open ? ChevronDown : ChevronRight;
       return <React.Fragment key={item.path}>
         <button className={`ft-item${selected === item.path ? ' sel' : ''}`} data-path={item.path}
+          ref={reveal?.path === item.path ? target : null}
           style={{ paddingLeft: 10 + depth * 14 }} title={item.path}
           aria-expanded={item.folder ? open : undefined} aria-current={selected === item.path || undefined}
           disabled={!item.folder && blocked} onClick={() => item.folder ? toggle(item.path) : onOpen({ path: item.path })}>
           {item.folder ? <Arrow size={12} aria-hidden /> : <span className="tree-indent" />}{item.name}
         </button>
-        {item.folder && open && <Directory path={item.path} depth={depth + 1} {...tree} />}
+        {item.folder && open && <Directory path={item.path} depth={depth + 1} {...tree}
+          reveal={reveal?.path.startsWith(item.path + '/') ? reveal : null} />}
       </React.Fragment>;
     })}
     {!data.entries.length && !data.limited && <div className="tree-hint">No visible files</div>}
@@ -146,6 +172,7 @@ const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }
   const active = useRef(null);
   const sequence = useRef(0);
   const [refresh, setRefresh] = useState(0);
+  const [reveal, setReveal] = useState(null);
   const [request, setRequest] = useState({ query: '', names: false, seq: 0 });
   const [result, setResult] = useState(null);
   const [index, setIndex] = useState(0);
@@ -163,7 +190,11 @@ const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }
     if (mode !== names) change('', mode);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
   }
-  useImperativeHandle(ref, () => ({ focus }));
+  useImperativeHandle(ref, () => ({ focus, reveal(path) {
+    if (opening) return;
+    if (query) change('');
+    setReveal({ path, source: document.activeElement, done: () => setReveal(null) });
+  } }));
 
   useEffect(() => {
     if (!searching) return;
@@ -217,7 +248,7 @@ const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }
           onClick={() => setRefresh(n => n + 1)}><RefreshCw /></button>}
     </div>
     <div className="tree-scroll" hidden={searching}>
-      <Directory refresh={refresh} {...tree} />
+      <Directory refresh={refresh} reveal={reveal} {...tree} />
     </div>
     {searching && <div className="tree-scroll">
       {!result ? <div className="tree-hint" role="status">Searching saved files…</div>
@@ -238,13 +269,92 @@ const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }
   </aside>;
 }));
 
+// Keep cursor updates local: moving through the document shouldn't render
+// the explorer, toolbar or the workspace on every keystroke.
+const LineControl = forwardRef(function LineControl({ view, opening }, ref) {
+  const [position, setPosition] = useState(() => cursorPosition(view.state));
+  const [visible, setVisible] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const input = useRef(null);
+  function show() {
+    if (opening || view.composing) return;
+    setVisible(true);
+    input.current?.focus();
+    input.current?.select();
+  }
+  function close() {
+    setVisible(false);
+    setInvalid(false);
+    view.focus();
+  }
+  useImperativeHandle(ref, () => ({ show, update: state => setPosition(cursorPosition(state)) }));
+  useLayoutEffect(() => {
+    if (opening) { setVisible(false); setInvalid(false); }
+  }, [opening]);
+  function jump(event) {
+    event.preventDefault();
+    const anchor = lineAnchor(view.state.doc, input.current.value);
+    if (anchor == null) {
+      setInvalid(true);
+      input.current.focus();
+      return;
+    }
+    view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+    close();
+  }
+  return <>
+    <button className="code-position" aria-label={`Go to line, line ${position.line}, column ${position.column}`}
+      title="Go to line (Ctrl/Cmd+G)" aria-keyshortcuts="Control+g Meta+g" disabled={opening}
+      aria-expanded={visible} onClick={show}>Ln {position.line}, Col {position.column}</button>
+    {visible && <form className="code-goto" onSubmit={jump} onKeyDown={event => {
+      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        event.preventDefault(); event.stopPropagation(); close();
+      }
+    }}>
+      <label>Go to line<input ref={input} autoFocus spellCheck={false} autoComplete="off"
+        placeholder="Line:column" aria-invalid={invalid} defaultValue={`${position.line}:${position.column}`}
+        onFocus={event => event.target.select()} onChange={() => setInvalid(false)} /></label>
+      <button className="tb-btn" type="submit">Go</button>
+      <button className="icon-action" type="button" aria-label="Close Go to line" onClick={close}><X /></button>
+      {invalid && <small role="alert">Enter a line from 1 to {view.state.doc.lines}, optionally followed by :column.</small>}
+    </form>}
+  </>;
+});
+
+function RecentFiles({ dialog, paths, current, onOpen, clear }) {
+  function navigate(event) {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const items = Array.from(dialog.current.querySelectorAll('.recent-file'));
+    const index = items.indexOf(document.activeElement);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    items[(index + step + items.length) % items.length]?.focus();
+  }
+  return <dialog className="code-recents" ref={dialog} aria-label="Recent files" onKeyDown={navigate}
+    onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
+    <header><History size={15} aria-hidden />Recent files
+      <button className="tb-btn" aria-label="Clear recent files" onClick={() => { dialog.current.close(); clear(); }}>Clear</button>
+      <button className="icon-action" aria-label="Close recent files" onClick={() => dialog.current.close()}><X /></button>
+    </header>
+    <div>{paths.map(path => <button key={path} className="recent-file" data-path={path} title={path}
+      aria-current={path === current || undefined} onClick={() => { dialog.current.close(); onOpen({ path }); }}>
+      <FileCode2 size={14} aria-hidden /><span>{path}</span>{path === current && <small>Current</small>}
+    </button>)}</div>
+  </dialog>;
+}
+
 export default function Code() {
   const studio = useStudio();
   const { state, pick, theme, dirty } = studio;
   const locked = !!state.review.locked;
   const host = useRef(null);
   const explorer = useRef(null);
-  const buffer = useRef({ dirty: false, operation: '' }).current;
+  const cursor = useRef(null);
+  const recentDialog = useRef(null);
+  const buffer = useRef({ dirty: false, operation: '', cursor }).current;
+  // App is keyed by the project epoch, even for two folders with the same name.
+  const [recent, setRecent] = useState([]);
+  const [wrapped, setWrapped] = useState(false);
   const [file, setInfo] = useState(null);
   const [treeOpen, setTreeOpen] = useState(true);
   const [busy, setBusy] = useState('');
@@ -261,6 +371,13 @@ export default function Code() {
     buffer.view?.dispatch({ effects: palette.reconfigure(colors(theme)) });
   }, [theme]);
   useLayoutEffect(() => { lock(buffer.view, locked || buffer.operation === 'open'); }, [locked]);
+  useLayoutEffect(() => {
+    if (blocked) recentDialog.current?.close();
+  }, [blocked]);
+  useLayoutEffect(() => {
+    buffer.wrapped = wrapped;
+    buffer.view?.dispatch({ effects: wrapping.reconfigure(wrapLines(wrapped)) });
+  }, [wrapped]);
 
   const operation = useCallback(value => {
     buffer.operation = value;
@@ -298,6 +415,7 @@ export default function Code() {
       if (!host.current) return;
       const doc = display(buffer, host.current, data, needle);
       publish(data, doc, false);
+      if (!background) setRecent(paths => rememberFile(paths, data.path));
       if (!background) requestAnimationFrame(() => {
         if (buffer.file?.revision !== data.revision || !host.current?.getClientRects().length) return;
         if (document.activeElement === focused || document.activeElement === document.body) buffer.view.focus();
@@ -367,11 +485,22 @@ export default function Code() {
     if (buffer.file === reload && !buffer.dirty) load({ path: reload.path }, { force: true, background: true });
   }, [reload, blocked, buffer, load]);
 
+  function showRecent() {
+    if (blocked || !recent.length) return;
+    const dialog = recentDialog.current;
+    dialog.showModal();
+    (dialog.querySelector('.recent-file:not([aria-current])') || dialog.querySelector('.recent-file'))?.focus();
+  }
   function shortcut(event) {
-    if (event.defaultPrevented || event.altKey || event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || recentDialog.current?.open) return;
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
-    if (mod && key === 's' && !event.shiftKey) save();
+    if (mod && key === 'g' && !event.shiftKey && file) cursor.current.show();
+    else if (event.altKey && !mod && !event.shiftKey && (key === 'z' || event.code === 'KeyZ') && file) {
+      if (!event.repeat) setWrapped(value => !value);
+    } else if (event.altKey) return;
+    else if (mod && key === 'o' && event.shiftKey && file) showRecent();
+    else if (mod && key === 's' && !event.shiftKey) save();
     else if (mod && key === 'p' && !event.shiftKey) showSearch(true);
     else if (mod && key === 'f' && (event.shiftKey || !buffer.view)) showSearch(false);
     else if (mod && key === 'f') openSearchPanel(buffer.view);
@@ -404,7 +533,19 @@ export default function Code() {
     <div className="code-path">
       <button className="tree-toggle" title={toggle} aria-label={toggle} aria-expanded={treeOpen}
         onClick={() => setTreeOpen(value => !value)}><PanelLeft size={14} /></button>
-      <span className="code-path-text" title={path}>{path}</span>
+      {file ? <>
+        <button className="icon-action code-recent-toggle" aria-label="Recent files" aria-haspopup="dialog"
+          title="Recent files (Ctrl/Cmd+Shift+O)" aria-keyshortcuts="Control+Shift+o Meta+Shift+o"
+          disabled={blocked || !recent.length} onClick={showRecent}><History /></button>
+        <nav className="code-path-text code-crumbs" aria-label="File path" title={path}>
+          <div>{breadcrumbs(path).map(crumb => <React.Fragment key={crumb.path}>
+            <button data-crumb={crumb.path} disabled={busy === 'open'} title={`Reveal ${crumb.path} in tree`}
+              aria-current={crumb.path === path ? 'page' : undefined}
+              onClick={() => { setTreeOpen(true); explorer.current.reveal(crumb.path); }}>{crumb.name}</button>
+            {crumb.path !== path && <ChevronRight size={12} aria-hidden />}
+          </React.Fragment>)}</div>
+        </nav>
+      </> : <span className="code-path-text" title={path}>{path}</span>}
       {dirty.code && <span className="dirty-dot" role="img" aria-label="Unsaved changes" title="Unsaved changes" />}
       {busy === 'open' && <span role="status">Opening…</span>}
       {file && <>
@@ -435,10 +576,17 @@ export default function Code() {
         </div>}
       </div>
     </div>
-    {(file || locked) && <div className="code-status" role="status">
-      {locked ? <><LockKeyhole size={12} />Read-only during review</>
-        : dirty.code ? 'Unsaved changes' : file.justSaved ? 'Saved' : 'Opened'}
-      {file && <span>{file.encoding === 'utf-8-sig' ? 'UTF-8 with BOM' : 'UTF-8'} · {{ '\n': 'LF', '\r': 'CR', '\r\n': 'CRLF' }[file.newline]}</span>}
+    <RecentFiles dialog={recentDialog} paths={recent} current={file?.path} onOpen={load}
+      clear={() => { setRecent([]); buffer.view.focus(); }} />
+    {(file || locked) && <div className="code-status">
+      <span role="status">{locked ? <><LockKeyhole size={12} />Read-only during review</>
+        : dirty.code ? 'Unsaved changes' : file.justSaved ? 'Saved' : 'Opened'}</span>
+      {file && <>
+        <LineControl key={file.path} ref={cursor} view={buffer.view} opening={busy === 'open'} />
+        <button className="code-line-wrap" aria-pressed={wrapped} aria-label="Wrap lines" title="Wrap lines (Alt+Z)"
+          aria-keyshortcuts="Alt+z" onClick={() => setWrapped(value => !value)}><WrapText size={14} /><span>Wrap</span></button>
+        <span className="code-encoding">{file.encoding === 'utf-8-sig' ? 'UTF-8 with BOM' : 'UTF-8'} · {{ '\n': 'LF', '\r': 'CR', '\r\n': 'CRLF' }[file.newline]}</span>
+      </>}
     </div>}
   </div>;
 }

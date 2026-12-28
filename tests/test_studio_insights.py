@@ -24,7 +24,7 @@ class InsightsTests(unittest.TestCase):
     def setUp(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, 'home', return_value=home))
-        profile = home / 'account'
+        profile = home / '.devtonic'
         profile.mkdir()
         self.db = profile / 'state.db'
         self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(profile)}))
@@ -103,10 +103,10 @@ class InsightsTests(unittest.TestCase):
         report = self.call('usage.load', {})
         self.assertEqual(report['models'][0]['auxCalls'], '2')
         self.assertNotIn('private', str(report))
-        os.environ['HERMES_HOME'] = 'relative'
+        os.environ['DEVTONIC_SUITE_PROFILE'] = '../relative'
         self.assertEqual(self.call('usage.load', {})['total'], report['total'])
         self.call('usage.close', {})
-        with self.assertRaisesRegex(ProjectError, 'HERMES_HOME'):
+        with self.assertRaisesRegex(ProjectError, 'Devtonic profile'):
             self.call('usage.load', {})
 
     def test_ranges_rates_and_alerts_use_snapshot_not_profile_or_subscription_spend(self):

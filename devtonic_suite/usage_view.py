@@ -110,7 +110,7 @@ class UsageWindow:
         tk.Label(window, textvariable=self.status, bg=BG, fg=BLUE, wraplength=750,
                  justify='left').pack(anchor='w', pady=(4, 0))
         self.status.set('Check the profile above, then choose Load usage.' if self.path else
-                        'Usage unavailable. Launch with a local, absolute HERMES_HOME.')
+                        'Usage unavailable. Select a local Devtonic profile.')
         self._render()
         self.load_button.focus_set()
 

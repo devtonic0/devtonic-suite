@@ -1,0 +1,182 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, ChevronRight, ExternalLink, KeyRound, LogIn, Server, UserRound } from 'lucide-react';
+import { useStudio } from './bridge.js';
+import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, useCatalog } from './ModelFields.jsx';
+import { connected, routeArgs, routeLocked, validEndpoint, validModel } from './model-options.mjs';
+import logo from './logo-small.png';
+import './setup.css';
+
+const methods = [
+  ['codex', LogIn, 'Connect ChatGPT / Codex', 'Use your ChatGPT subscription in the browser.'],
+  ['key', KeyRound, 'Use an API key', 'Choose a provider and enter a key securely.'],
+  ['local', Server, 'Use a local model', 'Connect to a compatible server on this computer.'],
+];
+
+export default function Setup() {
+  const { state: { setup } } = useStudio();
+  const [request, setRequest] = useState(null);
+  useEffect(() => {
+    function show(event) { setRequest(current => current || event.detail || {}); }
+    window.addEventListener('studio:setup', show);
+    return () => window.removeEventListener('studio:setup', show);
+  }, []);
+  useEffect(() => { if (setup.firstRun) setRequest({}); }, [setup.firstRun]);
+  return request && <Wizard initial={request} onClose={() => setRequest(null)} />;
+}
+
+function Wizard({ initial, onClose }) {
+  const { state, writing, call, notify } = useStudio();
+  const { setup, chat } = state;
+  const { entries, error: catalogError } = useCatalog();
+  const dialog = useRef(null);
+  const heading = useRef(null);
+  const [firstRun] = useState(setup.firstRun);
+  const seed = entries.find(item => item.id === initial.provider);
+  const [kind, setKind] = useState(seed?.kind || '');
+  const [step, setStep] = useState(seed ? 1 : 0);
+  const [draft, setDraft] = useState(() => ({ ...modelDraft(seed, setup, chat), ...initial }));
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [canceling, setCanceling] = useState(false);
+  const signingIn = busy === 'setup.codex';
+  const locked = routeLocked(state, writing);
+  const disabled = !!busy || locked;
+  const providers = entries.filter(item => item.kind === kind);
+  const entry = providers.find(item => item.id === draft.provider);
+  const ready = connected(entry, setup);
+  const local = kind === 'local';
+  const codex = kind === 'codex';
+  const save = routeArgs(chat, setup, entry, draft, true);
+  const route = routeArgs(chat, setup, entry, draft);
+  const title = step === 0 ? firstRun ? 'Welcome to Devtonic' : 'Set up chat'
+    : step === 2 ? 'Choose a model' : local ? 'Local server' : codex ? 'Connect ChatGPT / Codex' : 'Connect with an API key';
+
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  useLayoutEffect(() => { heading.current.focus(); }, [step, signingIn]);
+  function go(next) {
+    setError('');
+    setStep(next);
+  }
+  function choose(method, imported) {
+    const available = entries.filter(item => item.kind === method);
+    const selected = available.find(item => item.id === (imported?.provider || setup.provider)) || available[0];
+    if (!selected) return;
+    setKind(method);
+    setDraft({ ...modelDraft(selected, setup, chat), ...imported });
+    go(1);
+  }
+  async function run(action, args) {
+    if (disabled) return;
+    setError('');
+    setBusy(action);
+    try {
+      const result = await call(action, args);
+      if (result === false) return;
+      if (action === 'setup.import') {
+        const match = entries.find(item => item.id === result?.provider);
+        if (!match || !validModel(result.model)) return setError('Those IDs are unavailable here. Choose a supported provider instead.');
+        choose(match.kind, { provider: match.id, model: result.model });
+      } else if (action === 'setup.codex' || action === 'setup.key') {
+        // The refreshed native snapshot may commit on a later React render.
+        // Never enable Save from the action result alone.
+        go(2);
+      } else {
+        onClose();
+        if (action === 'setup.save') notify('Default saved and applied to this chat.');
+        if (action === 'chat.route') notify('Model applied to this chat only.');
+      }
+    } catch (err) { setError(err.message); }
+    finally { setBusy(''); setCanceling(false); }
+  }
+  async function cancelSignIn() {
+    if (canceling) return;
+    setCanceling(true);
+    try { await call('setup.cancel'); }
+    catch (err) { setError(err.message); setCanceling(false); }
+    // Only the original sign-in request may release the dialog.
+  }
+  function dismiss() {
+    if (busy) return;
+    if (!firstRun) onClose();
+    else if (step) go(step - 1);
+    else dialog.current.querySelector('[data-action="skip"]')?.focus();
+  }
+  return <dialog className="setup-tour" ref={dialog} aria-labelledby="setup-title" data-step={step}
+    onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}>
+    <div className="tour-grid">
+      <aside>
+        <div className="tour-brand"><img src={logo} alt="" />Devtonic</div>
+        <ol>{['Welcome', local && step ? 'Server' : 'Account', 'Model'].map((label, i) =>
+          <li key={i} aria-current={i === step ? 'step' : undefined} className={step > i ? 'done' : ''}>
+            <span>{step > i ? <Check size={14} /> : i + 1}</span>{label}
+          </li>)}</ol>
+        <div className="tour-home">Profiles stay separate in <code>~/.devtonic</code></div>
+      </aside>
+      <section>
+        <div className="tour-kicker"><UserRound size={13} />Profile · {setup.profile}</div>
+        <h1 id="setup-title" tabIndex={-1} ref={heading}>{title}</h1>
+        <div className="tour-body" key={step}>
+          {step === 0 && <>
+            <p>Choose how to use Chat, or work offline with the editor and project tools. You can return here from Settings.</p>
+            <div className="tour-methods">{methods.map(([method, Icon, name, hint]) =>
+              <button key={method} data-action={method} disabled={disabled || !entries.some(item => item.kind === method)} onClick={() => choose(method)}>
+                <Icon size={19} /><span><strong>{name}</strong><small>{hint}</small></span><ChevronRight size={16} />
+              </button>)}</div>
+            {!entries.length ? <CatalogNotice error={catalogError} disabled={disabled} /> :
+              <div className="tour-import"><button data-action="import" disabled={disabled} onClick={() => run('setup.import')}>
+                Import model IDs from Hermes</button> · No credentials</div>}
+          </>}
+          {step === 1 && (signingIn ? <div className="tour-status" role="status">
+            <strong>{canceling ? 'Canceling sign-in…' : 'Complete sign-in in your browser.'}</strong>
+            <progress aria-label="Waiting for ChatGPT sign-in" />
+            <p>Return here when you’re done. Devtonic will wait for the browser to finish.</p>
+          </div> : local ? <>
+            <p>Start an OpenAI-compatible server on this computer, then enter its address. No API key is needed.</p>
+            <EndpointField value={draft.endpoint} disabled={disabled} onChange={endpoint => setDraft({ ...draft, endpoint })} />
+            <p>For example, Ollama typically uses port 11434. Devtonic does not start or download models.</p>
+          </> : <>
+            <p>{codex ? 'Sign in through your system browser with a ChatGPT account that includes Codex. This is separate from OpenAI API billing.'
+              : 'Select a provider. Enter the key only in the masked system dialog, never in Chat.'}</p>
+            {!codex && <ProviderField entries={providers} value={draft.provider} disabled={disabled}
+              onChange={id => { setError(''); setDraft(modelDraft(providers.find(item => item.id === id), setup, chat)); }} />}
+            <div className="tour-status">
+              <strong>{ready ? codex ? 'ChatGPT sign-in saved' : 'API key saved · not verified' : codex ? 'Not signed in' : 'No key selected'}</strong>
+              <p>{codex ? 'Sign-in is saved to this profile.' : 'Keys are saved to this profile without a test request.'}</p>
+              <button className={ready ? '' : 'primary'} data-action={codex ? 'connect' : 'add-key'} disabled={disabled || !entry}
+                onClick={() => codex ? run('setup.codex') : run('setup.key', { provider: entry.id })}>
+                {codex ? <ExternalLink size={15} /> : <KeyRound size={15} />}
+                {codex ? ready ? 'Reconnect ChatGPT / Codex' : 'Connect ChatGPT / Codex' : ready ? 'Replace API key' : 'Add API key'}
+              </button>
+            </div>
+          </>)}
+          {step === 2 && <>
+            <p className="tour-provider">{entry?.label} · {local ? draft.endpoint : ready ? codex ? 'Sign-in saved' : 'Key saved · not verified' : 'Waiting for connection'}</p>
+            <ModelField entry={entry} value={draft.model} disabled={disabled} onChange={model => setDraft({ ...draft, model })} />
+            <p>{local ? 'Use the exact ID of a model available on your server.' : 'Choose a built-in suggestion or type a public model ID your account can use.'}</p>
+            <p>Saving sets the default for <strong>{setup.profile}</strong> and applies it to this chat. No message is sent.{!!chat.turn && ' Changing models starts a new session but keeps your transcript.'}</p>
+          </>}
+        </div>
+        {locked && <p role="status">Finish the current turn, queue, review or save first.</p>}
+        {error && <p role="alert">{error}</p>}
+        <footer>
+          {signingIn ? <button data-action="cancel-sign-in" disabled={canceling} onClick={cancelSignIn}>Cancel sign-in</button> : <>
+            {!!step && <button data-action="back" disabled={!!busy} onClick={() => go(step - 1)}><ArrowLeft size={14} />Back</button>}
+            {!firstRun && <button data-action="cancel" disabled={!!busy} onClick={onClose}>Cancel</button>}
+            {!step && firstRun && <button data-action="skip" disabled={disabled} onClick={() => run('setup.skip')}>Continue offline</button>}
+            {step === 1 && (local || ready) && <button className="primary" data-action="next" disabled={disabled || (local && !validEndpoint(draft.endpoint))}
+              onClick={() => go(2)}>Choose model <ArrowRight size={14} /></button>}
+            {step === 2 && <>
+              {!firstRun && route && (route.model !== chat.model || route.provider !== chat.provider) &&
+                <button disabled={disabled} data-action="apply" onClick={() => run('chat.route', route)}>Use for this chat</button>}
+              <button className="primary" data-action="save" disabled={disabled || !save} onClick={() => run('setup.save', save)}>Save &amp; use</button>
+            </>}
+          </>}
+        </footer>
+      </section>
+    </div>
+  </dialog>;
+}

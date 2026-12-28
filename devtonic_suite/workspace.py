@@ -54,6 +54,10 @@ class Workspace:
         if not self.busy:
             self._prompt = None
 
+    def forget_connection(self, provider):
+        if self._key and self._key[2] == provider:
+            self.reset()
+
     def reset(self):
         if self.busy:
             raise RuntimeError('Stop the current turn before changing the conversation.')

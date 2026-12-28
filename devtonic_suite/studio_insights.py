@@ -131,7 +131,7 @@ class InsightsController:
         if self._path is None:
             self._path = usage.usage_path()
         if self._path is None:
-            raise ProjectError('Launch with a local, absolute HERMES_HOME.')
+            raise ProjectError('Select a local Devtonic profile.')
         try:
             snapshot = usage.read_usage(self._path)
         except usage.UsageError as exc:

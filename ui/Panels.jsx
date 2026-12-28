@@ -66,6 +66,7 @@ export function MapPanel() {
 const shortcuts = [
   ['Ctrl K', 'Find a panel or action'], ['Ctrl B', 'Collapse or expand sidebar'], ['Ctrl T', 'New chat'],
   ['Ctrl P', 'Quick open'], ['Ctrl Shift F', 'Search project'], ['Ctrl S', 'Save file'], ['Ctrl F', 'Find in file'],
+  ['Ctrl G', 'Go to line in the editor'], ['Ctrl Shift O', 'Recent files'], ['Alt Z', 'Toggle word wrap'],
   ['F1', 'Help'], ['F2', 'Code'], ['F4', 'Usage'], ['F5', 'Progress'], ['F6', 'Review'], ['F7', 'Agents'],
 ];
 export function Help() {
@@ -73,7 +74,10 @@ export function Help() {
   return <div className="panel-body"><div className="studio-help">
     <h2>Workspace</h2>
     <p>Drag a sidebar item or tab to split a pane. Drag the dotted handle to move an entire pane. Use the arrows in the corner to maximize or restore it.</p>
-    <p>Choose a project, then set a provider and model in <button onClick={() => open('settings')}>Settings</button>. Chat sends your messages, not your folder. Use Review to preview exactly which files and prompt will be sent.</p>
+    <p>Choose a project to start a chat. Chat sends your messages, not your folder. Use Review to preview exactly which files and prompt will be sent.</p>
+    <h3>Profiles and models</h3>
+    <p><button onClick={() => window.dispatchEvent(new Event('studio:setup'))}>Set up a connection</button> with ChatGPT / Codex, an API key or a local model. You can edit files without an account.</p>
+    <p>Use <button onClick={() => open('settings')}>Settings</button> to change models or open another profile. Each profile has its own sign-ins, defaults and usage under ~/.devtonic. Profiles open in separate windows.</p>
     <h3>Keyboard shortcuts</h3>
     <p>On Mac, use ⌘ instead of Ctrl.</p>
     <dl>{shortcuts.map(([keys, label]) => <div key={keys}><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>)}</dl>

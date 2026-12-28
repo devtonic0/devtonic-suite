@@ -71,6 +71,7 @@ class ChatController:
         self._serial = 0
         self._number = 0
         self._chats = []
+        self.default_route = None
         self.project: Project | None = None
         self.review_result: tuple[int, review.Reply] | None = None
         self._new(*route_defaults())
@@ -123,6 +124,17 @@ class ChatController:
         if self._closed or self.blocked:
             raise ProjectError(_LOCKED)
 
+    def check_scope(self, chat_id, version):
+        self._require_idle()
+        if (type(chat_id) is not int or chat_id != self.active
+                or type(version) is not int or version != self._version):
+            raise ProjectError(_STALE)
+
+    def forget_connection(self, provider):
+        self._require_idle()
+        for chat in self._chats:
+            chat.workspace.forget_connection(provider)
+
     def reset_project(self, project):
         self._require_idle()
         if project is not None and not isinstance(project, Project):
@@ -134,7 +146,7 @@ class ChatController:
         self.project = project
         self.review_result = None
         # Keep the explicitly selected public IDs, never the conversation or its identity.
-        self._new(self.provider, self.model)
+        self._new(*(self.default_route or (self.provider, self.model)))
         self._version += 1
 
     def close(self):
@@ -160,7 +172,7 @@ class ChatController:
         if name == 'chat.new':
             if len(self._chats) >= 8:
                 raise ProjectError('Close a chat before opening another. The limit is eight.')
-            self._new(self.provider, self.model)
+            self._new(*(self.default_route or (self.provider, self.model)))
         elif name == 'chat.select':
             target = args.get('target')
             selected = next((c for c in self._chats if c.id == target), None)
@@ -173,7 +185,7 @@ class ChatController:
             if self._chats:
                 self._chat = self._chats[max(0, index - 1)]
             else:
-                self._new(self.provider, self.model)
+                self._new(*(self.default_route or (self.provider, self.model)))
         self.review_result = None
 
     def _set_route(self, provider, model):

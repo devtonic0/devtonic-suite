@@ -33,9 +33,12 @@ ROUTE = ('openai', 'demo')
 
 class UsageTests(unittest.TestCase):
     def setUp(self):
-        self.profile = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='profile #'))).resolve()
+        home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='profile #'))).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=home))
+        self.profile = home / '.devtonic'
+        self.profile.mkdir()
         self.path = self.profile / 'state.db'
-        self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(self.profile)}))
+        self.enterContext(patch.dict(os.environ, DEVTONIC_SUITE_PROFILE='default'))
 
     def seed(self, *rows, schema=SCHEMA):
         with closing(sqlite3.connect(self.path)) as db:
@@ -51,14 +54,13 @@ class UsageTests(unittest.TestCase):
         with patch.dict(os.environ, {'HERMES_DATA_DIR_SUFFIX': '-dev'}):
             self.assertEqual(usage_path(), self.path)
             os.environ['HERMES_HOME'] = 'relative'
-            self.assertIsNone(usage_path())
+            self.assertEqual(usage_path(), self.path)
             os.environ['HERMES_HOME'] = ''
-            with patch.object(Path, 'home', return_value=self.profile), patch('sys.platform', 'linux'):
-                self.assertEqual(usage_path(), self.profile / '.hermes-dev' / 'state.db')
+            os.environ['DEVTONIC_SUITE_PROFILE'] = 'work'
             with patch('sys.platform', 'win32'):
                 os.environ['LOCALAPPDATA'] = str(self.profile)
-                self.assertEqual(usage_path(), self.profile / 'hermes-dev' / 'state.db')
-            os.environ['HERMES_DATA_DIR_SUFFIX'] = '/../other'
+                self.assertEqual(usage_path(), self.profile / 'accounts/work/state.db')
+            os.environ['DEVTONIC_SUITE_PROFILE'] = '/../other'
             self.assertIsNone(usage_path())
 
     def test_route_rows_replace_main_only_and_never_read_transcripts(self):

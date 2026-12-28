@@ -1,0 +1,94 @@
+/* Devtonic's code-path, tree and CodeMirror chrome, scoped to the docked editor. */
+.studio-code { container: suite-code / inline-size; min-width: 0; background: var(--panel); }
+.studio-code .code-path { flex: none; display: flex; align-items: center; gap: 8px; }
+.studio-code .code-path-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-code .tree-toggle {
+  flex: none; place-items: center; width: 24px; height: 22px; padding: 0;
+  background: transparent; border: 1px solid var(--border); border-radius: 6px; color: var(--dim);
+}
+.studio-code .tree-toggle:hover { color: var(--text); border-color: var(--border2); }
+.studio-code .dirty-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.studio-code .code-path .tb-btn { display: inline-flex; align-items: center; gap: 6px; font: 500 12px Inter, sans-serif; }
+.studio-code .code-path .primary:enabled { background: var(--press); border-color: var(--press); color: white; }
+.studio-code .code-path .primary:enabled:hover { filter: brightness(1.12); }
+.studio-code .code-failure, .studio-code .code-status {
+  flex: none; display: flex; align-items: center; gap: 7px; background: var(--bg2); color: var(--dim);
+}
+.studio-code .code-failure {
+  padding: 7px 12px; flex-wrap: wrap; font-size: 12px; border-bottom: 1px solid var(--border); color: var(--text);
+}
+.studio-code .code-failure svg { color: var(--warn); }
+.studio-code .code-failure span { flex: 1 1 130px; overflow-wrap: anywhere; }
+.studio-code .code-status { padding: 4px 10px; border-top: 1px solid var(--border); font-size: 11px; }
+.studio-code .code-status span { margin-left: auto; white-space: nowrap; }
+
+.studio-code .file-tree { flex: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.studio-code .file-tree[hidden], .studio-code .cm-host[hidden] { display: none; }
+.studio-code .tree-search { display: flex; gap: 4px; padding: 4px 8px 8px; }
+.studio-code .tree-search input {
+  min-width: 0; flex: 1; padding: 5px 8px; font-size: 11px; color: var(--text); outline: none;
+  background: var(--panel); border: 1px solid var(--border2); border-radius: 7px;
+}
+.studio-code .tree-search input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--selected); }
+.studio-code .tree-search .icon-action svg { width: 14px; height: 14px; }
+.studio-code .tree-mode {
+  flex: none; width: 28px; height: 27px; border-radius: 7px;
+  background: var(--panel); border: 1px solid var(--border2); color: var(--dim);
+}
+.studio-code .tree-mode:hover { border-color: var(--accent); color: var(--ink); }
+.studio-code .tree-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.studio-code .ft-item {
+  width: max-content; min-width: 100%; text-align: left; border: 0; background: none;
+  line-height: 1.5; transition: background-color .12s;
+}
+.studio-code .ft-item svg { opacity: .65; }
+.studio-code .tree-indent { width: 12px; }
+.studio-code .ft-item:enabled:hover { background: var(--hover); }
+.studio-code .ft-item.sel, .studio-code .ft-item.sel:hover { background: var(--selected); color: var(--ink); }
+.studio-code .tree-hint { color: var(--dim); font-size: 11px; padding: 3px 10px 6px; overflow-wrap: anywhere; }
+.studio-code .tree-hint .tb-btn { display: block; margin-top: 6px; }
+.studio-code .hits-count { padding: 2px 10px 6px; font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; }
+.studio-code .hit-item { display: block; width: 100%; padding: 5px 10px; border-bottom: 1px solid var(--border); }
+.studio-code .hit-file, .studio-code .hit-text { display: block; font: 11px/1.55 var(--mono); }
+.studio-code .hit-file { color: var(--accent); white-space: normal; overflow-wrap: anywhere; }
+.studio-code .hit-text { color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.studio-code .code-view.editable { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0; }
+.studio-code .cm-host { flex: 1; min-height: 0; overflow: hidden; }
+.studio-code .cm-host .cm-editor { height: 100%; color: var(--text); background: transparent; }
+.studio-code .cm-editor.cm-focused { outline: none; }
+.studio-code .cm-editor .cm-content { padding: 12px 0; caret-color: var(--accent); outline: none; }
+.studio-code .cm-editor .cm-scroller { font: 12.5px/1.55 var(--mono); }
+.studio-code .cm-editor .cm-gutters {
+  background: var(--bg2); color: var(--dim); border-right: 1px solid var(--border); user-select: none;
+}
+.studio-code .cm-editor .cm-activeLine, .studio-code .cm-editor .cm-activeLineGutter { background: var(--selected); }
+.studio-code .cm-editor .cm-activeLineGutter { color: var(--ink); }
+.studio-code .cm-editor .cm-cursor { border-left-color: var(--accent); }
+.studio-code .cm-editor .cm-panels {
+  background: var(--bg2); border-color: var(--border); color: var(--text); font: 12px/1.5 Inter, sans-serif;
+  overflow: auto; max-height: 55%;
+}
+.studio-code .cm-editor .cm-panel.cm-search { padding: 5px 20px 5px 8px; }
+.studio-code .cm-editor .cm-panel.cm-search label { color: var(--dim); font-size: 11px; }
+.studio-code .cm-editor .cm-panel input[type=checkbox] { accent-color: var(--press); vertical-align: middle; }
+.studio-code .cm-editor .cm-panel .cm-textfield, .studio-code .cm-editor .cm-panel .cm-button {
+  border: 1px solid var(--border2); border-radius: 6px; color: var(--text); background: var(--panel);
+  padding: 4px 7px; font: inherit; max-width: 96%;
+}
+.studio-code .cm-editor .cm-panel .cm-button:hover { color: var(--ink); background: var(--selected); }
+.studio-code .cm-editor .cm-panel.cm-search [name=close] { top: 4px; color: var(--dim); font-size: 16px; }
+.studio-code .cm-editor:has(.cm-content[aria-readonly=true]) .cm-search [name^=replace] { display: none; }
+
+@container suite-code (max-width: 470px) {
+  .studio-code .file-tree { width: 165px; }
+  .studio-code .tree-search { padding-inline: 5px; }
+  .studio-code .code-path { gap: 4px; padding-inline: 8px; }
+}
+@container suite-code (max-width: 380px) {
+  .studio-code .code-wrap { flex-direction: column; }
+  .studio-code .file-tree { width: 100%; min-width: 0; height: 40%; border-right: 0; border-bottom: 1px solid var(--border); }
+  .studio-code .code-path .tb-btn { padding: 6px; }
+  .studio-code .code-path .tb-btn span { display: none; }
+  .studio-code .code-status { flex-wrap: wrap; gap: 4px; }
+}

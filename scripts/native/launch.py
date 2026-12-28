@@ -20,7 +20,7 @@ def configure_tk(python):
                 break
 
 
-def create_window():
+def prepare():
     if Path(sys.prefix).resolve() != ROOT / 'python' or not sys.flags.isolated:
         raise RuntimeError('Start Devtonic Suite from the installed launcher.')
     configure_tk(ROOT / 'python')
@@ -30,14 +30,34 @@ def create_window():
         if getattr(sys, stream) is None:
             setattr(sys, stream, open(os.devnull, 'w', encoding='utf-8'))
     sys.path[:0] = [str(ROOT), str(ROOT / 'runtime')]
+    if sys.platform == 'win32':
+        # WebView2 must not try to write next to the installed interpreter.
+        cache = Path(os.environ['LOCALAPPDATA']) / 'Devtonic Suite' / 'WebView2'
+        os.environ['WEBVIEW2_USER_DATA_FOLDER'] = str(cache)
+
+
+def create_window():
+    prepare()
     import tkinter as tk
     from devtonic_suite.app import App
 
     root = tk.Tk(className='DevtonicSuite')
     if sys.platform != 'darwin':
         root.iconphoto(True, tk.PhotoImage(master=root, file=str(ROOT / 'suite.png')))
-    return App(root)
+    return App(root, entry_point=ROOT / 'launch.py')
+
+
+def main():
+    if os.environ.get('DEVTONIC_SUITE_CLASSIC') != '1':
+        prepare()
+        try:
+            from devtonic_suite.desktop import launch
+            launch(ROOT)
+            return
+        except (ImportError, RuntimeError) as exc:
+            print(f'System webview unavailable ({type(exc).__name__}); using Classic.', file=sys.stderr)
+    create_window().root.mainloop()
 
 
 if __name__ == '__main__':
-    create_window().root.mainloop()
+    main()

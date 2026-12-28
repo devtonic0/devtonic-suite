@@ -26,6 +26,21 @@ smoke = script('smoke_native')
 
 
 class PackagingTests(unittest.TestCase):
+    def test_renderer_is_built_and_copied_from_an_explicit_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets, out = root / 'ui/dist', root / 'payload'
+            assets.mkdir(parents=True)
+            out.mkdir()
+            with patch.object(build, 'ROOT', root):
+                with self.assertRaises(ValueError):
+                    build.copy_ui(out)
+                for name in ['index.html', 'THIRD-PARTY.txt', 'debug.map', 'settings.json']:
+                    (assets / name).write_text('fixture', encoding='utf-8')
+                build.copy_ui(out)
+                self.assertCountEqual([f.name for f in (out / 'ui').iterdir()],
+                                      ['index.html', 'THIRD-PARTY.txt'])
+
     def test_suite_includes_tracked_modules_but_no_local_helpers_or_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -48,13 +63,17 @@ class PackagingTests(unittest.TestCase):
                 'utils/__init__.py', 'persistence/sqlite/_state/holders.py', 'session_rules/__init__.py',
                 'lineage_adoption.py', 'persistence_assembly.py', 'process_identity.py', 'session_keys.py',
                 'session_rescue.py', 'session_retention.py', 'sqlite_support.py', 'storage_errors.py',
-                'storage_limits.py', 'storage_user_copy.py']
+                'storage_limits.py', 'storage_user_copy.py', 'storage_space.py',
+                'approval/__init__.py', 'bots/__init__.py', 'browser/__init__.py',
+                'hermes_sdk/__init__.py', 'hermes_secret_port/__init__.py',
+                'speech/__init__.py', 'terminal_backends/local.py']
         reject = ['.git/config', '.env', '.hermes/config.yaml', 'setup.py', 'notes.py',
                   'apps/desktop/main.js', 'scripts/hook.py', 'skills/example/SKILL.md',
                   'tests/fixture.py', 'agent/__pycache__/module.pyc', 'tools/.private.py',
                   'devtonic/config.yaml', 'plugins/x/.env', 'plugins/x/token.json',
                   'hermes_cli/session.db', 'agent/../../escape.py', 'tools/keys.pem',
-                  'persistence/sqlite/_state/session.db', 'session_rules/.profile.py', 'utils/.env']
+                  'persistence/sqlite/_state/session.db', 'session_rules/.profile.py', 'utils/.env',
+                  'terminal_backends/.env', 'bots/credentials.json', 'browser/cookies.txt', 'evals/runner.py']
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode='w') as archive:
             for name in keep + reject:
@@ -76,6 +95,18 @@ class PackagingTests(unittest.TestCase):
                 with self.subTest(ref=ref), self.assertRaises(ValueError):
                     build.agent_revision(ROOT, ref)
             self.assertEqual(build.agent_revision(ROOT, 'a' * 40), 'a' * 40)
+
+    def test_agent_archive_selects_only_runtime_paths_present_at_the_pin(self):
+        for paths in (b'devtonic\0agent\0', b'devtonic\0agent\0terminal_backends\0'):
+            with patch.object(build.subprocess, 'check_output', side_effect=[paths + b'not_runtime\0', b'archive']) as git:
+                self.assertEqual(build.agent_archive(ROOT, 'a' * 40), b'archive')
+                listing, archive = [c.args[0] for c in git.call_args_list]
+                self.assertIn('ls-tree', listing)
+                self.assertIn('a' * 40, listing)
+                self.assertIn('a' * 40, archive)
+                self.assertIn('devtonic', archive)
+                self.assertNotIn('not_runtime', archive)
+                self.assertEqual('terminal_backends' in archive, b'terminal_backends' in paths)
 
     def test_rejects_unsupported_interpreter_or_partial_runtime(self):
         for path in ('python/pythonw.exe', 'python/DLLs/tcl90.dll', 'python/DLLs/tcl9tk90.dll',
@@ -146,12 +177,15 @@ class PackagingTests(unittest.TestCase):
                 self.assertNotIn(key, env)
 
     def test_installed_probe_requires_history_without_cancelled_or_cross_project_turns(self):
-        self.assertEqual(smoke.expected_history(1), [
+        self.assertEqual(smoke.expected_history(1), [('user', 'Remember a number.')])
+        self.assertEqual(smoke.expected_history(2), [
             ('user', 'Remember a color.'), ('assistant', 'Cobalt.'), ('user', 'Which color?')])
-        after_stop = smoke.expected_history(3)
-        self.assertEqual(after_stop[:-1], smoke.expected_history(1) + [('assistant', 'You chose cobalt.')])
-        self.assertEqual(after_stop[-1], ('user', smoke.TURNS[3][0]))
-        self.assertEqual(smoke.expected_history(4), [('user', smoke.TURNS[4][0])])
+        self.assertEqual(smoke.expected_history(3), [
+            ('user', 'Remember a number.'), ('assistant', 'Seven.'), ('user', 'Which number?')])
+        after_stop = smoke.expected_history(5)
+        self.assertEqual(after_stop[:-1], smoke.expected_history(2) + [('assistant', 'You chose cobalt.')])
+        self.assertEqual(after_stop[-1], ('user', smoke.TURNS[5][0]))
+        self.assertEqual(smoke.expected_history(6), [('user', smoke.TURNS[6][0])])
 
     def test_loopback_probe_cannot_use_a_remote_provider_or_cli(self):
         smoke.offline('socket.connect', (None, ('127.0.0.1', 12345)))

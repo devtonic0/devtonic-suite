@@ -1,0 +1,210 @@
+"""Native WebKit / WebView2 host for the installed, offline Suite workspace."""
+import json
+from pathlib import Path
+from queue import Empty, Queue
+import secrets
+import sys
+from threading import Thread
+
+from .profile import agent_revision
+from .studio import Studio, decode, local_page, public_error
+
+
+class Worker:
+    """Serialize project/session actions away from the GUI. Never block it on model I/O."""
+    def __init__(self, studio, deliver):
+        self.studio = studio
+        self.deliver = deliver
+        self.jobs = Queue()
+        self.thread = Thread(target=self.run, name='workspace', daemon=True)
+        self.thread.start()
+
+    def prices(self, request, insights):
+        try:
+            data = insights.find_prices()
+        except Exception as error:
+            self.deliver(id=request.id, error=public_error(error))
+        else:
+            self.deliver(id=request.id, data=data)
+
+    def run(self):
+        studio = self.studio
+        while True:
+            try:
+                job = self.jobs.get(timeout=.08 if studio.chat.workspace.busy else None)
+            except Empty:
+                job = ()
+            if job is None:
+                studio.chat.close()
+                return
+            if job:
+                request, path = job
+                reply = {'id': request.id}
+                try:
+                    studio.check_epoch(request.epoch)
+                    if request.name == 'project.pick':
+                        studio.choose(path)
+                    elif request.name == 'usage.prices' and not request.args:
+                        Thread(target=self.prices, args=(request, studio.insights), daemon=True).start()
+                        continue
+                    else:
+                        reply['data'] = studio.handle(request.epoch, request.name, request.args)
+                except Exception as error:
+                    reply['error'] = public_error(error)
+                if request.name.startswith(('chat.', 'review.', 'project.')):
+                    reply['state'] = studio.state()
+                self.deliver(**reply)
+            if studio.chat.workspace.busy and studio.tick():
+                self.deliver(state=studio.state())
+
+
+class Desktop:
+    def __init__(self, root, *, project=None):
+        import wx
+        import wx.html2 as html
+
+        self.wx = wx
+        self.entry = root / 'ui' / 'index.html'
+        self.token = secrets.token_urlsafe(32)
+        self.ready = self.closed = self.modal = False
+        self.dirty = self.writing = False
+        self.pending = set()
+        studio = Studio(agent=agent_revision(root / 'launch.py') or '')
+        if project is not None:
+            studio.choose(project)
+        self.state = studio.state()
+        backend = html.WebViewBackendEdge if sys.platform == 'win32' else html.WebViewBackendWebKit
+        if not self.entry.is_file() or not html.WebView.IsBackendAvailable(backend):
+            raise RuntimeError('System webview unavailable')
+        frame = self.frame = wx.Frame(None, title='Devtonic Suite')
+        frame.SetBackgroundColour('#101116')
+        frame.SetMinSize(frame.FromDIP((800, 560)))
+        area = wx.GetClientDisplayRect()
+        wanted = frame.FromDIP((1440, 900))
+        frame.SetSize(min(wanted.width, area.width), min(wanted.height, area.height))
+        frame.Centre()
+        if sys.platform != 'darwin':
+            frame.SetIcon(wx.Icon(str(root / 'suite.png'), wx.BITMAP_TYPE_PNG))
+        self.view = view = html.WebView.New(frame, backend=backend)
+        view.EnableHistory(False)
+        view.EnableAccessToDevTools(False)
+        view.EnableBrowserAcceleratorKeys(False)
+        view.EnableContextMenu(False)
+        view.Bind(html.EVT_WEBVIEW_NAVIGATING, self.navigating)
+        view.Bind(html.EVT_WEBVIEW_NEWWINDOW, lambda event: event.Veto())
+        view.Bind(wx.PyEventBinder(html.wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, 1), lambda event: event.Veto())
+        view.Bind(html.EVT_WEBVIEW_LOADED, self.loaded)
+        view.Bind(html.EVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, self.message)
+        if not view.AddScriptMessageHandler('suite'):
+            frame.Destroy()
+            raise RuntimeError('Native messaging unavailable')
+        self.worker = Worker(studio, self.deliver)
+        frame.Bind(wx.EVT_CLOSE, self.close)
+        frame.Show()
+        view.LoadURL(self.entry.as_uri())
+
+    def navigating(self, event):
+        if self.ready or not (event.GetURL() == 'about:blank' or local_page(event.GetURL(), self.entry)):
+            event.Veto()
+
+    def loaded(self, event):
+        if not self.ready and local_page(event.GetURL(), self.entry):
+            self.ready = True
+            self.send('startStudio', {'token': self.token, 'state': self.state})
+
+    def send(self, callback, payload):
+        if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
+            return
+        # The callback is constant. No part of a filename, draft or response is executable.
+        data = json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
+        self.view.RunScriptAsync(f'window.{callback}({data});void 0')
+
+    def deliver(self, **reply):
+        if not self.closed:
+            self.wx.CallAfter(self.reply, **reply)
+
+    def reply(self, **reply):
+        if self.closed:
+            return
+        self.pending.discard(reply.get('id'))
+        if 'state' in reply:
+            if reply['state']['epoch'] != self.state['epoch']:
+                self.dirty = self.writing = False
+            self.state = reply['state']
+        self.send('receiveStudio', reply)
+
+    def confirm(self, text):
+        wx = self.wx
+        with wx.MessageDialog(self.frame, text, 'Devtonic Suite',
+                              wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION) as dialog:
+            return dialog.ShowModal() == wx.ID_YES
+
+    def message(self, event):
+        if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
+            return
+        request = decode(event.GetString(), self.token)
+        if request is None or request.id in self.pending:
+            return
+        name, args = request.name, request.args
+        if request.epoch != self.state['epoch'] or self.modal:
+            self.reply(id=request.id, error='The workspace changed. Please try again.')
+            return
+        if name == 'ui.guard':
+            if args.keys() == {'dirty', 'writing'} and all(type(x) is bool for x in args.values()):
+                self.dirty, self.writing = args['dirty'], args['writing']
+            self.reply(id=request.id)
+            return
+        path = None
+        if name in ('project.pick', 'ui.confirm'):
+            self.modal = True
+            try:
+                if name == 'ui.confirm':
+                    text = args.get('message')
+                    self.reply(id=request.id, data=isinstance(text, str) and 0 < len(text) <= 2048
+                               and self.confirm(text))
+                    return
+                if args or self.writing or self.pending:
+                    self.reply(id=request.id, error='Finish the current action before changing folders.')
+                    return
+                if self.dirty and not self.confirm('Discard unsaved changes and drafts and switch projects?'):
+                    self.reply(id=request.id, data=False)
+                    return
+                wx = self.wx
+                with wx.DirDialog(self.frame, 'Open project folder', style=wx.DD_DIR_MUST_EXIST) as picker:
+                    if picker.ShowModal() != wx.ID_OK:
+                        self.reply(id=request.id, data=False)
+                        return
+                    path = Path(picker.GetPath())
+            finally:
+                self.modal = False
+        if name != 'usage.prices':
+            self.pending.add(request.id)
+        self.worker.jobs.put((request, path))
+
+    def close(self, event):
+        if event.CanVeto():
+            if self.modal or self.writing or self.pending:
+                event.Veto()
+                return
+            chat = self.state['chat']
+            if self.dirty or chat['busy'] or chat['pending'] or self.state['review']['locked']:
+                self.modal = True
+                try:
+                    if not self.confirm('Close Suite? Unsaved changes, drafts and any active work will be lost.'):
+                        event.Veto()
+                        return
+                finally:
+                    self.modal = False
+        self.closed = True
+        self.worker.jobs.put(None)
+        self.worker.thread.join(timeout=1)
+        self.frame.Destroy()
+
+
+def launch(root):
+    import wx
+    app = wx.App(False)
+    app.SetAppName('Devtonic Suite')
+    window = Desktop(root)
+    app.SetTopWindow(window.frame)
+    app.MainLoop()

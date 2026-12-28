@@ -22,13 +22,14 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'scripts/native'
 VERSION = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
-PACKAGES = ('acp_adapter', 'agent', 'cron', 'devtonic', 'gateway', 'hermes_agent', 'hermes_cli',
-            'hermes_platform', 'persistence', 'plugins', 'pm', 'providers', 'session_rules',
-            'tools', 'tui_gateway', 'utils')
+PACKAGES = ('acp_adapter', 'agent', 'approval', 'bots', 'browser', 'cron', 'devtonic', 'gateway',
+            'hermes_agent', 'hermes_cli', 'hermes_platform', 'hermes_sdk', 'hermes_secret_port',
+            'persistence', 'plugins', 'pm', 'providers', 'session_rules', 'speech',
+            'terminal_backends', 'tools', 'tui_gateway', 'utils')
 ROOT_FILES = ('LICENSE', 'pyproject.toml', 'uv.lock')
 MODULES = ('cli', 'lineage_adoption', 'model_tools', 'persistence_assembly', 'process_identity',
            'registration_lifecycle', 'run_agent', 'session_keys', 'session_rescue', 'session_retention',
-           'sqlite_support', 'storage_errors', 'storage_limits', 'storage_user_copy', 'toolsets',
+           'sqlite_support', 'storage_errors', 'storage_limits', 'storage_space', 'storage_user_copy', 'toolsets',
            'toolset_distributions', 'trajectory_compressor')
 DATA = ('locales/*.yaml', 'locales/*.json', 'gateway/assets/status_phrases.yaml',
         'hermes_cli/data/*.json', 'hermes_cli/local_runtime/*.json',
@@ -41,6 +42,16 @@ def agent_revision(repo, expected):
     if not re.fullmatch('[0-9a-f]{40}', head) or (expected is not None and head != expected):
         raise ValueError('Agent checkout does not match the required full commit SHA')
     return head
+
+
+def agent_archive(repo, revision):
+    # Agent moved several subpackages to the top level. Git rejects an archive
+    # if even one pathspec is absent. Consult the pinned tree, not the worktree.
+    names = subprocess.check_output(['git', '-C', repo, 'ls-tree', '-z', '--name-only', revision])
+    present = set(names.split(b'\0'))
+    packages = [name for name in PACKAGES if name.encode('ascii') in present]
+    return subprocess.check_output(['git', '-C', repo, 'archive', '--format=tar', revision, '--',
+                                    ':(top,glob)*.py', *packages, 'locales', *ROOT_FILES])
 
 
 def is_runtime_file(path):
@@ -145,10 +156,11 @@ def install_python(payload, work, cache, target):
     subprocess.run([*command, 'export', '--frozen', '--no-default-groups', '--no-emit-project',
                     '--python', python, '-o', requirements], cwd=runtime, stdout=subprocess.DEVNULL, check=True)
     subprocess.run([*command, 'pip', 'install', '--python', python, '--target', site, '--link-mode', 'copy',
-                    '--only-binary', ':all:', '--require-hashes', '--no-deps', '-r', requirements],
+                    '--only-binary', ':all:', '--require-hashes', '--no-deps', '-r', requirements,
+                    '-r', ASSETS / 'requirements.txt'],
                    cwd=work, check=True)
     # Check closure without re-resolving. The fork deliberately overrides some
-    # metadata (e.g. browser-harness's older Pillow requirement) in uv.lock.
+    # dependency metadata in uv.lock. Never allow unreviewed overrides.
     check = subprocess.run([*command, 'pip', 'check', '--color', 'never', '--python', python],
                            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if check.returncode:
@@ -191,7 +203,8 @@ def linux(payload, work, output, target):
         f'Version: {version}\nArchitecture: {arch}\n'
         'Section: devel\nPriority: optional\nMaintainer: Devtonic <devtonic0@users.noreply.github.com>\n'
         'Homepage: https://github.com/devtonic0/devtonic-suite\n'
-        'Depends: libc6 (>= 2.34), libgcc-s1, libstdc++6, libx11-6, libxext6, libxft2, libxrender1, '
+        'Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libx11-6, libxext6, libxft2, libxrender1, '
+        'libgtk-3-0t64, libwebkit2gtk-4.1-0, libnotify4, libsdl2-2.0-0, libglu1-mesa, '
         'libfontconfig1, libxss1, ca-certificates, fonts-dejavu-core\n'
         'Description: Native project chat with in-process Devtonic Agent\n', encoding='utf-8')
     artifact = output / f'devtonic-suite_{version}_{arch}.deb'
@@ -247,14 +260,26 @@ def copy_suite(payload):
             raise ValueError(f'Missing Suite module: {name}')
 
 
+def copy_ui(payload):
+    source = ROOT / 'ui/dist'
+    names = ('index.html', 'THIRD-PARTY.txt')
+    if (source.is_symlink() or source.parent.is_symlink()
+            or any((source / name).is_symlink() or not (source / name).is_file() for name in names)):
+        raise ValueError('Build the local UI first: cd ui && npm ci --ignore-scripts && npm run build')
+    (payload / 'ui').mkdir()
+    for name in names:
+        shutil.copyfile(source / name, payload / 'ui' / name)
+
+
 def build(archive, revision, work, output, cache):
     arch = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine().lower()]
     target = f'{sys.platform}-{arch}'
-    if target not in ('linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64'):
+    if target not in ('linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'):
         raise ValueError(f'Unsupported target: {target}')
     payload = work / 'payload'
     unpack_agent(archive, payload / 'runtime')
     copy_suite(payload)
+    copy_ui(payload)
     shutil.copyfile(ROOT / 'LICENSE', payload / 'LICENSE')
     shutil.copyfile(ASSETS / 'launch.py', payload / 'launch.py')
     python_version = install_python(payload, work, cache, target)
@@ -277,8 +302,7 @@ def main():
     args = parser.parse_args()
     repo = args.agent_dir.resolve(strict=True)
     revision = agent_revision(repo, args.agent_sha)
-    archive = subprocess.check_output(['git', '-C', repo, 'archive', '--format=tar', revision, '--',
-                                       ':(top,glob)*.py', *PACKAGES, 'locales', *ROOT_FILES])
+    archive = agent_archive(repo, revision)
     cache = args.work_dir.resolve() / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
     output = args.output.resolve()

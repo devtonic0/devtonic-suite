@@ -35,8 +35,12 @@ _SKIP = {'node_modules', 'venv', '__pycache__', 'appdata', 'library', 'user data
 _CREDENTIAL = re.compile(
     r'-----BEGIN [A-Z0-9 ]*(?:PRIVATE|PUBLIC) KEY(?: BLOCK)?-----|\bBearer\s+\S+|'
     r'\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-\w+)\s+[A-Za-z0-9+/]{12,}|'
-    r'\b(?:sk[-_]|gh[pousr]_|github_pat_|hf_|xox[baprs]-|AIza|AKIA)[\w-]{12,}|'
+    r'\b(?:sk[-_]|gh[pousr]_|github_pat_|hf_|xox[baprs]-|AIza|AKIA|glpat-|ASIA)[\w-]{12,}|'
+    r'\bBasic\s+[a-z0-9+/=]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b[a-z]+://[^\s/]+@|'
+    r'(?:\b|_)(?:authorization|cookie|passphrase|(?:access|secret)[-_ ]?key|'
+    r'database[-_ ]?url|recovery[-_ ]?phrase)["\']?\s*[:=]\s*\S+|'
     r'(?:api[-_]?key|password|passwd|secret|token|private[-_]?key)["\']?\s*[:=]\s*\S+', re.I)
+_ESCAPED = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})')
 
 
 class ProjectError(ValueError):
@@ -44,7 +48,10 @@ class ProjectError(ValueError):
 
 
 def check_private_text(text):
-    if _CREDENTIAL.search(text):
+    # Check escaped assignments and compatibility characters without changing the sent/saved text.
+    decoded = _ESCAPED.sub(lambda m: chr(int(m[0][2:], 16)), text)
+    normalized = unicodedata.normalize('NFKC', decoded)
+    if _CREDENTIAL.search(text) or (normalized != text and _CREDENTIAL.search(normalized)):
         raise ProjectError('This looks like private data. Use a separate secure editor.')
 
 

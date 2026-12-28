@@ -1,0 +1,444 @@
+import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, FileCode2, FileSearch, FolderOpen, LockKeyhole, PanelLeft,
+  RefreshCw, RotateCcw, Save, Search, TriangleAlert, X } from 'lucide-react';
+import { Compartment, EditorState } from '@codemirror/state';
+import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter,
+  highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput,
+  syntaxHighlighting } from '@codemirror/language';
+import { findNext, findPrevious, highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search';
+import { oneDark } from '@codemirror/theme-one-dark';
+import { cpp } from '@codemirror/lang-cpp';
+import { css } from '@codemirror/lang-css';
+import { html } from '@codemirror/lang-html';
+import { javascript } from '@codemirror/lang-javascript';
+import { json } from '@codemirror/lang-json';
+import { markdown } from '@codemirror/lang-markdown';
+import { python } from '@codemirror/lang-python';
+import { rust } from '@codemirror/lang-rust';
+import { sql } from '@codemirror/lang-sql';
+import { xml } from '@codemirror/lang-xml';
+import { useStudio } from './bridge.js';
+import './code.css';
+
+function language(path) {
+  const ext = path.split('.').pop().toLowerCase();
+  switch (ext) {
+    case 'js': case 'mjs': case 'cjs': case 'jsx': case 'ts': case 'tsx': case 'mts': case 'cts':
+      return javascript({ jsx: ext.endsWith('x'), typescript: ext.includes('ts') });
+    case 'css': case 'less': case 'scss': case 'sass': return css();
+    case 'html': case 'htm': case 'svelte': case 'vue': return html();
+    case 'json': return json();
+    case 'md': case 'mdx': case 'markdown': return markdown({ pasteURLAsLink: false });
+    case 'py': case 'pyi': return python();
+    case 'rs': return rust();
+    case 'sql': return sql();
+    case 'xml': case 'svg': return xml();
+    case 'c': case 'cc': case 'cpp': case 'h': case 'hpp': return cpp();
+    default: return [];
+  }
+}
+
+const palette = new Compartment();
+const access = new Compartment();
+const colors = theme => theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle);
+const permissions = locked => [EditorState.readOnly.of(locked), EditorView.editable.of(!locked)];
+
+function lock(view, locked) {
+  if (view && view.state.readOnly !== locked) {
+    view.dispatch({ effects: access.reconfigure(permissions(locked)) });
+  }
+}
+
+function syncDirty(buffer, doc) {
+  const dirty = !doc.eq(buffer.saved);
+  if (dirty === buffer.dirty) return;
+  buffer.dirty = dirty;
+  buffer.studio.markDirty('code', dirty);
+}
+
+// Replacing the entire state resets undo history between files. A theme change,
+// a verified save or a dock switch must never replace the editor's live text.
+function display(buffer, parent, data, needle) {
+  const { path, text, line } = data;
+  const state = EditorState.create({ doc: text, extensions: [
+    lineNumbers(), highlightSpecialChars(), history(), foldGutter(), drawSelection(),
+    highlightActiveLine(), highlightActiveLineGutter(), highlightSelectionMatches(),
+    indentOnInput(), bracketMatching(), closeBrackets(), autocompletion(), language(path),
+    keymap.of([indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap,
+      ...historyKeymap, ...foldKeymap, ...completionKeymap]),
+    palette.of(colors(buffer.studio.theme)), access.of(permissions(!!buffer.studio.state.review.locked)),
+    EditorView.contentAttributes.of({ 'aria-label': path, tabindex: '0' }),
+    EditorState.changeFilter.of(tr => !tr.startState.readOnly),
+    EditorView.updateListener.of(update => {
+      if (update.docChanged) syncDirty(buffer, update.state.doc);
+    }),
+  ] });
+  if (buffer.view) buffer.view.setState(state);
+  else buffer.view = new EditorView({ parent, state });
+  const view = buffer.view;
+  view.scrollDOM.scrollTop = view.scrollDOM.scrollLeft = 0;
+  if (line != null) {
+    // Use editor offsets (UTF-16), not Python character counts.
+    const row = state.doc.line(line);
+    const anchor = row.from + row.text.indexOf(needle);
+    view.dispatch({ selection: { anchor, head: anchor + needle.length },
+      effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+  }
+  return state.doc;
+}
+
+// List only expanded folders. Don't redraw hundreds of rows on each keystroke
+// in the search box or the chat composer in the adjacent pane.
+const Directory = memo(function Branch({ path = '', depth = 0, ...tree }) {
+  const { call, notify, refresh, selected, blocked, onOpen } = tree;
+  const [data, setData] = useState(null);
+  const [expanded, setExpanded] = useState(new Set());
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    call('files.list', { path }).then(reply => {
+      if (current) setData(reply);
+    }).catch(error => {
+      if (!current) return;
+      setData({ error: error.message });
+      notify(error.message);
+    });
+    return () => { current = false; };
+  }, [path, refresh, retry, call, notify]);
+
+  function toggle(child) {
+    setExpanded(previous => {
+      const next = new Set(previous);
+      if (next.has(child)) next.delete(child);
+      else next.add(child);
+      return next;
+    });
+  }
+
+  if (!data) return <div className="tree-hint">Reading folder…</div>;
+  if (data.error) return <div className="tree-hint">{data.error}
+    <button className="tb-btn" onClick={() => setRetry(n => n + 1)}>Retry</button></div>;
+  return <>
+    {data.entries.map(item => {
+      const open = expanded.has(item.path);
+      const Arrow = open ? ChevronDown : ChevronRight;
+      return <React.Fragment key={item.path}>
+        <button className={`ft-item${selected === item.path ? ' sel' : ''}`} data-path={item.path}
+          style={{ paddingLeft: 10 + depth * 14 }} title={item.path}
+          aria-expanded={item.folder ? open : undefined} aria-current={selected === item.path || undefined}
+          disabled={!item.folder && blocked} onClick={() => item.folder ? toggle(item.path) : onOpen({ path: item.path })}>
+          {item.folder ? <Arrow size={12} aria-hidden /> : <span className="tree-indent" />}{item.name}
+        </button>
+        {item.folder && open && <Directory path={item.path} depth={depth + 1} {...tree} />}
+      </React.Fragment>;
+    })}
+    {!data.entries.length && !data.limited && <div className="tree-hint">No visible files</div>}
+    {data.limited && <div className="tree-hint">Only the first 500 entries were checked.</div>}
+  </>;
+});
+
+const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }, ref) {
+  const { call, notify, blocked, onOpen } = tree;
+  const input = useRef(null);
+  const active = useRef(null);
+  const sequence = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  const [request, setRequest] = useState({ query: '', names: false, seq: 0 });
+  const [result, setResult] = useState(null);
+  const [index, setIndex] = useState(0);
+  const { query, names, seq } = request;
+  const searching = !!query.trim();
+
+  function change(value, mode = names, immediate = false) {
+    if (opening) return;
+    setRequest({ query: value, names: mode, seq: ++sequence.current, immediate });
+    setResult(null);
+    setIndex(0);
+  }
+  function focus(mode) {
+    if (opening) return;
+    if (mode !== names) change('', mode);
+    requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
+  }
+  useImperativeHandle(ref, () => ({ focus }));
+
+  useEffect(() => {
+    if (!searching) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await call('files.search', { seq, query, names });
+        if (current && seq === sequence.current) setResult(data);
+      } catch (error) {
+        if (!current || seq !== sequence.current) return;
+        setResult({ error: error.message });
+        notify(error.message);
+      }
+    }, request.immediate ? 0 : names ? 140 : 300);
+    return () => { current = false; clearTimeout(timer); };
+  }, [request]);
+
+  useEffect(() => { active.current?.scrollIntoView({ block: 'nearest' }); }, [index, result]);
+  function select(i) {
+    if (!blocked && seq === sequence.current && result?.hits?.[i]) {
+      onOpen({ search: result.search, index: i }, { needle: query });
+    }
+  }
+  function navigate(event) {
+    if (event.nativeEvent.isComposing || opening) return;
+    const count = result?.hits?.length;
+    if (event.key === 'Escape') change('');
+    else if (event.key === 'Enter' && searching) {
+      if (count) select(index);
+      else change(query, names, true);
+    } else if (count && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      setIndex(i => (i + (event.key === 'ArrowDown' ? 1 : -1) + count) % count);
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  const mode = names ? 'Search code (Ctrl+Shift+F)' : 'Quick Open (Ctrl+P)';
+  const hint = names ? 'Quick Open · relative path, ignore case' : 'Search saved files · literal text, match case';
+  return <aside className="file-tree" hidden={!visible} aria-label="Project files">
+    <div className="tree-search">
+      <button className="tree-mode" title={mode} aria-label={mode} disabled={opening} onClick={() => focus(!names)}>
+        {names ? <FileSearch size={14} /> : <Search size={14} />}
+      </button>
+      <input ref={input} value={query} aria-label={names ? 'Quick Open' : 'Search code'} title={hint}
+        placeholder={names ? 'Quick Open…' : 'Search code…'} readOnly={opening} spellCheck={false} autoComplete="off"
+        onChange={event => change(event.target.value)} onKeyDown={navigate} />
+      {query ? <button className="icon-action" aria-label="Clear search" title="Clear search" disabled={opening}
+        onClick={() => { change(''); input.current.focus(); }}><X /></button>
+        : <button className="icon-action" aria-label="Refresh files" title="Refresh files"
+          onClick={() => setRefresh(n => n + 1)}><RefreshCw /></button>}
+    </div>
+    <div className="tree-scroll" hidden={searching}>
+      <Directory refresh={refresh} {...tree} />
+    </div>
+    {searching && <div className="tree-scroll">
+      {!result ? <div className="tree-hint" role="status">Searching saved files…</div>
+        : result.error ? <div className="tree-hint">{result.error}
+          <button className="tb-btn" disabled={opening} onClick={() => change(query, names, true)}>Retry</button></div>
+        : <>
+          <div className="hits-count" role="status">{result.hits.length || 'No'} {result.hits.length === 1 ? 'result' : 'results'}</div>
+          {result.limit && <div className="tree-hint">Limit: {result.limit}</div>}
+          {result.skipped && <div className="tree-hint">Some items skipped</div>}
+          {result.hits.map((hit, i) => <button key={i} ref={index === i ? active : null}
+            className={`ft-item hit-item${index === i ? ' sel' : ''}`} disabled={blocked}
+            data-path={hit.path} title={hit.path} onClick={() => { setIndex(i); select(i); }}>
+            <span className="hit-file">{hit.path}{hit.line != null && `:${hit.line}`}</span>
+            {hit.preview && <span className="hit-text">{hit.preview}</span>}
+          </button>)}
+        </>}
+    </div>}
+  </aside>;
+}));
+
+export default function Code() {
+  const studio = useStudio();
+  const { state, pick, theme, dirty } = studio;
+  const locked = !!state.review.locked;
+  const host = useRef(null);
+  const explorer = useRef(null);
+  const buffer = useRef({ dirty: false, operation: '' }).current;
+  const [file, setInfo] = useState(null);
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [failure, setFailure] = useState('');
+  const [reload, setReload] = useState(null);
+  const blocked = locked || !!busy;
+
+  useLayoutEffect(() => { buffer.studio = studio; });
+  useLayoutEffect(() => {
+    buffer.studio.setFile(null);
+    return () => { buffer.view?.destroy(); buffer.view = null; };
+  }, []);
+  useLayoutEffect(() => {
+    buffer.view?.dispatch({ effects: palette.reconfigure(colors(theme)) });
+  }, [theme]);
+  useLayoutEffect(() => { lock(buffer.view, locked || buffer.operation === 'open'); }, [locked]);
+
+  const operation = useCallback(value => {
+    buffer.operation = value;
+    setBusy(value);
+  }, [buffer]);
+  const publish = useCallback(({ path, revision, encoding, newline }, saved, justSaved) => {
+    buffer.file = { path, revision, encoding, newline, justSaved };
+    buffer.saved = saved;
+    setInfo(buffer.file);
+    setFailure('');
+    buffer.studio.setFile({ path, revision });
+    syncDirty(buffer, buffer.view.state.doc);
+  }, [buffer]);
+
+  const load = useCallback(async (args, { force = false, background = false, needle = '' } = {}) => {
+    const { call, confirm, notify, state } = buffer.studio;
+    if (!state.project) return notify('Open a project folder first.');
+    if (state.review.locked) return notify('Finish the review before opening a file.');
+    if (buffer.operation) return notify('Wait for the current file operation to finish.');
+    if (!force && args.path && buffer.file?.path === args.path) return buffer.view.focus();
+    if (background && buffer.dirty) return;
+    const previous = buffer.view?.state.doc;
+    const focused = document.activeElement;
+    operation('open');
+    try {
+      if (buffer.dirty && !await confirm('Discard unsaved edits? Cancel to keep editing or save first.')) return;
+      if (!host.current || buffer.studio.state.review.locked) return;
+      if (previous !== buffer.view?.state.doc || buffer.view?.composing) {
+        return notify('Edits changed. Finish typing and open the file again.');
+      }
+      // Freeze only while Python advances the open revision. A failed read
+      // leaves the existing editor, undo history and dirty flag intact.
+      lock(buffer.view, true);
+      const data = await call('files.open', args);
+      if (!host.current) return;
+      const doc = display(buffer, host.current, data, needle);
+      publish(data, doc, false);
+      if (!background) requestAnimationFrame(() => {
+        if (buffer.file?.revision !== data.revision || !host.current?.getClientRects().length) return;
+        if (document.activeElement === focused || document.activeElement === document.body) buffer.view.focus();
+      });
+    } catch (error) {
+      if (host.current) notify(error.message || 'Could not open this file. Try again.');
+    } finally {
+      if (host.current) {
+        lock(buffer.view, !!buffer.studio.state.review.locked);
+        operation('');
+      }
+    }
+  }, [buffer, operation, publish]);
+
+  async function save() {
+    const { call, markWriting, notify, state } = buffer.studio;
+    if (!buffer.dirty || !buffer.view || buffer.operation || state.review.locked) return;
+    const { path, revision } = buffer.file;
+    const snapshot = buffer.view.state.doc;
+    operation('save');
+    markWriting('code', true);
+    try {
+      const data = await call('files.save', { path, revision, text: snapshot.toString() });
+      // Edits made while saving belong to the *next* save, not this ack.
+      if (host.current) publish(data, snapshot, true);
+    } catch (error) {
+      if (!host.current) return;
+      setFailure(error.message);
+      notify(error.message);
+    } finally {
+      markWriting('code', false);
+      if (host.current) operation('');
+    }
+  }
+
+  const showSearch = useCallback(names => {
+    if (!explorer.current) return buffer.studio.notify('Open a project folder first.');
+    if (buffer.operation === 'open') return;
+    setTreeOpen(true);
+    explorer.current.focus(names);
+  }, [buffer]);
+  useEffect(() => {
+    const quick = () => showSearch(true);
+    const search = () => showSearch(false);
+    const open = event => {
+      const path = event.detail?.path;
+      if (typeof path === 'string' && path) load({ path });
+    };
+    const refresh = event => {
+      if (buffer.file && event.detail?.path === buffer.file.path && !buffer.dirty) setReload(buffer.file);
+    };
+    window.addEventListener('studio:quick-open', quick);
+    window.addEventListener('studio:search', search);
+    window.addEventListener('studio:open-file', open);
+    window.addEventListener('studio:reload-file', refresh);
+    return () => {
+      window.removeEventListener('studio:quick-open', quick);
+      window.removeEventListener('studio:search', search);
+      window.removeEventListener('studio:open-file', open);
+      window.removeEventListener('studio:reload-file', refresh);
+    };
+  }, [buffer, load, showSearch]);
+  // The review event may precede React's unlock render. Pin the exact buffer.
+  useEffect(() => {
+    if (!reload || blocked) return;
+    setReload(null);
+    if (buffer.file === reload && !buffer.dirty) load({ path: reload.path }, { force: true, background: true });
+  }, [reload, blocked, buffer, load]);
+
+  function shortcut(event) {
+    if (event.defaultPrevented || event.altKey || event.nativeEvent.isComposing) return;
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    if (mod && key === 's' && !event.shiftKey) save();
+    else if (mod && key === 'p' && !event.shiftKey) showSearch(true);
+    else if (mod && key === 'f' && (event.shiftKey || !buffer.view)) showSearch(false);
+    else if (mod && key === 'f') openSearchPanel(buffer.view);
+    else if (key === 'f3' && buffer.view) {
+      if (!(event.shiftKey ? findPrevious : findNext)(buffer.view)) studio.notify('No match in this file.');
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  if (!state.project) return <div className="panel-body studio-code">
+    <div className="editor-start">
+      <FileCode2 size={30} strokeWidth={1.4} />
+      <h2>Open a folder</h2>
+      <p>Choose a project folder to browse and edit its files.</p>
+      <button className="tb-btn" onClick={() => pick()}><FolderOpen size={14} />Open folder</button>
+    </div>
+  </div>;
+
+  const path = file?.path ?? state.project;
+  const toggle = treeOpen ? 'Collapse tree' : 'Expand tree';
+  const reread = () => load({ path }, { force: true });
+  return <div className="panel-body studio-code" onKeyDownCapture={shortcut} onDropCapture={event => {
+    // CodeMirror's default file-drop handler would read unguarded local files.
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    studio.notify('Open files from the project tree.');
+  }}>
+    <div className="code-path">
+      <button className="tree-toggle" title={toggle} aria-label={toggle} aria-expanded={treeOpen}
+        onClick={() => setTreeOpen(value => !value)}><PanelLeft size={14} /></button>
+      <span className="code-path-text" title={path}>{path}</span>
+      {dirty.code && <span className="dirty-dot" role="img" aria-label="Unsaved changes" title="Unsaved changes" />}
+      {busy === 'open' && <span role="status">Opening…</span>}
+      {file && <>
+        <button className="icon-action" title="Find in file (Ctrl+F)" aria-label="Find in file"
+          onClick={() => openSearchPanel(buffer.view)}><Search /></button>
+        <button className="icon-action" title="Reload from disk" aria-label="Reload" disabled={blocked}
+          onClick={reread}><RotateCcw /></button>
+        <button className={`tb-btn${dirty.code ? ' primary' : ''}`} title="Save (Ctrl+S)" aria-label="Save"
+          disabled={!dirty.code || blocked} onClick={save}><Save size={14} /><span>{busy === 'save' ? 'Saving…' : 'Save'}</span></button>
+      </>}
+    </div>
+    {failure && <div className="code-failure" role="alert">
+      <TriangleAlert size={15} /><span>{failure}</span>
+      <button className="tb-btn" disabled={blocked || !dirty.code} onClick={save}>Retry</button>
+      <button className="tb-btn" disabled={blocked} onClick={reread}>Reload</button>
+    </div>}
+    <div className="code-wrap">
+      <Explorer ref={explorer} visible={treeOpen} selected={file?.path} blocked={blocked} opening={busy === 'open'}
+        call={studio.call} notify={studio.notify} onOpen={load} />
+      <div className="code-view editable">
+        <div className="cm-host" hidden={!file} ref={host} />
+        {!file && <div className="editor-start">
+          <FileCode2 size={30} strokeWidth={1.4} />
+          <h2>Open a file</h2>
+          <p>Select a file in the project tree to start editing.</p>
+          <button className="tb-btn" disabled={busy === 'open'} onClick={() => showSearch(false)}><Search size={14} />Search code</button>
+          <button className="tb-btn" disabled={busy === 'open'} onClick={() => showSearch(true)}><FileSearch size={14} />Quick Open</button>
+        </div>}
+      </div>
+    </div>
+    {(file || locked) && <div className="code-status" role="status">
+      {locked ? <><LockKeyhole size={12} />Read-only during review</>
+        : dirty.code ? 'Unsaved changes' : file.justSaved ? 'Saved' : 'Opened'}
+      {file && <span>{file.encoding === 'utf-8-sig' ? 'UTF-8 with BOM' : 'UTF-8'} · {{ '\n': 'LF', '\r': 'CR', '\r\n': 'CRLF' }[file.newline]}</span>}
+    </div>}
+  </div>;
+}

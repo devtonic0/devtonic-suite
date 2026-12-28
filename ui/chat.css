@@ -1,0 +1,132 @@
+/* Native chat uses the shared Desktop conversation and composer styles. */
+.suite-chat { position:relative; min-height:0 }
+.suite-chat .chat-meta { flex:none }
+.suite-chat .chat-meta .icon-action { flex:none }
+.suite-chat .session-picker { min-width:0; position:relative; display:flex; align-items:center }
+.suite-chat .session-picker svg { position:absolute; right:4px; pointer-events:none; color:var(--dim) }
+.suite-chat .chat-meta .session-select { -webkit-appearance:none; appearance:none; text-overflow:ellipsis; padding-right:22px; max-width:100%; border-radius:6px }
+.suite-chat .chat-meta .session-select:enabled:hover { background:var(--hover) }
+.suite-chat .dot { flex:none }
+.suite-chat .dot.attention { background:var(--warn) }
+.suite-chat .chat-scroll { min-height:0; overscroll-behavior:contain }
+.suite-chat .welcome { min-width:0 }
+.suite-chat .chat-copy-target { position:fixed; top:0; left:-10000px; opacity:0; pointer-events:none }
+.suite-chat .msg-system {
+  text-align:center; font:11px/1.6 var(--mono); color:var(--dim); overflow-wrap:anywhere;
+  margin:8px auto 16px; padding:3px 10px; background:var(--bg2);
+  border:1px solid var(--border); border-radius:10px; width:fit-content; max-width:100%;
+}
+.suite-chat .chat-retry { display:flex; align-items:center; gap:6px; margin:0 auto 12px }
+.suite-chat .turn-feed { margin-bottom:6px; border:1px solid var(--border); border-radius:10px; overflow:hidden }
+.suite-chat :is(.activity-head,.activity-body) {
+  display:flex; align-items:center; gap:6px; width:100%; font:500 12px/1.5 Inter,sans-serif;
+  background:none; color:var(--dim); border:0; padding:7px 10px; font-variant-numeric:tabular-nums;
+}
+.suite-chat .activity-head:hover { color:var(--text); background:var(--hover) }
+.suite-chat .activity-head[aria-expanded=true] > svg { transform:rotate(90deg) }
+.suite-chat .activity-body { padding:10px 13px; font-weight:400; gap:10px; border-top:1px solid var(--border) }
+.suite-chat .composer { min-height:0; overflow:auto; flex:0 1 auto; scrollbar-width:thin }
+.suite-chat .composer .chat-input { overflow:auto; line-height:1.55; scrollbar-width:thin }
+.suite-chat .chat-hint {
+  display:flex; align-items:center; gap:5px; padding:2px 3px 6px; border:0; color:var(--ink);
+  background:none; font:500 12px/1.5 Inter,sans-serif;
+}
+.suite-chat .chat-hint:hover { text-decoration:underline }
+.suite-chat .compose-tools .chat-model { display:flex; align-items:center; gap:5px; min-width:42px }
+.suite-chat .chat-model svg { flex:none }
+.suite-chat .chat-model span { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.suite-chat .compose-tools :is(.chat-model,.chat-router):enabled:hover { border-color:var(--accent); color:var(--ink) }
+.suite-chat .chat-review { font:500 11px/1.4 Inter,sans-serif; gap:5px; white-space:nowrap }
+.suite-chat .compose-tools .stop-turn { background:var(--red) }
+
+/* Anchor above the tools, inside the dock panel even at short split heights. */
+.suite-chat .chat-route-pop {
+  position:absolute; z-index:5; bottom:68px; left:max(20px,calc((100% - 746px)/2));
+  max-height:calc(100% - 76px); overflow:auto; width:min(308px,calc(100% - 40px));
+  background:var(--panel); border:1px solid var(--border2); border-radius:12px;
+  box-shadow:0 8px 32px #0002; padding:10px 14px 14px;
+}
+.suite-chat .chat-route-pop > div { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px }
+.suite-chat .chat-route-pop strong { font-size:13px; font-weight:600 }
+.suite-model-settings .studio-bar { flex:none; font-size:12px }
+.suite-model-settings .studio-bar .icon-action { gap:6px }
+.suite-model-settings .route-scroll { flex:1; min-height:0; overflow:auto; padding:16px }
+.suite-model-settings .route-card { max-width:550px; margin:auto; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--bg2) }
+.suite-model-settings .route-card h2 { font-size:14px; font-weight:600; margin:0; letter-spacing:-.2px }
+.suite-model-settings .route-card > p { font-size:12px; margin:6px 0 16px; color:var(--dim) }
+.suite-model-settings .route-card > p:last-child { margin:16px 0 0; border-top:1px solid var(--border); padding-top:12px }
+.suite-model-settings .route-card input { background:var(--panel) }
+.suite-route { display:grid; min-width:0; gap:10px; color:var(--text); font:500 12px/1.5 Inter,sans-serif }
+.suite-route label { display:grid; min-width:0; gap:4px }
+.suite-route input { width:100%; min-width:0; font:12px/1.5 var(--mono); color:var(--text); padding:6px 8px;
+  background:var(--bg2); border:1px solid var(--border2); border-radius:7px }
+.suite-route p { font-weight:400; color:var(--dim); margin:0; overflow-wrap:anywhere }
+.suite-route .route-actions { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px }
+.suite-route .route-actions .active { margin-left:auto; background:var(--selected); color:var(--ink) }
+.suite-route .route-actions .active:enabled:hover { background:var(--press); color:white }
+
+/* Desktop prompt queue, shared by the composer and the privacy-preserving Agents view. */
+:is(.suite-chat,.suite-agents) .prompt-queue { margin:-2px 0 8px; padding-bottom:7px; border-bottom:1px solid var(--border2); font-size:12px; color:var(--dim) }
+:is(.suite-chat,.suite-agents) .prompt-queue :is(.queue-heading,.queue-actions,.queue-row) { display:flex; align-items:center; gap:6px }
+:is(.suite-chat,.suite-agents) .queue-heading { justify-content:space-between; flex-wrap:wrap; padding:2px 0 4px; font-weight:600 }
+:is(.suite-chat,.suite-agents) .prompt-queue ol { list-style:none; padding:0; margin:0; max-height:min(16vh,100px); overflow:auto }
+:is(.suite-chat,.suite-agents) .queue-row span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; color:var(--text) }
+.suite-chat .queue-actions { justify-content:flex-end; flex-wrap:wrap }
+.suite-chat ol + .queue-actions { margin-top:5px }
+:is(.suite-chat,.suite-agents) .prompt-queue button { padding:5px 9px; font:inherit; border-radius:7px; border:1px solid var(--border2); background:var(--panel); color:var(--text) }
+:is(.suite-chat,.suite-agents) .queue-row button { display:grid; padding:5px; background:transparent; border-color:transparent; color:var(--dim) }
+:is(.suite-chat,.suite-agents) .prompt-queue :is(.queue-add,.queue-resume,button:enabled:hover) { background:var(--selected); color:var(--ink) }
+:is(.suite-chat,.suite-agents) .prompt-queue button:enabled:hover { border-color:var(--accent) }
+
+.suite-agents { container:suite-agents / inline-size; background:var(--panel); font-size:13px; overflow-wrap:anywhere }
+.suite-agents :is(h2,h3) { font-size:13px; font-weight:600; letter-spacing:-.01em; line-height:1.5; margin:0 }
+.suite-agents svg { flex:none }
+.suite-agents :is(header,.agent-line,.agent-name,.agent-status,.agent-stop) { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.suite-agents header { justify-content:space-between; padding:9px 12px 9px 17px; border-bottom:1px solid var(--border) }
+.suite-agents header .icon-action { gap:6px; padding:6px 9px; font:500 12px/1.4 Inter,sans-serif }
+.suite-agents header .icon-action svg { width:14px; height:14px }
+.suite-agents .agent-scroll { flex:1; overflow:auto; padding:16px; scrollbar-width:thin }
+.suite-agents .agent-scroll > * { max-width:680px; margin-inline:auto }
+.suite-agents .agent-card { background:var(--bg2); border:1px solid var(--border2); border-radius:12px; overflow:hidden }
+.suite-agents .agent-turn { padding:15px 16px; background:linear-gradient(145deg,var(--selected),transparent 155px) }
+.suite-agents .agent-name { font-weight:600; gap:7px }
+.suite-agents .agent-name svg { color:var(--accent) }
+.suite-agents .agent-status { color:var(--dim); font-size:11px; gap:5px; font-weight:500 }
+.suite-agents .agent-status.active { color:var(--ink) }
+.suite-agents .agent-elapsed { color:var(--dim); margin-left:auto; font-size:11px; font-variant-numeric:tabular-nums; font-weight:450 }
+.suite-agents .agent-turn h3 { margin-top:12px; font-size:15px; line-height:1.45 }
+.suite-agents .agent-track { overflow:hidden; border-radius:4px; background:var(--border2); margin-top:14px; height:3px }
+.suite-agents .agent-track > div { height:100%; width:38%; animation:suite-agent-scan 2s ease-in-out infinite; background:linear-gradient(90deg,transparent,var(--accent),transparent) }
+.suite-agents .agent-bars { display:inline-flex; gap:2px; align-items:center; height:12px }
+.suite-agents .agent-bars i { height:11px; width:2px; border-radius:2px; background:currentColor; animation:suite-agent-bars .95s ease-in-out infinite alternate }
+.suite-agents .agent-bars i:nth-child(2) { animation-delay:-.55s }
+.suite-agents .agent-bars i:nth-child(3) { animation-delay:-.3s }
+.suite-agents .agent-card .prompt-queue { margin:0; padding:12px 16px; border-bottom:0; border-top:1px solid var(--border) }
+.suite-agents .agent-card .prompt-queue ol { max-height:none }
+.suite-agents .agent-card footer { display:flex; justify-content:flex-end; border-top:1px solid var(--border); padding:6px 8px }
+.suite-agents .agent-card .agent-stop { color:var(--red); gap:6px }
+.suite-agents .agent-details { margin-top:20px }
+.suite-agents dl { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; font-size:12px }
+.suite-agents dt, .suite-agents p { color:var(--dim) }
+.suite-agents dd { margin:0; font:12px/1.55 var(--mono); user-select:text }
+.suite-agents p { margin:10px 0 0; font-size:12px }
+@keyframes suite-agent-bars { 0% { transform:scaleY(.3) } 55% { transform:scaleY(1) } 100% { transform:scaleY(.5) } }
+@keyframes suite-agent-scan { from { transform:translateX(-100%) } to { transform:translateX(270%) } }
+@container (max-width:405px) {
+  .suite-chat .chat-review span { display:none }
+  .suite-chat .chat-meta { padding-inline:9px; gap:3px }
+}
+@container (max-width:290px) {
+  .suite-chat .compose-tools { flex-wrap:wrap }
+  .suite-chat .compose-tools .chat-model { max-width:100% }
+}
+@container suite-agents (max-width:320px) {
+  .suite-agents .agent-scroll { padding:9px }
+  .suite-agents header { padding:7px 9px }
+  .suite-agents .agent-turn { padding:12px }
+  .suite-agents .agent-turn h3 { font-size:14px }
+}
+@media (prefers-reduced-motion:reduce) {
+  .suite-agents .agent-track { display:none }
+  .suite-agents .agent-bars i, .suite-chat .dot.busy { animation:none }
+}

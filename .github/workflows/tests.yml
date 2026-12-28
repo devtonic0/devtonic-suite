@@ -31,6 +31,7 @@ jobs:
         run: |
           python -m pip wheel --no-deps . --wheel-dir wheelhouse
           python -m pip install --no-index --find-links wheelhouse --pre devtonic-suite
+          python -m pip install --no-deps --only-binary=:all: --require-hashes -r tests/requirements.txt
       - name: Test installed app and Tk controls on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a python -I -m unittest discover -s tests -v

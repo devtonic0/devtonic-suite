@@ -1,0 +1,221 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import DockLayout, { isDragging } from 'rc-dock';
+import { GripVertical, Maximize2, Minimize2, Undo2, X } from 'lucide-react';
+import { defaultLayout, restoreLayout, visiblePanels } from './dock-layout.mjs';
+import { StudioContext, useStudio, preference } from './bridge.js';
+import Navigation, { PanelLabel } from './Navigation.jsx';
+import Chat, { Agents, ModelSettings } from './Chat.jsx';
+import Code from './Code.jsx';
+import Review from './Review.jsx';
+import { Usage, Progress } from './Insights.jsx';
+import { Notes, MapPanel, Help } from './Panels.jsx';
+
+const VisibleTabs = React.createContext([]);
+
+// Keep a mounted module alive when it changes panes, without initializing
+// hidden modules just because they're in a saved layout.
+function VisitedPanel({ id, children }) {
+  const active = React.useContext(VisibleTabs).includes(id);
+  const [visited, setVisited] = useState(false);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return active || visited ? children : null;
+}
+
+function ProgressLabel() {
+  const { closeProgress, dirty } = useStudio();
+  return <PanelLabel id="progress" label={<>{dirty.progress ? 'Progress •' : 'Progress'}
+    <button className="guard-close" title="Close Progress" onMouseDown={e => e.stopPropagation()}
+      onClick={e => { e.stopPropagation(); closeProgress(); }}><X size={12} /></button></>} />;
+}
+
+const TABS = {};
+for (const [id, label, Component] of [
+  ['chat', 'Hermes', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
+  ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
+  ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],
+]) {
+  const permanent = id === 'chat' || id === 'code';
+  TABS[id] = {
+    id, label, cached: true, group: 'workspace', minWidth: 200, minHeight: 150,
+    title: id === 'progress' ? <ProgressLabel /> : <PanelLabel id={id} label={label} />,
+    closable: !permanent && id !== 'progress',
+    content: permanent ? <Component /> : <VisitedPanel id={id}><Component /></VisitedPanel>,
+  };
+}
+const loadTab = ({ id }) => ({ ...TABS[id] });
+const groups = {
+  workspace: {
+    floatable: false, animated: false, maximizable: true,
+    panelExtra(panel, dock) {
+      const full = panel.parent.mode === 'maximize';
+      return <div className="pane-tools">
+        {!full && <span className="pane-grip" title="Drag to move this entire pane"><GripVertical size={16} /></span>}
+        <button title={full ? 'Restore pane' : 'Maximize pane'} onMouseDown={e => e.stopPropagation()}
+          onClick={() => dock.dockMove(panel, null, 'maximize')}>
+          {full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
+      </div>;
+    },
+  },
+};
+
+function useGuards(call, notify) {
+  const ref = useRef({ dirty: {}, writing: {} });
+  const [flags, setFlags] = useState(ref.current);
+  const mark = useCallback((kind, id, value) => {
+    const current = ref.current;
+    if (Boolean(current[kind][id]) === Boolean(value)) return;
+    const next = { ...current, [kind]: { ...current[kind], [id]: Boolean(value) } };
+    ref.current = next;
+    setFlags(next);
+    call('ui.guard', {
+      dirty: Object.values(next.dirty).some(Boolean), writing: Object.values(next.writing).some(Boolean),
+    }).catch(error => notify(error.message));
+  }, [call, notify]);
+  const markDirty = useCallback((id, value) => mark('dirty', id, value), [mark]);
+  const markWriting = useCallback((id, value) => mark('writing', id, value), [mark]);
+  return { ...flags, markDirty, markWriting, guards: ref };
+}
+
+const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks' };
+export default function App({ state, request }) {
+  const dockRef = useRef(null);
+  const [initialLayout] = useState(() => restoreLayout(preference('layout'), Object.keys(TABS)));
+  const previousLayout = useRef(initialLayout);
+  const [active, setActive] = useState(() => visiblePanels(initialLayout));
+  const [undo, setUndo] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [draft, setDraft] = useState('');
+  const [file, setFile] = useState(null);
+  const [note, editNote] = useState('');
+  const [theme, setTheme] = useState(() => preference('theme') === 'light' ? 'light' : 'dark');
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    preference('theme', theme);
+  }, [theme]);
+  const toggleTheme = useCallback(() => setTheme(t => t === 'dark' ? 'light' : 'dark'), []);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => setNotice(''), 5500);
+    return () => clearTimeout(timeout);
+  }, [notice]);
+  useEffect(() => {
+    if (!undo) return;
+    const timeout = setTimeout(() => setUndo(null), 6000);
+    return () => clearTimeout(timeout);
+  }, [undo]);
+  const call = useCallback((name, args) => request(state.epoch, name, args), [request, state.epoch]);
+  const act = useCallback(async (name, args) => {
+    try { return await call(name, args) !== false; }
+    catch (error) { setNotice(error.message); return false; }
+  }, [call]);
+  const confirm = useCallback(message => act('ui.confirm', { message }), [act]);
+  const pick = useCallback(() => act('project.pick'), [act]);
+  const { dirty, writing, markDirty, markWriting, guards } = useGuards(call, setNotice);
+  const setNote = useCallback(text => { editNote(text); markDirty('notes', !!text); }, [markDirty]);
+  const closeProgress = useCallback(async () => {
+    if (guards.current.writing.progress) return;
+    if (guards.current.dirty.progress && !await confirm('Discard unsaved progress changes?')) return;
+    const dock = dockRef.current;
+    if (!dock || guards.current.writing.progress) return;
+    markDirty('progress', false);
+    dock.dockMove(dock.find('progress'), null, 'remove');
+  }, [guards, confirm, markDirty]);
+
+  const openTab = useCallback(function openTab(key) {
+    const dock = dockRef.current;
+    if (!dock || !TABS[key]) return;
+    const existing = dock.find(key);
+    const full = dock.getLayout().maxbox?.children[0];
+    const target = existing || dock.find('code');
+    if (full && target.parent !== full) {
+      dock.dockMove(full, null, 'maximize');
+      requestAnimationFrame(() => openTab(key));
+      return;
+    }
+    if (existing) {
+      dock.updateTab(key, null, true);
+    } else {
+      dock.dockMove({ ...TABS[key] }, target.parent, 'middle');
+    }
+    if (key === 'chat') requestAnimationFrame(() => window.dispatchEvent(new Event('studio:focus-chat')));
+  }, []);
+
+  const codeAction = useCallback(suffix => {
+    openTab('code');
+    requestAnimationFrame(() => window.dispatchEvent(new Event('studio:' + suffix)));
+  }, [openTab]);
+  useEffect(() => {
+    function keydown(event) {
+      if (event.defaultPrevented || event.altKey || event.isComposing || document.querySelector('dialog[open]')) return;
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey || event.metaKey) {
+        if (key === 'p' && !event.shiftKey) codeAction('quick-open');
+        else if (key === 'f' && event.shiftKey) codeAction('search');
+        else if (key === 't' && !event.shiftKey) {
+          if (!event.repeat) act('chat.new', { id: state.chat.id, version: state.chat.version }).then(ok => { if (ok) openTab('chat'); });
+        } else return;
+      } else if (shortcuts[event.key]) openTab(shortcuts[event.key]);
+      else return;
+      event.preventDefault();
+    }
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [act, openTab, codeAction, state.chat.id, state.chat.version]);
+
+
+  function dragModule(id, event) {
+    const dock = dockRef.current;
+    const full = dock.getLayout().maxbox?.children[0];
+    if (full) dock.dockMove(full, null, 'maximize');
+    const tab = dock.find(id) || loadTab({ id });
+    event.setData({ tab, tabGroup: tab.group }, dock.getDockId());
+    const source = event.component.element;
+    event.startDrag(source, source.querySelector('.panel-label'));
+  }
+
+  function applyLayout(layout, reset = false) {
+    setUndo(reset ? previousLayout.current : null);
+    dockRef.current.loadLayout(layout);
+    trackPanels(layout);
+  }
+
+  function resetLayout() {
+    const open = Object.keys(TABS).filter(id => dockRef.current.find(id));
+    applyLayout(defaultLayout(open), true);
+  }
+
+  function trackPanels(layout, id, direction) {
+    if (direction === 'remove') window.dispatchEvent(new CustomEvent('studio:tab-closed', { detail: id }));
+    if (!layout.maxbox?.children.length) {
+      if (isDragging() && ['before-tab', 'after-tab', 'middle', 'left', 'right', 'top', 'bottom'].includes(direction)) {
+        setUndo(previousLayout.current);
+      } else if (['middle', 'remove', 'move'].includes(direction)) setUndo(null);
+      previousLayout.current = layout;
+      preference('layout', JSON.stringify({ dockbox: layout.dockbox }));
+    }
+    setActive(visiblePanels(layout));
+  }
+
+  const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
+  return <StudioContext.Provider value={{ state, call, act, confirm, pick, notify: setNotice, open: openTab,
+    draft, setDraft, note, setNote, file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting, closeProgress }}>
+    <div className="studio">
+      <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
+        theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick,
+          quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
+      <main className="workbench"><div className="workspace-host">
+        <VisibleTabs.Provider value={active}>
+          <DockLayout ref={dockRef} defaultLayout={initialLayout} groups={groups} loadTab={loadTab}
+            onLayoutChange={trackPanels} style={{ position: 'absolute', inset: 0 }} />
+        </VisibleTabs.Provider>
+        {undo && !dirty.progress && !writing.progress && <div className="layout-toast" role="status">Layout changed
+          <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
+        </div>}
+        {notice && <div className="layout-toast workspace-notice" role="status">{notice}
+          <button title="Dismiss" onClick={() => setNotice('')}><X size={14} /></button>
+        </div>}
+      </div></main>
+    </div>
+  </StudioContext.Provider>;
+}

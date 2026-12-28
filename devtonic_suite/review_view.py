@@ -12,13 +12,6 @@ _GUIDE = ('Write a draft in chat. Open a saved file in the editor (F2), then cho
 _EDITOR = 'Wait for the editor or save or discard unsaved edits first.'
 
 
-def _invoke_now(event):
-    # Tk's Button class can defer a key press for 100 ms, then restore old state
-    # and invoke against a *different* selection. Decide on the current view.
-    event.widget.invoke()
-    return 'break'
-
-
 class ReviewWindow:
     def __init__(self, app):
         self.app = app
@@ -85,11 +78,6 @@ class ReviewWindow:
         self.confirm_button.pack(side='left')
         self.send_button = button(consent, 'Send once', self.send, GREEN)
         self.send_button.pack(side='right')
-        for control in (self.add_button, self.remove_button, self.preview_button, self.cancel_button,
-                        self.send_button, self.answer_button, self.diff_button, self.reject_button,
-                        self.accept_button, self.saved_button, self.compare_button):
-            for sequence in ('<space>', '<<Invoke>>', '<Return>'):
-                control.bind(sequence, _invoke_now)
         view = tk.Frame(window, bg=PANEL)
         view.pack(fill='both', expand=True)
         self.body = tk.Text(view, width=1, height=1, wrap='none', font='TkFixedFont', bg=PANEL,
@@ -106,6 +94,10 @@ class ReviewWindow:
         self._history()
         self.clear('Finish chat and clear the queue before starting a review.' if
                    app.workspace.busy or app.workspace.pending else 'Only trusted project text. Never share secrets.')
+        self.chat = app.chats[app.active_chat]
+        if self.chat.review_answer:
+            self.turn, self.answer = self.chat.review_answer
+            self.show_answer()
 
     def _display(self, heading, text, *, diff=False):
         self.heading.set(heading)
@@ -123,8 +115,10 @@ class ReviewWindow:
 
     def controls(self):
         ws = self.app.workspace
+        if self.app.review is self:
+            self.app.chat_controls()
         idle = not self.job.busy and not ws.busy
-        selecting = idle and not ws.pending and not self.changes
+        selecting = idle and not ws.pending and not self.changes and not self.app.loading_profile
         preview = selecting and self.request is not None and not self.app.agent_missing
         deciding = idle and bool(self.changes)
         viewing = deciding and self.shown is not None
@@ -136,7 +130,7 @@ class ReviewWindow:
             (self.editor_button, not self.job.busy), (self.add_button, selecting),
             (self.remove_button, selecting and self.documents), (self.preview_button, selecting and self.documents),
             (self.confirm_button, preview), (self.send_button, preview and self.confirmed.get()),
-            (self.answer_button, deciding), (self.diff_button, deciding), (self.reject_button, viewing),
+            (self.answer_button, idle and self.answer), (self.diff_button, deciding), (self.reject_button, viewing),
             (self.accept_button, viewing and review_writes_supported()), (self.cancel_button, not self.job.busy),
             (self.saved_button, history), (self.compare_button, history),
         ):
@@ -165,13 +159,14 @@ class ReviewWindow:
                 self.app.stop()
                 self.status.set('Stopping review… This cannot recall data already sent.')
             else:
+                self.chat.review_answer = None
                 self.clear('Cancelled. Previously verified saves are unchanged.')
         return 'break'
 
     def _available(self):
         app = self.app
         return (app.review is self and app.files is self.project and not self.job.busy
-                and not app.closing and not app.confirming_close and not app.workspace.busy
+                and not app.closing and not app.confirming_close and not app.workspace.busy and not app.loading_profile
                 and not (app.backlog and app.backlog.confirming))
 
     def _clean(self):
@@ -263,6 +258,8 @@ class ReviewWindow:
         else:
             self.changes = result.changes
             self.answer = result.answer
+            # Keep only validated text, never restore proposals, file contents or consent.
+            self.chat.review_answer = (self.turn, self.answer)
             self._list([p.before.path.as_posix() for p in self.changes])
             self.show_answer()
 

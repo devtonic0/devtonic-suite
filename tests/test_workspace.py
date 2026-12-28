@@ -16,9 +16,9 @@ from devtonic_suite.project import review_writes_supported
 from devtonic_suite.workspace import Workspace
 
 if __package__:
-    from .tk_events import pump
+    from .tk_events import interpreter, pump
 else:  # unittest discover -s tests
-    from tk_events import pump
+    from tk_events import interpreter, pump
 
 CATALOG = {'openai': {'models': {'demo': {'cost': {
     'input': 2, 'output': 10, 'cache_read': .5, 'cache_write': 3,
@@ -37,12 +37,7 @@ class WorkspaceTests(unittest.TestCase):
                 # until the runner kills the entire job and its diagnostics.
                 faulthandler.dump_traceback_later(120, exit=True)
                 cls.addClassCleanup(faulthandler.cancel_dump_traceback_later)
-            import tkinter as tk
-            # Cocoa owns one application per process. Keep one interpreter for
-            # the test run; each case still owns an independent native window.
-            cls.interpreter = tk.Tk()
-            cls.interpreter.withdraw()
-            cls.addClassCleanup(cls.interpreter.destroy)
+            cls.interpreter = interpreter()
 
     def window(self):
         import tkinter as tk
@@ -893,6 +888,423 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(panel.rows.get(0), '[ ]  ok')
         self.assertEqual(panel.add_button['state'], 'normal')
 
+    @requires_gui
+    def test_desktop_panel_finder_and_docked_code_preserve_buffer(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        self.assertTrue(ui.root.bind('<Control-k>'))
+        ui.show_palette()
+        finder = ui.palette
+        finder.query.set('project search')
+        self.assertEqual(finder.rows.size(), 0)
+        finder.close()
+        ui.choose(self.path)
+        (self.path / 'note.txt').write_text('line one\nmatch this\n')
+        ui.show_palette()
+        ui.palette.query.set('project search')
+        self.assertEqual(ui.palette.rows.size(), 1)
+        ui.palette.choose()
+        self.assertIsNone(ui.palette)
+        ed = ui.editor
+        self.assertTrue(ed.docked)
+        self.assertEqual(len(ui.panes.panes()), 2)
+        self.assertTrue(ed.search.frame.winfo_manager())
+        ed.search.query.set('match this')
+        ed.search.go_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy and not ed.search.job.busy)
+        ed.search.open_button.invoke()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertEqual(ed.text.index('insert'), '2.0')
+        ed.text.insert('end', 'pending')
+        ui.focus_chat()
+        self.assertEqual(len(ui.panes.panes()), 1)
+        ui.files_button.invoke()
+        self.assertIs(ui.editor, ed)
+        self.assertTrue(ed.dirty)
+        self.assertIn('pending', ed.text.get('1.0', 'end'))
+        ui.show_search(names=True)
+        self.assertTrue(ed.search.names)
+        with patch('tkinter.messagebox.askyesno', return_value=False):
+            self.assertFalse(ui.close_editor())
+        self.assertIs(ui.editor, ed)
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_desktop_narrow_code_and_chat_close_do_not_drop_drafts(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.input.insert('1.0', 'first draft')
+        ui.new_button.invoke()
+        ui.input.insert('1.0', 'next draft')
+        ui.select_chat(0)
+        with patch('tkinter.messagebox.askyesno', side_effect=[False, True]):
+            ui.close_chat_button.invoke()
+            self.assertEqual(len(ui.chats), 2)
+            self.assertEqual(ui.input.get('1.0', 'end-1c'), 'first draft')
+            ui.close_chat_button.invoke()
+        self.assertEqual(ui.active_chat, 0)
+        self.assertEqual(ui.chat_picker.get(), 'Chat 2')
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'next draft')
+        with patch.object(ui.panes, 'winfo_width', return_value=610):
+            ui.code_button.invoke()
+            self.assertFalse(ui.visible(ui.chat_pane))
+            self.assertTrue(ui.visible(ui.editor.window))
+        with patch.object(ui.panes, 'winfo_width', return_value=990):
+            ui.resize()
+            ui.resize()
+        self.assertTrue(ui.visible(ui.chat_pane))
+        self.assertEqual(len(ui.panes.panes()), 2)
+        self.assertTrue(ui.editor.text.bind('<Control-s>'))
+        self.assertTrue(ui.editor.find_entry.bind('<F3>'))
+        self.assertTrue(ui.editor.text.bind('<Control-k>'))
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_desktop_keyboard_send_and_retry_stay_in_the_original_chat(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.provider.set('local')
+        ui.model.set('first')
+        ui.new_chat()
+        ui.model.set('second')
+        ui.input.insert('1.0', 'private second draft')
+        ui.select_chat(0)
+        ui.input.insert('1.0', 'first prompt')
+        self.agent.ask.side_effect = [RuntimeError(), 'ok']
+        self.map_for_events(ui, ui.submit)
+        for index, control in enumerate((ui.submit, ui.retry_button), 1):
+            self.wait_gui(ui, control.winfo_viewable)
+            control.focus_force()
+            self.wait_gui(ui, lambda: ui.root.focus_get() is control)
+            control.event_generate('<space>')
+            ui.select_chat(1)  # Tk's default delayed invocation would run in the wrong chat.
+            self.wait_gui(ui, lambda: self.agent.ask.call_count == index)
+            self.drain_gui(ui)
+            self.assertEqual(self.agent.ask.call_args_list, [call('first prompt')] * index)
+            self.assertEqual(ui.active_chat, 0)
+        ui.select_chat(1)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'private second draft')
+
+    @requires_gui
+    def test_desktop_narrow_code_takes_focus_and_hidden_draft_cannot_send(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.provider.set('local')
+        ui.model.set('demo')
+        ui.root.geometry('800x600')
+        self.map_for_events(ui, ui.input)
+        ui.show_files()
+        self.wait_gui(ui, lambda: not ui.editor.busy and ui.editor.items.winfo_viewable())
+        ui.focus_chat()
+        self.wait_gui(ui, ui.input.winfo_viewable)
+        ui.input.focus_force()
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ui.input)
+        ui.input.insert('1.0', 'visible only in chat')
+        ui.input.event_generate('<F2>')
+        self.wait_gui(ui, lambda: not ui.input.winfo_viewable() and ui.editor.items.winfo_viewable())
+        # FocusIn can arrive after Map. Even during that gap Return must not submit.
+        ui.send()
+        ui.interrupt()
+        self.assertFalse(ui.workspace.busy or ui.workspace.pending)
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ui.editor.items)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'visible only in chat')
+        self.factory.assert_not_called()
+
+    @requires_gui
+    def test_desktop_late_file_callbacks_do_not_take_focus_from_chat(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        (self.path / 'note.txt').write_text('initial')
+        self.map_for_events(ui, ui.input)
+        ui.input.focus_force()
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ui.input)
+        ui.show_files()
+        ed = ui.editor
+        for operation in ('list', 'read', 'save'):
+            with self.subTest(operation=operation):
+                if operation != 'list':
+                    ui.show_files()
+                    self.wait_gui(ui, ed.items.winfo_viewable)
+                    ed.items.focus_set()
+                    self.wait_gui(ui, lambda: ui.root.focus_get() is ed.items)
+                    if operation == 'read':
+                        ed.open_selected()
+                    else:
+                        ed.text.insert('end', ' saved')
+                        ed.save()
+                self.assertEqual(ed.busy, operation)
+                if operation == 'read':
+                    ui.input.focus_set()  # Still split, but focus moved while opening.
+                else:
+                    ui.focus_chat()
+                self.wait_gui(ui, lambda: not ed.busy)
+                self.assertIs(ui.root.focus_get(), ui.input)
+        self.assertEqual((self.path / 'note.txt').read_text(), 'initial saved')
+
+    @requires_gui
+    def test_desktop_save_completes_while_tk_owns_the_chat_dropdown(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        path = self.path / 'note.txt'
+        path.write_text('initial')
+        self.map_for_events(ui, ui.chat_picker)
+        ui.show_files()
+        ed = ui.editor
+        self.wait_gui(ui, lambda: not ed.busy and ed.items.winfo_viewable())
+        self.open_item(ui, 'note.txt')
+        ed.text.focus_force()
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ed.text)
+        ed.text.insert('end', ' saved')
+        tcl = ui.root.tk
+        # Older supported tkinter releases resolve Tcl widget names without catching KeyError.
+        def legacy_focus_get():
+            name = tcl.call('focus')
+            return ed.window.nametowidget(name) if name else None
+
+        self.enterContext(patch.object(ed.window, 'focus_get', legacy_focus_get))
+        release = threading.Event()
+        self.addCleanup(release.set)
+        save = ed.project.save
+
+        def slow_save(*args):
+            release.wait(5)
+            return save(*args)
+
+        with patch.object(ed.project, 'save', slow_save):
+            ed.save()
+        if tcl.call('tk', 'windowingsystem') == 'x11':
+            tcl.call('ttk::combobox::Post', ui.chat_picker)
+            self.addCleanup(tcl.call, 'ttk::combobox::Unpost', ui.chat_picker)
+            popup = str(tcl.call('ttk::combobox::PopdownWindow', ui.chat_picker))
+        else:
+            # Native menu implementations need not expose a Tcl popdown.
+            popup = str(ui.root) + '.native_list'
+            tcl.call('listbox', popup)
+            tcl.call('place', popup, '-x', 0, '-y', 0)
+            ui.root.update_idletasks()
+            tcl.call('focus', '-force', popup)
+        self.wait_gui(ui, lambda: str(tcl.call('focus')).startswith(popup))
+        release.set()
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertEqual(ed.document.text, 'initial saved')
+        self.assertEqual(ed.text['state'], 'normal')
+        self.assertFalse(ed.dirty)
+        self.assertEqual(path.read_text(), 'initial saved')
+        ed.browse(ed.directory)  # Starting another operation must work too.
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertTrue(str(tcl.call('focus')).startswith(popup))
+
+    @requires_gui
+    def test_desktop_file_and_search_rows_share_only_their_editors_shortcuts(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        path = self.path / 'note.txt'
+        path.write_text('initial')
+        self.map_for_events(ui, ui.input)
+        ui.show_files()
+        ed = ui.editor
+        self.wait_gui(ui, lambda: not ed.busy and ed.items.winfo_viewable())
+        self.open_item(ui, 'note.txt')
+        ed.text.insert('end', ' saved')
+        ed.items.focus_force()
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ed.items)
+        ed.items.event_generate('<Control-s>')
+        self.wait_gui(ui, lambda: not ed.busy)
+        self.assertEqual(path.read_text(), 'initial saved')
+        ed.find_entry.insert(0, 'initial')
+        ui.show_search()
+        self.wait_gui(ui, ed.search.rows.winfo_viewable)
+        ed.search.rows.focus_force()
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ed.search.rows)
+        ed.search.rows.event_generate('<F3>')
+        self.assertEqual(ed.text.get(*ed.text.tag_ranges('match')), 'initial')
+        ed.text.insert('end', ' draft')
+        ui.input.focus_force()
+        self.wait_gui(ui, lambda: ui.root.focus_get() is ui.input)
+        ui.input.event_generate('<Control-s>')
+        self.assertFalse(ed.busy)
+        self.assertTrue(ed.dirty)
+
+    @requires_gui
+    def test_desktop_chat_tabs_keep_history_drafts_and_routes_separate(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.provider.set('local')
+        ui.model.set('demo')
+        first, second = Mock(), Mock()
+        first.ask.return_value, second.ask.return_value = 'first answer', 'second answer'
+        self.factory.side_effect = [first, second]
+        ui.input.insert('1.0', 'first question')
+        ui.submit.invoke()
+        self.drain_gui(ui)
+        ui.input.insert('1.0', 'first draft')
+        original = ui.workspace
+        ui.new_chat()
+        self.assertIsNot(ui.workspace, original)
+        self.assertNotIn('first answer', ui.transcript.get('1.0', 'end'))
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), '')
+        ui.model.set('other')
+        ui.input.insert('1.0', 'second question')
+        ui.submit.invoke()
+        self.drain_gui(ui)
+        ui.select_chat(0)
+        self.assertIs(ui.workspace, original)
+        self.assertEqual(ui.model.get(), 'demo')
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'first draft')
+        self.assertNotIn('second answer', ui.transcript.get('1.0', 'end'))
+        self.assertIn('first answer', ui.transcript.get('1.0', 'end'))
+        ui.submit.invoke()
+        self.drain_gui(ui)
+        self.assertEqual(first.ask.call_count, 2)
+        self.assertEqual(second.ask.call_count, 1)
+        ui.select_chat(1)
+        self.assertIn('second answer', ui.transcript.get('1.0', 'end'))
+        other = self.path / 'another'
+        other.mkdir()
+        ui.choose(other)
+        self.assertEqual(len(ui.chats), 1)
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+        self.assertNotIn('second answer', ui.transcript.get('1.0', 'end'))
+
+    @requires_gui
+    def test_desktop_activity_queue_blocks_switch_and_retires_on_project_change(self):
+        ui, release = self.queued_gui()
+        ui.show_activity()
+        panel = ui.activity
+        self.assertIn('Turn 1', panel.state.get())
+        original = ui.workspace
+        self.assertEqual(panel.queued.size(), 1)
+        ui.new_chat()
+        self.assertIs(ui.workspace, original)
+        panel.stop_button.invoke()
+        release.set()
+        self.drain_gui(ui)
+        self.assertIn('Paused', panel.queue_label.get())
+        ui.new_chat()
+        self.assertIs(ui.workspace, original)
+        ui.remove()
+        ui.new_chat()
+        self.assertIsNot(ui.workspace, original)
+        self.assertIsNone(ui.activity)
+        ui.show_activity()
+        ui.choose(self.path)
+        self.assertIsNone(ui.activity)
+
+    @requires_gui
+    def test_desktop_active_draft_survives_declining_project_change_and_exit(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.input.insert('1.0', 'only active draft')
+        other = self.path / 'other'
+        other.mkdir()
+        with patch('tkinter.messagebox.askyesno', return_value=False) as confirm:
+            ui.choose(other)
+            self.assertEqual(ui.project, self.path)
+            ui.close()
+            self.assertFalse(ui.closing)
+            self.assertEqual(confirm.call_count, 2)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'only active draft')
+
+    @requires_gui
+    def test_desktop_unsent_drafts_in_background_chats_have_a_discard_guard(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.input.insert('1.0', 'do not lose this')
+        ui.new_chat()
+        other = self.path / 'other'
+        other.mkdir()
+        with patch('tkinter.messagebox.askyesno', return_value=False) as confirm:
+            ui.choose(other)
+            self.assertEqual(ui.project, self.path)
+            ui.close()
+            self.assertFalse(ui.closing)
+            self.assertEqual(confirm.call_count, 2)
+        ui.select_chat(0)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), 'do not lose this')
+        ui.new_chat()
+        with patch('tkinter.messagebox.askyesno', return_value=True):
+            ui.choose(other)
+        self.assertEqual(ui.project, other)
+        self.assertEqual(len(ui.chats), 1)
+        self.assertEqual(ui.input.get('1.0', 'end-1c'), '')
+
+    @requires_gui
+    def test_desktop_sidebar_indicator_and_stale_command_during_review(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        self.assertTrue(ui.root.bind('<Control-b>'))
+        ui.toggle_rail()
+        self.assertFalse(ui.rail.winfo_manager())
+        ui.toggle_rail()
+        self.assertTrue(ui.rail.winfo_manager())
+        ui.show_palette()
+        ui.palette.query.set('new chat')
+        ui.show_review()
+        ui.review.documents = (object(),)
+        ui.review.controls()
+        self.assertEqual(ui.new_button['state'], 'disabled')
+        ui.palette.choose()
+        self.assertEqual(len(ui.chats), 1)
+        self.assertEqual(ui.palette.rows.size(), 0)
+        ui.palette.close()
+        ui.review.cancel()
+        self.assertEqual(ui.new_button['state'], 'normal')
+        ui.files_button.invoke()
+        self.assertNotEqual(ui.chat_button['background'], ui.files_button['background'])
+        self.assertEqual(ui.files_button['background'], ui.chat_button.cget('activebackground'))
+        ui.focus_chat()
+        self.assertEqual(ui.chat_button['background'], ui.files_button.cget('activebackground'))
+
+    @requires_gui
+    def test_desktop_review_credential_guards_apply_to_chat_without_review_size_limits(self):
+        from devtonic_suite.app import App
+        ui = App(self.window(), self.factory)
+        ui.choose(self.path)
+        ui.model.set('demo')
+        ui.provider.set('local')
+        for text in ('Basic ' + 'A' * 16, 'eyJ' + 'x' * 16 + '.payload.signature',
+                     'glpat-' + 'x' * 24, r'pass\u0077ord: fixture', 'Ｃｏｏｋｉｅ: fixture'):
+            ui.input.delete('1.0', 'end')
+            ui.input.insert('1.0', text)
+            ui.send()
+            self.assertFalse(ui.workspace.busy)
+            self.assertIn('not sent', ui.status.get())
+            self.assertNotIn(text, ui.transcript.get('1.0', 'end'))
+        self.factory.assert_not_called()
+        self.agent.ask.return_value = 'ok'
+        ui.input.delete('1.0', 'end')
+        ui.input.insert('1.0', 'a' * 9000)
+        ui.send()
+        self.drain_gui(ui)
+        self.agent.ask.assert_called_once_with('a' * 9000)
+
+    @requires_gui
+    def test_desktop_sensitive_composer_text_never_queues_or_interrupts(self):
+        ui, release = self.queued_gui()
+        ui.input.insert('1.0', 'Authorization: Bearer ' + 'fixture-only')
+        ui.interrupt()
+        self.assertFalse(ui.workspace.stopping)
+        self.assertEqual(ui.workspace.pending, ('later',))
+        self.assertNotIn('fixture-only', ui.transcript.get('1.0', 'end'))
+        self.assertIn('not sent', ui.status.get().lower())
+        ui.remove()
+        release.set()
+        self.drain_gui(ui)
+        ui.send()
+        self.assertFalse(ui.workspace.busy)
+        self.assertNotIn('fixture-only', ui.transcript.get('1.0', 'end'))
+
     def editor_gui(self, ui=None):
         from devtonic_suite.app import App
         if ui is None:
@@ -901,7 +1313,7 @@ class WorkspaceTests(unittest.TestCase):
         (self.path / 'note.txt').write_bytes(b'one.* two.*\r\n')
         (self.path / 'other.txt').write_bytes(b'new file')
         (self.path / '.env').write_bytes(b'fixture')
-        ui.files_button.invoke()
+        ui.show_files(separate=True)
         editor = ui.editor
         editor.window.withdraw()
         self.wait_gui(ui, lambda: not editor.busy)
@@ -949,6 +1361,28 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('my suggestion', panel.body.get('1.0', 'end'))
         panel.diff_button.invoke()
         self.assertIn('+reviewed α', panel.body.get('1.0', 'end'))
+
+    @requires_gui
+    def test_desktop_completed_review_answer_stays_with_its_chat_without_replaying_edits(self):
+        ui, _, panel = self.file_review()
+        self.agent.ask.return_value = json.dumps({'answer': 'looks correct', 'edits': []})
+        self.preview_file(panel)
+        panel.send_button.invoke()
+        self.drain_gui(ui)
+        self.assertIn('looks correct', panel.body.get('1.0', 'end'))
+        ui.new_chat()
+        ui.show_review()
+        self.assertNotIn('looks correct', ui.review.body.get('1.0', 'end'))
+        ui.select_chat(0)
+        ui.show_review()
+        self.assertIn('looks correct', ui.review.body.get('1.0', 'end'))
+        self.assertNotIn('looks correct', ui.transcript.get('1.0', 'end'))
+        self.assertFalse(ui.review.documents or ui.review.changes or ui.review.request)
+        self.assertEqual(ui.review.accept_button['state'], 'disabled')
+        ui.reset()
+        ui.show_review()
+        self.assertNotIn('looks correct', ui.review.body.get('1.0', 'end'))
+        self.agent.ask.assert_called_once()
 
     @requires_gui
     def test_gui_review_exact_confirmation_cancel_and_ordinary_send_never_attach_implicitly(self):
@@ -1438,7 +1872,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertTrue(ed.busy)
                 ui.choose(other)
                 self.assertIsNone(ed.poll)
-                ui.files_button.invoke()
+                ui.show_files(separate=True)
                 ui.editor.window.withdraw()
                 self.wait_gui(ui, lambda: not ui.editor.busy)
                 self.open_item(ui, 'second.txt')

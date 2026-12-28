@@ -18,7 +18,7 @@ function AmountFields({ labels, values, listed, button, disabled, onApply }) {
     event.preventDefault();
     if (!disabled) onApply(Object.fromEntries(new FormData(event.currentTarget)));
   }}>
-    {Object.entries(labels).map(([key, label]) => <label key={key}>{label}
+    {Object.entries(labels).map(([key, label]) => <label key={key}>{label}{listed && ' ($/1M)'}
       <input name={key} aria-label={label} inputMode="decimal" defaultValue={values[key] ?? ''}
         placeholder={listed?.[key] ?? '—'} readOnly={disabled} />
       {listed?.[key] != null && <span>Listed: ${listed[key]}</span>}
@@ -37,9 +37,11 @@ function ModelUsage({ row, busy, request }) {
     <Breakdown stats={row} />
     {row.needsRates ? <details>
       <summary>{Object.keys(manual).length ? 'Edit estimate' : hasListed ? 'View or override rates' : 'Set rates manually'}</summary>
-      <p className="du-note">USD per million tokens. Blank uses the listed rate, if available. Recorded amounts take precedence.</p>
-      <AmountFields labels={buckets} values={manual} listed={listed} button="Apply rates" disabled={busy}
+      <p className="du-note">Enter prices in USD per million tokens, not token counts. Blank uses the listed rate. Recorded amounts take precedence.</p>
+      <AmountFields key={JSON.stringify(manual)} labels={buckets} values={manual} listed={listed} button="Apply rates" disabled={busy}
         onApply={rates => request('usage.rates', { provider, model, rates })} />
+      {Object.keys(manual).length > 0 && <button className="du-reset" disabled={busy}
+        onClick={() => request('usage.rates', { provider, model, rates: {} })}>Reset manual rates</button>}
     </details> : hasListed && <details>
       <summary>Listed rates</summary>
       <div className="du-breakdown">USD per million tokens

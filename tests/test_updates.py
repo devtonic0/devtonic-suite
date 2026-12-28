@@ -537,7 +537,11 @@ class UpdateTests(unittest.TestCase):
             self.cache.symlink_to(outside, target_is_directory=True)
         except OSError:
             self.skipTest('symlinks unavailable')
-        self.phase(self.service(), 'error')
+        # An invalid cache sets the error synchronously, before the background
+        # preference reader starts. Join it before replacing this fixture.
+        linked = self.service()
+        self.phase(linked, 'error')
+        self.stop(linked)
         self.assertFalse(list(outside.iterdir()))
         self.cache.unlink()
         self.cache.mkdir(mode=0o700)
@@ -545,7 +549,9 @@ class UpdateTests(unittest.TestCase):
         target.write_bytes(BODY)
         file = self.cache / NAME
         file.symlink_to(target)
-        self.phase(self.service(), 'error')
+        linked_file = self.service()
+        self.phase(linked_file, 'error')
+        self.stop(linked_file)
         self.assertTrue(file.is_symlink())
         file.unlink()
         updater = self.service()

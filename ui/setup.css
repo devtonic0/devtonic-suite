@@ -26,6 +26,30 @@
 .model-list svg { flex:none }
 .model-hint, .model-list [role=status], .model-warning { font:400 12px/1.5 Inter,sans-serif; color:var(--dim) }
 .model-warning, .setup-tour [role=alert] { color:var(--red); overflow-wrap:anywhere }
+.model-refresh, .local-heading, .local-card, .local-service, .local-progress {
+  display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0;
+}
+.model-refresh, .local-library .local-hint { color:var(--dim); font:400 11px/1.5 Inter,sans-serif }
+.model-refresh { flex-wrap:wrap }
+.model-refresh button, .local-library button, .local-heading strong { display:inline-flex; align-items:center; gap:6px }
+.local-library { display:grid; min-width:0; gap:10px; grid-template-columns:minmax(0,1fr) }
+.local-library .local-heading { font-size:12px; font-variant-numeric:tabular-nums }
+.local-heading strong { font-weight:500 }
+.tour-grid .local-library button, .tour-grid .model-refresh button { font-size:11px; padding:6px 9px; flex:none }
+.local-tabs { display:flex; padding:3px; background:var(--bg2); border-radius:9px; gap:4px }
+.tour-grid .local-tabs button { flex:1; color:var(--dim); border:1px solid transparent; padding:6px; background:transparent }
+.tour-grid .local-tabs button[aria-pressed=true] { background:var(--panel); border-color:var(--border2); color:var(--ink) }
+.local-list { display:grid; gap:7px; max-height:clamp(160px,34vh,340px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+.local-card, .local-service, .local-progress { padding:10px 12px; border-radius:10px; border:1px solid var(--border) }
+.local-card:has(.local-pick) { border-color:var(--accent); background:var(--selected) }
+.local-card strong { font-size:13px; font-weight:600 }
+.local-card small { display:block; margin-top:3px; font-size:11px; color:var(--dim) }
+.local-card .model-warning { color:var(--warn) }
+.local-pick { display:inline-block; font-size:10px; color:var(--ink); padding-inline:7px; font-weight:600 }
+.local-service, .local-progress { font-size:12px; background:var(--bg2) }
+.local-progress { flex-wrap:wrap }
+.local-progress progress { width:100%; accent-color:var(--accent); height:6px }
+.local-library button:disabled { opacity:.55 }
 
 .setup-tour {
   width:min(740px,95vw); max-height:94vh; padding:0; border:1px solid var(--border2); border-radius:17px;

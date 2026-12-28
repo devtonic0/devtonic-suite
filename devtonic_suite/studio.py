@@ -6,6 +6,7 @@ import secrets
 from urllib.parse import unquote, urlsplit
 
 from .desktop_actions import valid_action
+from .local_models import valid_request as local_request
 from .profile import _unique
 from .project import Project, ProjectError
 from .setup import valid_request
@@ -48,6 +49,7 @@ def decode(raw, token):
                 or not all(type(data[k]) is int and 0 <= data[k] < 2**53 for k in ('id', 'epoch'))
                 or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
                 or not (valid_request(data['name'], data['args'])
+                        or local_request(data['name'], data['args'])
                         or valid_action(data['name'], data['args'])
                         or data['name'] in ('git.status', 'git.diff')
                         or (data['name'] == 'app.updates' and len(raw) <= 512

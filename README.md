@@ -20,12 +20,20 @@ Upgrading from a previous preview? Suite now starts with its own profile in `~/.
 
 - **Connect ChatGPT / Codex** opens the system browser for a separate sign-in. Use a ChatGPT account with Codex access. Allow the return to `localhost:1455` on this machine. Close any other Codex sign-in if that port is busy. This is separate from OpenAI API billing.
 - **Use an API key** lets you search for a provider. Enter the key only in the native masked prompt. Keys are saved locally by Agent, not verified with a test request. Never enter one in Chat or a model field.
-- **Use a local model** connects to an OpenAI-compatible server you already run. For example, enter `http://127.0.0.1:11434/v1`, then your exact local model ID. Only loopback HTTP with an explicit port and `/v1` is accepted. Suite does not start or download a model.
+- **Use a local model** opens the Ollama library. If Ollama isn't running, use **Start Ollama** or follow **Get Ollama** to install it, then refresh. **Custom server** keeps the manual OpenAI-compatible setup: enter a loopback HTTP address with an explicit port and `/v1`, then the exact model ID.
 - **Continue offline** opens the workspace without connecting anything. **Import model IDs from Hermes** is optional and reads only the public provider and model pair from the standard profile. It does not copy authentication or server addresses.
 
 ![First launch on an 800 by 560 display](docs/images/setup.png)
 
-Search the built-in list or type an exact model ID. Suggestions are offline, not a guarantee of access. **Save & use** makes this the default for the profile and the current chat. In [Chat's model picker](docs/images/providers.png), **Use for this chat** leaves the default alone. Switching models or replacing credentials can start a fresh Agent session; the visible conversation stays in the window.
+Open the model list in setup, Chat or Settings for current suggestions, or type an exact ID. **Refresh models** checks again immediately. API providers use public [models.dev](https://models.dev) suggestions, not a guarantee of access. The request contains no key, provider choice, project or messages. ChatGPT / Codex asks ChatGPT separately using this profile’s sign-in, so restricted models and extended context options depend on your account. Refresh failures keep previous suggestions. Public IDs are cached locally; account-specific results stay in the window. Offline, the bundled list and saved choices still work.
+
+**Save & use** makes this the default for the profile and the current chat. In [Chat's model picker](docs/images/providers.png), **Use for this chat** leaves the default alone. Switching models or replacing credentials can start a fresh Agent session; the visible conversation stays in the window.
+
+### Run a local model
+
+1. Open **Settings → Set up chat → Use a local model** or choose **Browse local models** on the local route. The library checks system RAM, CPU threads and free space on the home drive locally. The recommendation is an estimate for a 64K context, not a GPU or speed guarantee. An existing Ollama service may store models on another drive.
+2. Select **Download & run** for a suggested model, or **Run model** for an installed tag. A native prompt confirms downloads. Ollama fetches weights from its registry and manages them outside Suite; other profiles and applications can use them. **Stop** interrupts the active request. A retry can reuse partially downloaded files. Starting Ollama requires confirmation and leaves the loopback service running after closing Suite.
+3. Suite loads the model without sending a chat and checks the running context. Confirm the model with **Save & use**. If it cannot load, check free memory, try a smaller model, or update Ollama and set its context to at least 64K. The optional library uses `127.0.0.1:11434` only. No model or inference server is bundled with the app.
 
 Click the profile name in Chat or open **Settings → New profile**. Use a lowercase name such as `work` or `personal-2`. Opening a profile starts a separate window and selects it for the next launch, without changing existing windows. Each named profile lives under `~/.devtonic/accounts/` with its own defaults, Agent credential store and usage. A new profile starts with the wizard. Keep this folder private; `auth.json` can contain usable credentials. Uninstalling the app does not delete these files.
 

@@ -31,6 +31,10 @@
     action('back').click();
     await wait('choose local', () => action('local'));
     action('local').click();
+    await wait('local recommendations', () => tour('[data-model="qwen3-coder:30b"]') && tour('[data-model="qwen3.5:0.8b"]'));
+    input(tour('[aria-label="Search local models"]'), 'coder');
+    await wait('filter local models', () => tour('[data-model="qwen3-coder:30b"]') && !tour('[data-model="qwen3.5:0.8b"]'));
+    action('manual').click();
     await wait('local endpoint', () => tour('[aria-label="Local endpoint"]'));
     input(tour('[aria-label="Local endpoint"]'), 'LOCAL_TEST_ENDPOINT');
     await wait('local route', () => !action('next').disabled && tour('[aria-label="Local endpoint"]').value === 'LOCAL_TEST_ENDPOINT');
@@ -49,6 +53,15 @@
       && q('.chat-route-pop [aria-label="Show models"]:enabled'));
     q('.chat-route-pop [aria-label="Show models"]').click();
     await wait('Codex models', () => q('.chat-route-pop [role="option"][data-value^="gpt-"]'));
+    if (q('.chat-route-pop [data-action="refresh-models"]')) throw Error('unsigned Codex cannot discover private models');
+    q('.chat-route-pop [aria-label="Show providers"]').click();
+    await wait('OpenAI API route', () => q('.chat-route-pop [data-value="openai-api"]'));
+    q('.chat-route-pop [data-value="openai-api"]').click();
+    await wait('public model refresh', () => q('.chat-route-pop [data-action="refresh-models"]:enabled'));
+    q('.chat-route-pop [data-action="refresh-models"]').click();
+    await wait('offline model fallback', () => q('.chat-route-pop .model-refresh')?.textContent.includes('previous list'));
+    q('.chat-route-pop [aria-label="Show models"]').click();
+    await wait('offline choices remain', () => q('.chat-route-pop [role="option"][data-value^="gpt-"]'));
     q('[aria-label="Close model selector"]').click();
     panel('settings');
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');

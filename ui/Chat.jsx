@@ -81,9 +81,9 @@ function RouteForm({ onApplied, disabled, setSaving }) {
     {entry && <div className="route-connection">
       <span>{local ? onApplied && ready ? setup.endpoint : 'Local server' : codex ? ready ? 'Sign-in saved' : 'Sign-in needed'
         : ready ? 'Key saved · not verified' : 'API key needed'}</span>
-      {(!onApplied || !ready) && <button className="tb-btn" data-action="configure" disabled={disabled}
+      {(local || !onApplied || !ready) && <button className="tb-btn" data-action="configure" disabled={disabled}
         onClick={() => { onApplied?.(); openSetup(draft); }}>
-        {local ? 'Local setup' : codex ? ready ? 'Reconnect' : 'Connect ChatGPT / Codex' : ready ? 'Replace API key' : 'Add API key'}
+        {local ? 'Browse local models' : codex ? ready ? 'Reconnect' : 'Connect ChatGPT / Codex' : ready ? 'Replace API key' : 'Add API key'}
       </button>}
     </div>}
     {!!chat.turn && <p>Changing models starts a new session. The transcript stays here.</p>}

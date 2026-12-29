@@ -162,7 +162,7 @@ class Studio:
             f'Remember this workspace on this device?\n\n{project.root}\n\n'
             'Save the folder path, layout, recent file paths, visible chats and drafts in this profile. '
             'These local copies may contain project information. Do not include secrets. '
-            'Nothing is sent to a model on restore. Choose No for a temporary session.'))
+            'Nothing is sent to a model on restore. Choose Use temporarily to skip saving.'))
 
     def reopen(self, key=None):
         """Never trust a path from the renderer or a former directory at this location."""

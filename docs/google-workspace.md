@@ -14,7 +14,7 @@ If sign-in fails, check the project, application type, API permissions and test 
 ## Use the tabs
 
 - **Gmail** starts with the 15 newest inbox messages. Search with Gmail operators such as `is:unread`, `from:` or `older_than:7d`. Narrow the search for older results. Open a message to read its text without changing its read status. HTML-only messages are converted to text. No links, images or attachments are opened. Large messages may not fit.
-- **Compose** accepts up to ten plain addresses separated by commas. **Review & send** shows the sending account, recipients, subject and complete plain-text message in a native window. Only approval sends it.
+- **Compose** accepts up to ten plain addresses separated by commas. **Review & send** shows the sending account, recipients, subject and complete plain-text message in Suite’s review panel. Only approval sends it.
 - **Calendar** shows up to 60 events on the primary calendar. **Upcoming** starts now; **Today** or a selected date starts at local midnight. Pick a range and open an event for details. Times are local to this computer. All-day dates are calendar days, not instants at midnight.
 - **New event** creates an event without guests. Use local times, avoiding skipped or repeated times at clock changes. For an all-day event, choose the first and **last included** days. **Review & create** shows the exact times with offsets or the date range and Google's exclusive end date. Only approval adds the event.
 

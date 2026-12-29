@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, Copy, RotateCcw, Save, Search, Zap } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { accessLabel } from './access-state.mjs';
 import { connected, modelOptions, routeLocked, validModel } from './model-options.mjs';
 import { useCatalog } from './ModelFields.jsx';
 import { portablePreset, preview, tiers } from './config-options.mjs';
@@ -21,7 +22,7 @@ const hints = {
   'display.streaming': 'Show incoming character counts. Only checked final text goes into Chat.',
   'display.show_cost': 'Agent estimate, not a charge. Unpriced turns stay unknown.',
   'compression.threshold': 'Fraction of the context window. Agent enforces a 0.75 minimum below 512K.',
-  'suite.env_prompts': 'Opens a masked native dialog. No value is sent to a model.',
+  'suite.env_prompts': 'Opens a masked field in Suite. No value is sent to a model.',
   'display.busy_input_mode': 'Interrupt stops the current turn before sending the next one.',
 };
 const pages = { chat: 'Agent', auto: 'Auto routing', persona: 'Personality', portable: 'CLI preset' };
@@ -126,7 +127,7 @@ function Preset({ data, schema, notify }) {
 }
 
 export default function Config() {
-  const { state, call, open, markDirty, markWriting, writing, notify, confirm, configPage: page, setConfigPage } = useStudio();
+  const { state, access, call, open, markDirty, markWriting, writing, notify, confirm, configPage: page, setConfigPage } = useStudio();
   const [schema, setSchema] = useState(null);
   const [saved, setSaved] = useState(null);
   const [data, change] = useState(null);
@@ -150,7 +151,7 @@ export default function Config() {
     setSaving(true); setError(''); markWriting('config', true);
     try {
       const next = await call('config.save', data);
-      change(next); setSaved(next); notify('Config saved for ' + state.setup.profile + '.');
+      change(next); setSaved(next);
     } catch (e) { setError(e.message); }
     finally { markWriting('config', false); setSaving(false); }
   }
@@ -168,7 +169,8 @@ export default function Config() {
       aria-pressed={page === id} onClick={() => setConfigPage(id)}>{name}</button>)}</nav>
     <div className="cfg-content" key={page}>
       {page === 'chat' && <section className="cfg-section"><h3>Chat · {state.chat.model || 'No model selected'}</h3>
-        <p>Connections: {connections.join(', ') || 'None'}. Access is checked before sending. Active tools: {data.values['agent.tool_use_enforcement'] === 'never' ? 'none' : 'in-memory tasks only'}. No shell, plugins or project access. Redaction and file review approval are always on.</p>
+        <p>Connections: {connections.join(', ') || 'None'}. Access is checked before sending.</p>
+        <p>Project tools: {accessLabel(!!state.chat.projectTools, access)}. Manage permissions in Settings.</p>
       </section>}
       {page === 'auto' && <Routing data={data} change={change} disabled={saving}/>}
       {page === 'persona' && <Persona data={data} change={change} setValue={setValue} disabled={saving}/>}
@@ -191,7 +193,7 @@ export default function Config() {
           change({ ...data, values: schema.defaults, personas: schema.personas, routes: {} });
       }}><RotateCcw size={13}/> Defaults</button>
       {dirty && <button type="button" className="tb-btn" disabled={saving} onClick={() => { change(saved); setError(''); }}>Discard</button>}
-      <button className="tb-btn active" type="submit" data-action="save-config" disabled={!dirty || saving || locked}>
+      <button className="tb-btn active" type="submit" data-action="save-config" aria-live="polite" disabled={!dirty || saving || locked}>
         {dirty ? <Save size={14}/> : <Check size={14}/>}{saving ? 'Saving…' : dirty ? 'Save Config' : 'Saved'}</button>
     </footer>
   </form>;

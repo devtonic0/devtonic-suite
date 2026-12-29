@@ -257,12 +257,14 @@ export default function App({ state, request }) {
           <DockLayout ref={dockRef} defaultLayout={initialLayout} groups={groups} loadTab={loadTab}
             onLayoutChange={trackPanels} style={{ position: 'absolute', inset: 0 }} />
         </VisibleTabs.Provider>
-        {undo && !protectedTabs.some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
-          <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
-        </div>}
-        {notice && <div className="layout-toast workspace-notice" role="status">{notice}
-          <button title="Dismiss" onClick={() => setNotice('')}><X size={14} /></button>
-        </div>}
+        <div className="workspace-notices">
+          {undo && !protectedTabs.some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
+            <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
+          </div>}
+          {notice && <div className="layout-toast workspace-notice" role="status">{notice}
+            <button title="Dismiss" onClick={() => setNotice('')}><X size={14} /></button>
+          </div>}
+        </div>
       </div></main>
     </div></UpdateProvider>
     <Setup />

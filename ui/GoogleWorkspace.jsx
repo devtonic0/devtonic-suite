@@ -6,8 +6,8 @@ import './google-workspace.css';
 
 const messages = {
   load: 'Loading…', open: 'Opening message…', connect: 'Choose your file, then finish sign-in in your system browser.',
-  disconnect: 'Waiting for disconnect confirmation…', 'gmail.send': 'Review the email in the native window…',
-  'calendar.create': 'Review the event in the native window…',
+  disconnect: 'Waiting for disconnect confirmation…', 'gmail.send': 'Review the email in Suite…',
+  'calendar.create': 'Review the event in Suite…',
 };
 
 function Setup({ panel, busy }) {
@@ -123,7 +123,7 @@ function Compose({ state, panel, mail }) {
       <label>Location<input {...field('location', 512)} /></label>
       <label>Description<textarea rows={4} {...field('description', 8192)} /></label>
     </>}
-    <small>Review the full {mail ? 'message' : 'event'} in a native confirmation window. Drafts stay in this tab.</small>
+    <small>Review the full {mail ? 'message' : 'event'} in Suite before confirming. Drafts stay in this tab.</small>
     <div className="google-tools">
       <button className="tb-btn google-primary" type="submit" disabled={busy || stale}>{mail ? 'Review & send' : 'Review & create'}</button>
       <button className="tb-btn" type="button" disabled={busy} onClick={panel.discard}>Discard</button>

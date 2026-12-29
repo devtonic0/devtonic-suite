@@ -68,22 +68,31 @@ footer svg { height: 15px; width: 15px }
 .invitation bdi, .digits { font-family: 'SFMono-Regular', Menlo, monospace }
 .invitation bdi { color: var(--accent) }
 .digits { font-size: clamp(28px, 9vw, 42px); font-weight: 550; text-align: center; letter-spacing: .04em; margin-block: 12px }
-.workspace { position: fixed; inset: 0 0 auto; height: 100dvh; max-width: 680px; margin: auto; display: flex; flex-direction: column; overflow: hidden }
-.topbar { padding: calc(env(safe-area-inset-top) + 10px) 14px 10px; border-bottom: 1px solid var(--line); gap: 8px }
-.topbar img { width: 39px; height: 39px; border-radius: 11px }
-.topbar div { flex: 1; min-width: 0 }
-.topbar span, .topbar h1, .composer footer span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+/* Only the linked workspace owns the viewport. Setup, scanning and reconnect
+   use normal document scrolling, including after the workspace unmounts. */
+html:has(.phone-shell), body:has(.phone-shell) { height: 100%; overflow: hidden; overscroll-behavior: none }
+body:has(.phone-shell) { position: fixed; inset: 0 }
+.phone-shell { position: fixed; inset: 0 0 auto; height: 100vh; height: 100dvh; overflow: clip; container-type: size }
+.workspace { height: 100%; max-width: 680px; margin: auto; display: flex; flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
+.topbar { padding: 6px 10px; border-bottom: 1px solid var(--line); gap: 9px; flex: none }
+.topbar button, .drawer-title button, .notice button { min-width: 44px; border-radius: 13px }
+.topbar button:first-child svg { width: 24px; height: 24px }
+.topbar div, .drawer-title div { flex: 1; min-width: 0 }
+.topbar span, .topbar h1, .drawer-title h2, .composer footer span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .topbar span { display: block; font-size: 12px; color: var(--dim) }
-.topbar h1 { font-size: 19px; font-weight: 620; letter-spacing: -.025em; margin-top: 2px }
+.topbar h1 { font-size: 17px; font-weight: 640; letter-spacing: -.025em; margin-bottom: 2px }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green); margin-right: 6px }
-.topbar button, .notice button { min-width: 44px; color: var(--accent) }
-.notice { justify-content: space-between; padding: 8px 16px 0 }
-.page, .transcript { padding: 19px 16px; overflow: auto; overscroll-behavior-y: contain; flex: 1; min-height: 0 }
+.notice button { color: var(--accent); position: sticky; top: 0 }
+.notice { justify-content: space-between; align-items: safe center; padding: 6px 12px 0 16px; max-height: max(50px, 22cqh) }
+.page, .transcript, .notice, .drawer nav, .composer textarea { overflow-y: auto; overscroll-behavior: none }
+.page, .transcript { padding: 19px 16px; flex: 1; min-height: 0 }
 .page { display: flex; gap: 14px; flex-direction: column }
 .page > * { flex: none }
 .page > small { margin: 7px 2px -5px }
 .page .row { align-items: center }
-.conversation { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative }
+.conversation { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr) }
+.transcript, .latest { grid-area: 1 / 1 / 2 / -1 }
 .message { width: fit-content; max-width: 93%; margin: 0 0 19px }
 .message:last-child { margin-bottom: 0 }
 .message small { display: block; margin: 0 3px 5px; font-size: 10px }
@@ -102,8 +111,9 @@ footer svg { height: 15px; width: 15px }
 .composer footer span { color: var(--dim); margin-left: auto; font-weight: 400 }
 .round { border-radius: 50%; width: 44px; flex: none }
 .activity, .latest { font-size: 14px; color: var(--accent); padding: 0 18px }
-.latest { align-self: center; border-radius: 26px; background: var(--tint) }
-.empty { color: var(--fg); display: grid; justify-items: center; align-content: center; text-align: center; height: 100%; gap: 8px }
+.activity span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.latest { place-self: end center; margin-bottom: 8px; border-radius: 26px; background: var(--tint); box-shadow: 0 3px 18px #0003 }
+.empty { color: var(--fg); display: grid; justify-items: center; align-content: center; text-align: center; min-height: 100%; gap: 8px }
 .empty svg { margin-bottom: 10px }
 .search { display: flex; gap: 10px; align-items: center; padding: 0 13px; border-radius: 13px; color: var(--dim) }
 .search input { flex: 1; min-height: 46px; outline: 0; color: var(--fg) }
@@ -131,17 +141,45 @@ progress::-moz-progress-bar { background: var(--accent) }
 .item { align-items: flex-start }
 .item svg { margin-top: 2px }
 .item p { font-size: 13px; text-transform: capitalize }
-nav { display: flex; padding: 6px 7px calc(env(safe-area-inset-bottom) + 6px); gap: 3px; border-top: 1px solid var(--line); background: var(--panel) }
-nav button { flex: 1; flex-direction: column; gap: 3px; font-size: 11px; color: var(--dim); border-radius: 13px; min-height: 53px; position: relative }
-nav button[aria-current] { color: var(--accent); background: var(--tint) }
-nav .dot { position: absolute; top: 6px; right: 10px }
+.scrim { position: absolute; inset: 0; background: #0608138c; transition: background-color .2s, visibility 0s }
+.scrim[inert] { visibility: hidden; background: transparent; transition-delay: 0s, .22s }
+.drawer { height: 100%; width: min(316px, 100% - 52px); display: flex; flex-direction: column; background: var(--panel);
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border-right: 1px solid var(--line); box-shadow: 8px 0 40px #0002; transition: transform .22s cubic-bezier(.2,.75,.25,1) }
+.scrim[inert] .drawer { transform: translateX(-100%); box-shadow: none }
+.drawer-title { padding: 16px 12px 16px 20px; border-bottom: 1px solid var(--line) }
+.drawer-title > svg { width: 38px; height: 38px; padding: 9px; border-radius: 12px; background: var(--tint) }
+.drawer-title small { display: block; margin-bottom: 3px; font-size: 10px; letter-spacing: .08em }
+.drawer-title button { color: var(--dim) }
+.drawer nav { display: flex; flex-direction: column; padding: 16px 12px; gap: 5px }
+.drawer nav button { flex: none; justify-content: flex-start; gap: 15px; padding: 0 16px; border-radius: 14px; min-height: 52px }
+.drawer nav button:not([aria-current]) svg { color: var(--dim) }
+.drawer nav button[aria-current] { color: var(--accent); background: var(--tint) }
+.drawer nav .dot { margin-left: auto }
+@media (prefers-reduced-motion: reduce) { .scrim, .scrim[inert], .drawer { transition: none } }
+@container (max-height: 440px) {
+  .topbar { padding-block: 3px }
+  .page, .transcript { padding-block: 10px }
+  .composer { margin: 4px 10px 6px; padding: 4px 7px }
+  .composer textarea { max-height: clamp(44px, 18cqh, 80px) }
+  .composer footer { padding-block: 2px 0 }
+  .drawer-title { padding-block: 6px }
+  .drawer nav { padding-block: 8px; gap: 2px }
+  .drawer nav button { min-height: 44px }
+}
+/* Above a landscape keyboard, share rows rather than pushing the composer offscreen. */
+@container (max-height: 260px) and (min-width: 500px) {
+  .workspace:has(.notice) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr) }
+  .workspace:has(.notice) > :last-child { grid-column: 1 / -1 }
+  .notice { padding: 3px 8px; border-bottom: 1px solid var(--line) }
+  .conversation:has(.activity) { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) }
+  .activity { align-self: center; padding-inline: 8px }
+}
 @media (max-height: 680px) {
   .connect { gap: 10px; padding-block: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-bottom) + 8px) }
   .devices { height: 78px }
   .steps { gap: 11px; padding: 13px }
   .intro { gap: 13px }
-  nav { padding-bottom: 6px }
-  nav button { min-height: 45px }
 }
 @media (max-height: 490px) { .devices { display: none } }
 @media (max-height: 600px) and (max-width: 360px) { .devices { height: 55px } .connect { padding-inline: 16px } }

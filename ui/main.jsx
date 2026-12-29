@@ -12,6 +12,8 @@ import { connect } from './bridge.js';
 window.addEventListener('drop', e => e.preventDefault());
 window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('click', e => { if (e.target.closest('a')) e.preventDefault(); });
+// Only a visual cue: decisions and private inputs live outside this page.
+window.showReviewBackdrop = active => document.documentElement.toggleAttribute('data-review', active);
 window.startStudio = ({ token, state }) => {
   delete window.startStudio;
   const mount = document.getElementById('root');

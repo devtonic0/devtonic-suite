@@ -1,28 +1,25 @@
 from importlib.util import find_spec
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from devtonic_suite.phone_pairing import qr_image, relay_origin
 from devtonic_suite.phone_link import PhoneLink
 
 
 class PairingWindowTests(unittest.TestCase):
-    def test_paste_public_service_url_or_existing_secure_address(self):
+    @patch('devtonic_suite.phone_pairing.entry')
+    def test_paste_public_service_url_or_existing_secure_address(self, entry):
         wx = Mock()
-        dialog = wx.TextEntryDialog.return_value
-        dialog.__enter__ = Mock(return_value=dialog)
-        dialog.__exit__ = Mock(return_value=False)
-        dialog.ShowModal.return_value = wx.ID_OK
         for value, expected in [(' https://link.up.railway.app/ ', 'wss://link.up.railway.app'),
                                 ('https://example.test:8443', 'wss://example.test:8443'),
                                 ('wss://relay.example/', 'wss://relay.example'),
                                 ('wss://relay.example', 'wss://relay.example')]:
-            dialog.GetValue.return_value = value
+            entry.return_value = value
             self.assertEqual(relay_origin(wx, Mock()), expected)
         for value in ('http://relay.example', 'ws://relay.example', 'https://user@relay.example',
                       'https://relay.example/path', 'https://relay.example//', 'https://relay.example?',
                       'https://relay.example#', 'https://relay.example:0', 'https://relay.example\\else'):
-            dialog.GetValue.return_value = value
+            entry.return_value = value
             with self.subTest(value=value), self.assertRaises(ValueError):
                 PhoneLink(relay_origin(wx, Mock()), bool, dict)
 
@@ -38,11 +35,7 @@ class PairingWindowTests(unittest.TestCase):
         self.assertEqual(len(data), width * height * 3)
         self.assertEqual(set(data), {0, 255})
 
-    def test_cancel_does_not_use_or_retain_relay(self):
-        wx = Mock()
-        dialog = wx.TextEntryDialog.return_value
-        dialog.__enter__ = Mock(return_value=dialog)
-        dialog.__exit__ = Mock(return_value=False)
-        dialog.ShowModal.return_value = wx.ID_CANCEL
-        self.assertFalse(relay_origin(wx, Mock()))
-        dialog.GetValue.assert_not_called()
+    @patch('devtonic_suite.phone_pairing.entry', return_value=None)
+    def test_cancel_does_not_use_or_retain_relay(self, entry):
+        self.assertFalse(relay_origin(Mock(), Mock()))
+        entry.assert_called_once()

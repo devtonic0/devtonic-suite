@@ -153,6 +153,40 @@ class AccessControlTests(unittest.TestCase):
         self.assertIsNone(h.phone)
         old.close.assert_called_once()
 
+    def test_pairing_panel_is_the_only_authority_and_always_releases_the_transport(self):
+        h = self.host
+        h.wx, h.frame = Mock(), Mock()
+        for outcome in ('cancel', 'error', 'changed', 'approved'):
+            received = []
+
+            def phone(origin, confirm, dispatch):
+                self.client = Thread(target=lambda: received.append(confirm('012345')), daemon=True)
+                return Mock(start=self.client.start)
+
+            def invitation(wx, frame, link, requested, answer, root):
+                self.assertEqual(requested.result(timeout=1), '012345')
+                self.assertEqual(root, self.project.root)
+                if outcome == 'error':
+                    raise ValueError
+                if outcome == 'cancel':
+                    return False
+                if outcome == 'changed':
+                    h.worker.studio.epoch += 1
+                answer.set_result(True)
+                self.client.join(1)
+                return outcome == 'approved'
+
+            h.worker.studio.epoch = 33
+            with self.subTest(outcome=outcome), patch('devtonic_suite.phone_link.PhoneLink', phone), \
+                    patch('devtonic_suite.phone_pairing.invite', invitation), \
+                    patch('devtonic_suite.phone_pairing.relay_origin', return_value='wss://example.test'):
+                h.access_request(self.request('phone.pair'))
+                self.client.join(1)
+                self.assertEqual(received, [outcome == 'approved'])
+                self.assertEqual(h.phone is not None, outcome == 'approved')
+                self.assertFalse(h.modal)
+                h.confirm.assert_not_called()
+
     def test_first_phone_request_cannot_race_the_pairing_dialog(self):
         h = self.host
         h.wx, h.frame = Mock(), Mock()

@@ -202,20 +202,18 @@ class AccessControls:
         actions = PhoneActions(self.worker.studio)
         ready = Event()
 
+        requested, answer = Future(), Future()
+
         def confirm(code):
-            def check():
-                if self.phone is not link or not self.modal or self.closed:
-                    return False
-                return self.confirm(
-                    f'Link this phone? Check that your phone shows the same code:\n\n{code}\n\n'
-                    f'{actions.project.root}\n\nThe phone can read conversations, live activity and Mission, '
-                    'start or select chats, send chat-only messages and stop the active turn. '
-                    'Messages may incur charges. Unlink in Settings.')
-            return self._native(check) is True
+            # Only the owner sheet can answer. The transport checks expiry again
+            # before returning a key. No second prompt or renderer round trip.
+            requested.set_result(code)
+            return (answer.result() is True and self.phone is link and self.modal and not self.closed
+                    and self.worker.studio.epoch == actions.epoch and self.worker.studio.project is actions.project)
 
         def dispatch(name, args):
             # The client requests state immediately after receiving the key.
-            # Let the QR dialog exit first, without bypassing the modal guard.
+            # Let the sheet exit first, without bypassing the modal guard.
             if not ready.wait(3) or self.phone is not link:
                 raise ValueError(_STALE)
             result = Future()
@@ -233,10 +231,12 @@ class AccessControls:
         self.phone = link
         try:
             link.start()
-            if not invite(self.wx, self.frame, link):
+            if not invite(self.wx, self.frame, link, requested, answer, actions.project.root):
                 self.end_phone()
         except Exception:
             self.end_phone()
             raise ProjectError('Could not link. Check the relay address and try again.') from None
         finally:
+            if not answer.done():
+                answer.set_result(False)
             ready.set()

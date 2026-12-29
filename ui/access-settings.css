@@ -4,7 +4,7 @@
 .access-card p { margin:0; color:var(--dim); font-size:12px; line-height:1.55 }
 .access-card strong { color:var(--text) }
 .suite-model-settings .route-card.danger-card { border-color:color-mix(in srgb,var(--red) 45%,var(--border)); margin-top:14px }
-.suite-model-settings .danger-card h2, .chat-access[data-full=true] button { color:var(--red) }
+.suite-model-settings .danger-card h2 { color:var(--red) }
 .danger-card .update-controls [aria-checked=true]::before { background:var(--red) }
 .danger-card .update-controls [role=switch] { flex:1; min-height:36px }
 .danger-card .update-controls [role=switch]:enabled:hover { background:var(--hover) }

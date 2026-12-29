@@ -1,5 +1,5 @@
 /* Native chat uses the shared Desktop conversation and composer styles. */
-.suite-chat { position:relative; min-height:0 }
+.suite-chat { position:relative; min-height:0; container:suite-chat / size }
 .suite-chat .chat-meta { flex:none }
 .suite-chat .chat-meta .icon-action { flex:none }
 .suite-chat .chat-meta .chat-profile { gap:4px; color:var(--ink); max-width:28% }
@@ -32,7 +32,8 @@
 .suite-chat .chat-switcher [role=status] { color:var(--dim); font-size:12px }
 .suite-chat .dot { flex:none }
 .suite-chat .dot.attention { background:var(--warn) }
-.suite-chat .chat-scroll { min-height:0; overscroll-behavior:contain }
+.suite-chat .chat-scroll { min-height:min(18%,90px); overscroll-behavior:contain }
+.suite-chat .chat-scroll > .msg:last-child { margin-bottom:6px }
 .suite-chat .welcome { min-width:0 }
 .suite-chat .chat-copy-target { position:fixed; top:0; left:-10000px; opacity:0; pointer-events:none }
 .suite-chat .msg-system {
@@ -49,33 +50,94 @@
 .suite-chat .activity-head:hover { color:var(--text); background:var(--hover) }
 .suite-chat .activity-head[aria-expanded=true] > svg { transform:rotate(90deg) }
 .suite-chat .activity-body { padding:10px 13px; font-weight:400; gap:10px; border-top:1px solid var(--border) }
-.suite-chat .composer { min-height:0; overflow:auto; flex:0 1 auto; scrollbar-width:thin }
-.suite-chat .composer .chat-input { overflow:auto; line-height:1.55; scrollbar-width:thin }
-.suite-chat .chat-hint {
-  display:flex; align-items:center; gap:5px; padding:2px 3px 6px; border:0; color:var(--ink);
-  background:none; font:500 12px/1.5 Inter,sans-serif;
+/* One column, two surfaces. Keep the input and Stop in view as the queue grows. */
+.suite-chat :is(.chat-status,.composer) {
+  margin-inline:max(16px,calc((100% - 768px)/2)); min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
 }
-.suite-chat .chat-hint:hover { text-decoration:underline }
-.suite-chat .chat-access { display:flex; align-items:center; gap:8px; margin:0 0 5px; color:var(--dim); font-size:11px; line-height:1.4 }
-.suite-chat .chat-access button { display:flex; align-items:center; gap:4px; flex:none; padding:3px 7px; border:1px solid var(--border2); border-radius:7px; background:var(--bg2); font:inherit; color:var(--text) }
-.suite-chat .chat-access button[aria-pressed=true] { color:var(--ink); background:var(--selected) }
-.suite-chat .chat-access button:enabled:hover { border-color:var(--accent) }
+.suite-chat .chat-status {
+  display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; max-height:44%;
+  color:var(--dim); font:500 12px/1.4 Inter,sans-serif; overflow-wrap:anywhere;
+}
+.suite-chat .chat-links { display:flex; flex:1 1 auto; align-items:center; flex-wrap:wrap; gap:inherit }
+.suite-chat .chat-links:empty { display:none }
+.suite-chat .chat-access { display:flex; align-items:center; flex-wrap:wrap; gap:3px 7px; font-weight:400 }
+.suite-chat :is(.chat-access button,.chat-context,.chat-hint,.chat-workers) {
+  display:inline-flex; align-items:center; gap:5px; min-height:26px; padding:3px 6px;
+  color:var(--ink); background:transparent; border:0; border-radius:7px; font:inherit; font-weight:510;
+}
+.suite-chat .chat-status svg { flex:none }
+.suite-chat .chat-access [aria-pressed] { padding-inline:8px; color:var(--text); background:var(--bg2); border:1px solid var(--border2) }
+.suite-chat .chat-access [aria-pressed=true] { color:var(--ink); border-color:transparent; background:var(--selected) }
+.suite-chat .chat-access[data-full=true] [aria-pressed] {
+  color:var(--red); background:color-mix(in srgb,var(--red) 10%,transparent); font-weight:600; opacity:1;
+}
+.suite-chat .chat-access [aria-pressed]:enabled:hover { border-color:currentColor }
+.suite-chat .chat-access .access-settings { padding-inline:2px; text-decoration:underline; text-underline-offset:3px }
+.suite-chat .chat-context { cursor:help }
+.suite-chat .chat-hint span { color:var(--dim); font-weight:400 }
+.suite-chat .chat-workers { margin-left:auto; color:var(--dim) }
+.suite-chat :is(.chat-hint,.chat-workers,.access-settings):enabled:hover { color:var(--text); background:var(--hover) }
+.suite-chat .composer { flex:none; max-height:50%; transition:border-color .12s,box-shadow .12s }
+.suite-chat .composer .chat-input { overflow:auto; line-height:1.55; scrollbar-width:thin; max-height:min(22cqh,180px) }
 .suite-chat .compose-tools .chat-model { display:flex; align-items:center; gap:5px; min-width:42px }
 .suite-chat .chat-model svg { flex:none }
-.suite-chat .chat-model span { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.suite-chat .chat-model > span { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.suite-chat .chat-router { flex:none; display:inline-flex; align-items:center; min-height:28px }
+.suite-chat .chat-router svg { display:none }
 .suite-chat .compose-tools :is(.chat-model,.chat-router):enabled:hover { border-color:var(--accent); color:var(--ink) }
 .suite-chat .chat-review { font:500 11px/1.4 Inter,sans-serif; gap:5px; white-space:nowrap }
 .suite-chat .compose-tools .stop-turn { background:var(--red) }
 .suite-chat .turn-details { display:block; color:var(--dim); margin-top:7px; font-size:11px; overflow-wrap:anywhere }
 .suite-chat .env-hint, .suite-chat .plan-link { display:flex; align-items:center; gap:6px; white-space:normal; text-align:left; overflow-wrap:anywhere }
 .suite-chat .plan-link:hover { color:var(--accent); background:var(--hover) }
-.suite-chat .route-prediction { color:var(--ink); font-size:11px; padding:5px 3px; overflow-wrap:anywhere }
-.suite-chat .compose-tools .auto-mode { flex:none; white-space:nowrap }
+.suite-chat .route-prediction { flex-basis:100%; color:var(--ink); padding:1px 6px; font-weight:450 }
 .suite-chat .compose-tools .auto-mode.enabled { color:var(--ink); background:var(--selected); border-color:var(--accent) }
-@container (max-width:490px) {
-  .suite-chat .compose-tools { gap:5px; flex-wrap:wrap }
+@container (max-width:565px) {
+  .suite-chat .compose-tools { gap:5px }
   .suite-chat .compose-tools .chat-review span { display:none }
-  .suite-chat .compose-tools .chat-model { max-width:45% }
+  .suite-chat .compose-tools .chat-model { max-width:60% }
+}
+@container (max-width:490px) {
+  .suite-chat .chat-status { gap:4px 6px; font-size:11px }
+  .suite-chat .chat-access { column-gap:5px }
+  .suite-chat .compose-tools :is(.chat-model,.chat-router) { padding-inline:6px }
+  .suite-chat .chat-router svg { display:block }
+  .suite-chat .chat-router span { display:none }
+}
+@container (max-width:425px) {
+  .suite-chat .model-provider { display:none }
+}
+@container (max-width:360px) {
+  .suite-chat :is(.chat-status,.composer) { margin-inline:6px }
+}
+@container suite-chat (max-height:430px) {
+  .suite-chat .chat-scroll { padding-block:8px }
+  .suite-chat .composer { margin-block:6px; padding:8px }
+  .suite-chat .composer .chat-input { min-height:32px; max-height:17cqh }
+}
+@container suite-chat (max-height:270px) {
+  .suite-chat .composer { margin-block:4px; padding:5px 8px }
+  .suite-chat .composer .chat-input { min-height:26px; max-height:14cqh }
+  .suite-chat .compose-tools { margin-top:2px }
+}
+/* A minimum-height dock still needs a scrollable row for permissions and the queue. */
+@container suite-chat (max-height:190px) {
+  .suite-chat .chat-meta { padding-block:0; min-height:28px }
+  .suite-chat .chat-scroll { min-height:20px; padding-block:2px }
+  .suite-chat .chat-status { min-height:26px }
+  .suite-chat .composer { margin-block:2px; padding-block:2px }
+  .suite-chat .compose-tools .send-btn { width:28px; height:28px }
+}
+@container suite-chat (max-height:145px) {
+  .suite-chat .chat-meta { min-height:26px }
+  .suite-chat .chat-meta .icon-action { padding-block:4px }
+  .suite-chat .composer { display:flex; align-items:center; gap:4px; padding:0 3px; border-radius:9px }
+  .suite-chat .composer .chat-input { min-width:0; font-size:12px }
+  .suite-chat .chat-input::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .suite-chat .compose-tools { min-width:0; max-width:70%; gap:3px; margin:0 }
+  .suite-chat .compose-tools :is(.chat-model,.chat-router) { padding-inline:4px }
+  .suite-chat .chat-router span, .suite-chat .compose-tools .chat-review span, .suite-chat .model-provider { display:none }
+  .suite-chat .chat-router svg { display:block }
 }
 
 /* Anchor above the tools, inside the dock panel even at short split heights. */
@@ -88,6 +150,9 @@
 .suite-chat .chat-route-pop > div:first-child { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px }
 .suite-chat .chat-route-pop strong { font-size:13px; font-weight:600 }
 .suite-chat .chat-route-pop .model-list { max-height:min(118px,22vh) }
+@container suite-chat (max-height:190px) {
+  .suite-chat .chat-route-pop { bottom:4px; max-height:calc(100% - 8px) }
+}
 .suite-model-settings { container:suite-settings / inline-size; overflow-wrap:anywhere }
 .suite-model-settings .studio-bar { flex:none; font-size:12px }
 .suite-model-settings .studio-bar .icon-action { gap:6px }
@@ -116,11 +181,13 @@
   .suite-model-settings .route-actions button { flex:1 1 auto; min-height:32px }
 }
 
-/* Desktop prompt queue, shared by the composer and the privacy-preserving Agents view. */
-:is(.suite-chat,.suite-agents) .prompt-queue { margin:-2px 0 8px; padding-bottom:7px; border-bottom:1px solid var(--border2); font-size:12px; color:var(--dim) }
+/* Desktop prompt queue, shared by Chat and the privacy-preserving Agents view. */
+:is(.suite-chat,.suite-agents) .prompt-queue { font:400 12px/1.5 Inter,sans-serif; color:var(--dim); min-width:0 }
+.suite-chat .prompt-queue { flex-basis:100%; padding-top:5px; border-top:1px solid var(--border) }
+.suite-chat .prompt-queue:has(> .queue-actions:only-child) { flex-basis:auto; margin-left:auto; border:0; padding:0 }
 :is(.suite-chat,.suite-agents) .prompt-queue :is(.queue-heading,.queue-actions,.queue-row) { display:flex; align-items:center; gap:6px }
 :is(.suite-chat,.suite-agents) .queue-heading { justify-content:space-between; flex-wrap:wrap; padding:2px 0 4px; font-weight:600 }
-:is(.suite-chat,.suite-agents) .prompt-queue ol { list-style:none; padding:0; margin:0; max-height:min(16vh,100px); overflow:auto }
+:is(.suite-chat,.suite-agents) .prompt-queue ol { list-style:none; padding:0; margin:0; max-height:104px; overflow:auto; scrollbar-width:thin }
 :is(.suite-chat,.suite-agents) .queue-row span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; color:var(--text) }
 .suite-chat .queue-actions { justify-content:flex-end; flex-wrap:wrap }
 .suite-chat ol + .queue-actions { margin-top:5px }
@@ -133,7 +200,7 @@
 .suite-chat .queue-row span:first-child { margin-inline:4px; font-variant-numeric:tabular-nums }
 .suite-chat .queue-editor { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:7px 0 10px }
 .suite-chat .queue-editor label { flex-basis:100%; min-width:0; color:var(--ink); font-weight:550 }
-.suite-chat .queue-editor textarea { display:block; margin-top:4px; background:var(--panel); max-height:20vh; resize:vertical }
+.suite-chat .queue-editor textarea { display:block; margin-top:4px; background:var(--panel); max-height:max(48px,18cqh); resize:vertical }
 .suite-chat .queue-editor [role=status] { flex:1 1 120px; font-size:11px; line-height:1.45 }
 .suite-chat .queue-editor .queue-save { background:var(--selected); color:var(--ink) }
 

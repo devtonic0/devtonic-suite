@@ -33,6 +33,7 @@ class ChromeTests(unittest.TestCase):
         wx = Mock(Platform='__WXGTK__', App=startup.App, OK=1, ICON_INFORMATION=2)
         installer = Mock()
         installer.register.return_value.file = None
+        self.enterContext(patch.object(desktop.sheets, 'updating'))
         with patch.dict(sys.modules, wx=wx, **{'devtonic_suite.update_install': installer}), \
                 patch.object(sys, 'platform', 'linux'), patch.object(window_chrome.c, 'CDLL', return_value=startup):
             desktop.launch(entry.parent)

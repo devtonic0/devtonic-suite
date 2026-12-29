@@ -407,15 +407,21 @@ class DialogTests(Fixture):
     def prompt(self, accept, *, switch=False):
         wx = self.wx
         self.path.write_bytes(b'APP_TOKEN=fixture-private\n')
-        frame = wx.Frame(None)
+        frame = wx.Frame(None, size=(900, 640))
         self.addCleanup(frame.Destroy)
         frame.Show()
         checked = []
 
+        def children(parent):
+            for child in parent.GetChildren():
+                yield child
+                yield from children(child)
+
         def interact():
-            dialog = next(d for d in wx.GetTopLevelWindows() if isinstance(d, wx.Dialog) and d.IsModal())
             try:
-                controls = dialog.GetChildren()
+                self.assertFalse(any(isinstance(d, wx.Dialog) and d.IsModal() for d in wx.GetTopLevelWindows()))
+                dialog = frame.FindWindowByName('Suite review', frame)
+                controls = list(children(dialog))
                 secret = next(w for w in controls if isinstance(w, wx.TextCtrl) and w.HasFlag(wx.TE_PASSWORD))
                 self.assertEqual(secret.GetValue(), '')
                 text = ' '.join(w.GetLabelText() for w in controls if isinstance(w, wx.StaticText))
@@ -444,8 +450,7 @@ class DialogTests(Fixture):
                 checked.append(True)
             except Exception as error:
                 checked.append(error)
-                if dialog.IsModal():
-                    dialog.EndModal(wx.ID_CANCEL)
+                frame.Close()
 
         wx.CallAfter(interact)
         saved = env.ask(frame, self.project, 'APP_TOKEN', '.env')

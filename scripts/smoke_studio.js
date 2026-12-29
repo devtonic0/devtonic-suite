@@ -44,8 +44,13 @@
     await wait('save default', () => !action('save').disabled);
     action('save').click();
     await wait('setup complete', () => !q('.setup-tour[open]') && q('.chat-model')?.textContent.includes('suite-loopback'));
-    const access = () => q('.composer [aria-label="Project tools"]');
+    const access = () => q('.suite-chat .chat-status [aria-label="Project tools"]');
     await wait('approval mode by default', () => access()?.getAttribute('aria-pressed') === 'true');
+    const status = q('.suite-chat .chat-status').getBoundingClientRect();
+    const frame = q('.suite-chat .chat-status + .composer')?.getBoundingClientRect();
+    if (!frame?.width || !status.height || status.bottom > frame.top || Math.abs(frame.left - status.left) > 1
+      || Math.abs(frame.right - status.right) > 1 || !q('.composer textarea.chat-input') || !q('.chat-status .chat-workers')?.offsetWidth
+      || q('.composer :is(.chat-access,.chat-hint,.prompt-queue,.route-prediction)')) throw Error('chat status must be above the message frame');
     const toggle = name => q(`.rail nav button[aria-label="${name}"][aria-expanded]`);
     const visible = selector => !!q(`.rail ${selector}`)?.offsetWidth;
     const initialCompact = !!q('.rail.compact');
@@ -70,6 +75,17 @@
     await wait('worker controls', () => q('.suite-workers [data-action="review-queue"]:enabled')?.offsetWidth);
     q('.suite-workers [data-action="review-queue"]').click();
     await wait('declined worker request', () => q('.workspace-notice')?.textContent.includes('Worker chain declined'));
+    q('.rail .find').click();
+    const reset = () => [...document.querySelectorAll('.finder[open] [role=option]')]
+      .find(button => button.textContent === 'Reset workspace layout');
+    await wait('layout actions', reset);
+    reset().click();
+    const undo = () => q('button[title="Undo layout change"]');
+    await wait('layout undo', undo);
+    if (undo().getBoundingClientRect().bottom > q('.workspace-notice').getBoundingClientRect().top)
+      throw Error('workspace notice overlaps Undo');
+    undo().click();
+    await wait('restore layout under notice', () => !undo() && q('.suite-workers')?.offsetWidth);
     q('.workspace-notice button').click();
     if (q('.chain-report') || q('.worker-message')) throw Error('unapproved worker launched');
     access().click();
@@ -224,18 +240,19 @@
     reviewButton('Preview prompt').click();
     await wait('review consent', () => q('.sr-message')?.textContent.includes('greeting') && q('.sr-primary')?.disabled);
     if (!q('.composer .send-btn').disabled) throw Error('chat unlocked during file preview');
+    if (!q('.suite-chat .chat-status [data-action="open-review"]:enabled')) throw Error('missing review shortcut above composer');
     reviewButton('Cancel').click();
     await wait('cancel without sending', () => !q('.sr-message') && !q('.composer .send-btn').disabled);
     panel('code');
     input(q('.chat-input'), 'Remember a color.');
     await wait('composer', () => !q('.composer .send-btn').disabled);
     q('.composer .send-btn').click();
-    const rows = () => document.querySelectorAll('.composer .queue-row');
+    const rows = () => document.querySelectorAll('.suite-chat .chat-status .queue-row');
     for (const [index, text] of ['First waiting', 'Second waiting'].entries()) {
-      await wait('queue ready', () => q('.composer .queue-add') && !q('.chat-input').value);
+      await wait('queue ready', () => q('.suite-chat .chat-status .queue-add') && !q('.chat-input').value);
       input(q('.chat-input'), text);
-      await wait('queue enabled', () => q('.composer .queue-add:enabled'));
-      q('.composer .queue-add').click();
+      await wait('queue enabled', () => q('.suite-chat .chat-status .queue-add:enabled'));
+      q('.suite-chat .chat-status .queue-add').click();
       await wait(`queued ${index + 1}`, () => rows().length === index + 1);
     }
     const originalRow = rows()[0];
@@ -243,7 +260,7 @@
     await wait('move prompt', () => rows()[0].textContent.includes('Second waiting'));
     if (originalRow.isConnected) throw Error('stale queue control reused');
     rows()[0].querySelector('.queue-edit').click();
-    await wait('edit prompt', () => q('.queue-editor textarea'));
+    await wait('edit prompt', () => q('.suite-chat .chat-status .queue-editor textarea'));
     input(q('.queue-editor textarea'), 'Revised waiting');
     await wait('save prompt', () => q('.queue-save:enabled') && q('.queue-editor textarea').value === 'Revised waiting');
     q('.queue-save').click();
@@ -280,6 +297,7 @@
     await wait('restore chat', () => q('.chat-scroll').textContent.includes('Cobalt.') && q('.chat-input').value === 'An unsent draft');
     if (q('.queue-editor textarea')?.value !== 'Not submitted' || !q('.queue-save').disabled) throw Error('lost queue draft');
     q('.queue-editor button').click();
+    await wait('return focus to composer', () => !q('.queue-editor') && document.activeElement === q('.composer .chat-input'));
     input(q('.chat-input'), '');
     panel('usage');
     await wait('load counters', () => q('.dt-usage .du-find:enabled')?.offsetWidth);
@@ -317,7 +335,7 @@
     cfg('[data-action="save-config"]').click();
     await wait('persist Auto', () => q('.auto-mode.enabled') && cfg('[data-action="save-config"]')?.textContent === 'Saved');
     input(q('.chat-input'), 'Plan the work.');
-    await wait('preview without sending', () => q('.route-prediction')?.textContent.includes('suite-loopback-other') && q('.composer .send-btn:enabled'));
+    await wait('preview without sending', () => q('.suite-chat .chat-status .route-prediction')?.textContent.includes('suite-loopback-other') && q('.composer .send-btn:enabled'));
     q('.composer .send-btn').click();
     panel('plan');
     await wait('live checklist', () => q('.suite-plan [data-live="true"]')?.textContent.includes('Verify the checklist'));

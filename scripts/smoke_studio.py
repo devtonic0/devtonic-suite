@@ -211,11 +211,29 @@ def probe(payload):
         updates.start()
         window = Desktop(payload, project=project, updates=updates)
         window.worker.studio.chains.spawn = Mock(side_effect=AssertionError('No worker launches in smoke tests'))
+        review = window.decision
+
+        def decline_chain():
+            # Exercise the shipped panel on each OS, never a renderer-supplied decision.
+            frame = window.frame
+            panel = frame.FindWindowByName('Suite review', frame)
+            if not panel or not panel.IsShownOnScreen() or panel.GetParent() != frame:
+                frame.Close(True)
+                return
+            deny = panel.FindWindow(wx.ID_CANCEL)
+            worker_prompts.append(not window.view.GetParent().IsEnabled() and deny.IsShownOnScreen()
+                                  and not panel.FindWindow(wx.ID_YES))
+            event = wx.CommandEvent(wx.EVT_BUTTON.typeId, deny.GetId())
+            event.SetEventObject(deny)
+            deny.ProcessWindowEvent(event)
 
         def decide(title, description, label, *, always=None):
             if title == 'Start this worker chain?':
-                worker_prompts.append(always is None and 'scripts/chain/queue.mjs' in description
-                                      and str(project) in description and helpers['MODEL'] in description)
+                wx.CallLater(150, decline_chain)
+                rejected = review(title, description, label, always=always) is False
+                worker_prompts.append(rejected and window.view.GetParent().IsEnabled() and always is None
+                                      and 'scripts/chain/queue.mjs' in description and str(project) in description
+                                      and helpers['MODEL'] in description)
                 return False
             index = len(decisions)
             if (always != 'Always allow' or str(project) not in description or helpers['MODEL'] not in description
@@ -280,7 +298,7 @@ def probe(payload):
             raise RuntimeError(f'Installed webview failed: {results[-3:]} ({len(server.requests)} requests)')
         if updates.action('status')['enabled']:
             raise RuntimeError('Unable to turn off updates from Settings')
-        if worker_prompts != [True] or window.worker.studio.chains.spawn.called:
+        if worker_prompts != [True, True] or window.worker.studio.chains.spawn.called:
             raise RuntimeError('Expected exactly one declined queue prompt and no dispatch')
         saved = json.loads(tracker.read_text(encoding='utf-8'))
         if (saved['todos'][0]['text'] != 'Check the installed build' or saved['notes'] != 'Shared note'

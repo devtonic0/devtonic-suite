@@ -161,7 +161,7 @@ function Wizard({ scope, initial, onClose }) {
             </> : <LocalModels disabled={disabled} onReady={loaded} />}
           </> : <>
             <p>{codex ? 'Sign in through your system browser with a ChatGPT account that includes Codex. This is separate from OpenAI API billing.'
-              : 'Select a provider. Enter the key only in the masked system dialog, never in Chat.'}</p>
+              : 'Select a provider. Enter the key in Suite’s masked field, never in Chat.'}</p>
             {!codex && <ProviderField entries={providers} value={draft.provider} disabled={disabled}
               onChange={id => { setError(''); setDraft(modelDraft(providers.find(item => item.id === id), setup, chat)); }} />}
             <div className="tour-status">

@@ -68,6 +68,13 @@ class _GtkHeader:
             box-shadow: none; -gtk-icon-shadow: none; }}
         #suite-titlebar button.titlebutton:hover {{ background: {hover}; }}
         #suite-titlebar button.titlebutton.close:hover {{ color: white; background: #cb394b; }}
+        #suite-window button:not(.titlebutton), #suite-window entry {{
+            border: 1px solid {hover}; border-radius: 8px; box-shadow: none; text-shadow: none;
+            background-image: none; outline: none; }}
+        #suite-window button:not(.titlebutton):hover {{ border-color: {ink}; }}
+        #suite-window button:not(.titlebutton):focus, #suite-window entry:focus {{
+            border-color: #8987f8; box-shadow: 0 0 0 1px #8987f8; }}
+        #suite-window button:not(.titlebutton):disabled {{ opacity: .5; }}
         '''
         self.load(self.provider, css.encode('ascii'), -1, None)
 

@@ -34,9 +34,13 @@ function show(component, changes = {}, { locked = false, draft = 'draft', config
 }
 
 test('Chat does not offer remembered approval when the store is unavailable', () => {
-  const view = show(Chat, { projectTools: true }, { access: { count: null, full: false } });
+  const access = { count: null, full: false };
+  const view = show(Chat, { projectTools: true }, { access });
   assert.match(view, /Permissions unavailable/);
   assert.doesNotMatch(view, /Choose once or always/);
+  const off = show(Chat, { projectTools: false, busy: false, pending: [] }, { access });
+  assert.ok(off.includes('Chat only.') && off.includes('Saved rules and Full access are unavailable.'));
+  assert.ok(!off.includes('Enable Permissions unavailable'));
 });
 
 test('Auto preview after a review compares the draft with the retained ordinary session', () => {
@@ -130,7 +134,56 @@ test('restored conversations require an explicit choice before including old mes
   const restored = show(Chat, { busy: false, pending: [], contextPairs: 2 });
   assert.match(restored, /Review saved context/);
   assert.match(restored, /not sent/i);
+  assert.ok(restored.includes('aria-label="Review saved context · 2 exchanges · not sent by default'));
+  assert.ok(restored.includes('next turn with demo only'));
   assert.doesNotMatch(show(Chat, { contextPairs: 0 }), /Review saved context/);
+});
+
+test('status, access, Auto preview and queue sit above the frame; model and send controls stay inside', () => {
+  const config = { routes: { local: { enabled: true, mid: 'everyday' } }, rules: {} };
+  const [before, frame] = show(Chat, { contextPairs: 2, projectTools: true }, { workers: {}, config }).split('class="composer"');
+  const status = before.split('class="chat-status"')[1];
+  assert.ok(status, 'expected a separate status area before the composer');
+  for (const label of ['Set up chat', 'Review saved context', '2 exchanges', 'Ask first', 'Workers', 'Everyday work → everyday',
+    '2 queued', 'Edit queued prompt 1', 'Interrupt &amp; send', 'queue-add']) {
+    assert.ok(status.includes(label), label);
+    assert.ok(!frame.includes(label), label);
+  }
+  assert.match(frame, /<textarea[^>]*class="chat-input".*Choose model.*Use profile model.*Configure Auto routing.*Review files.*Stop turn/);
+  const [blocked, input] = show(Chat, { busy: false, pending: [], missing: true }, { locked: true }).split('class="composer"');
+  assert.match(blocked, /class="chat-status".*Agent not found.*Open.*review/i);
+  assert.match(input, /class="send-btn" disabled/);
+});
+
+test('selected context names its exact next-turn destination without a second model paragraph', () => {
+  const model = 'fixture/long-model-900k';
+  const [before, frame] = show(Chat, { busy: false, pending: [], contextReady: true, model }).split('class="composer"');
+  const detail = `Saved context included on your next turn with ${model} only.`;
+  for (const attr of ['title', 'aria-label']) assert.ok(before.includes(`${attr}="${detail}"`), attr);
+  assert.match(before.replace(/<[^>]*>/g, ''), /Saved context.*next turn/i);
+  assert.ok(!before.replace(/<[^>]*>/g, '').includes(model));
+  assert.doesNotMatch(before, /Review saved context|route-prediction/);
+  assert.doesNotMatch(frame, /Saved context/);
+});
+
+test('an Auto preview for another model does not promise to share saved context there', () => {
+  const config = { routes: { local: { enabled: true, mid: 'different' } }, rules: {} };
+  const html = show(Chat, { busy: false, pending: [], contextReady: true }, { config });
+  assert.ok(html.includes('with demo only') && html.includes('Everyday work → different'));
+  assert.ok(html.replace(/<[^>]*>/g, '').includes('Saved context · Not included'));
+});
+
+test('Full access stays explicit while locked, and phone and Chat only limits stay distinct', () => {
+  const access = { full: true, count: 1 };
+  const active = show(Chat, { projectTools: true }, { access });
+  assert.match(active, /data-full="true".*aria-label="Project tools"[^>]*disabled/);
+  assert.match(active.replace(/<[^>]*>/g, ''), /Full access.*Tools run without asking.*Settings/);
+  assert.match(active, /title="[^"]*Turn off Full access[^"]*Settings/);
+  assert.match(show(Chat, { projectTools: true, remoteTurn: true }, { access }), /Phone turn · chat only/);
+  const off = show(Chat, { projectTools: false, busy: false, pending: [] }, { access });
+  assert.match(off, /data-full="false".*Chat only/);
+  assert.doesNotMatch(off, /aria-pressed="true"/);
+  assert.match(off, /title="Chat only[^"]*Full access/);
 });
 
 test('Agents distinguishes interrupt, stop, review, paused retry and finished turns without duplicating replies', () => {
@@ -178,7 +231,7 @@ async function mountChat(t, setup = {}, runs) {
     delete globalThis.window;
     delete globalThis.IS_REACT_ACT_ENVIRONMENT;
   });
-  const app = { active: 'editor', calls: [], allow: true, actions: {}, steps: [], setup,
+  const app = { active: 'editor', calls: [], allow: true, actions: {}, steps: [], setup, controls: {}, panels: [], notices: [],
     workers: { runs: runs || [] }, chat: {}, dirty: {}, confirm: async () => true };
   const Control = react.forwardRef((props, ref) => {
     const [node] = react.useState(() => ({ clientHeight: 40, focus() { app.active = this; },
@@ -196,6 +249,11 @@ async function mountChat(t, setup = {}, runs) {
     }, [action]);
     if (props.className === 'setup-tour') app.steps.push(props['data-step']);
     node.props = props;
+    react.useLayoutEffect(() => {
+      if (!props.className) return;
+      app.controls[props.className] = node;
+      return () => { if (app.controls[props.className] === node) delete app.controls[props.className]; };
+    }, [props.className]);
     if (props['aria-label']) app[props['aria-label']] = node;
     if (props.className === 'chat-hint') app[props.children[0].split(' · ')[0].trim()] = node;
     return react.Children.toArray(props.children).filter(react.isValidElement);
@@ -217,11 +275,12 @@ async function mountChat(t, setup = {}, runs) {
   };
   function Host({ id, version, pending, chats }) {
     const [draft, setDraft] = react.useState(drafts[2]);
-    const state = { project: 'demo', review: {}, workspace: { view: { drafts } }, workers: app.workers,
+    const state = { project: 'demo', review: { locked: app.locked }, workspace: { view: { drafts } }, workers: app.workers,
       setup: { endpoint: 'http://localhost:8080/v1', keys: [], firstRun: false, ...app.setup },
       chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1, ...app.chat } };
     const value = { state, draft, setDraft, call, act: call, markDirty(id, dirty) { app.dirty[id] = dirty; },
-      markWriting() {}, openWorker() {}, notify() {}, confirm: app.confirm };
+      markWriting() {}, openWorker() {}, access: app.access, open: panel => app.panels.push(panel),
+      notify: text => app.notices.push(text), confirm: app.confirm };
     return createElement(StudioContext.Provider, { value }, createElement(Chat), createElement(Setup),
       runs && createElement(Workers));
   }
@@ -423,6 +482,7 @@ test('chat changes retire header and composer actions but a revision does not in
   const app = await mountChat(t, { endpoint: '' });
   const labels = ['Close chat', 'New chat', 'Review saved context', 'Set up chat', 'Review files', 'Choose model'];
   const input = app['Message Devtonic'];
+  const status = app.controls['chat-status'];
   input.focus();
   act(() => input.props.onChange({ target: { value: 'unfinished' } }));
   for (const [id, version] of [[2, 5], [1, 6]]) {
@@ -430,9 +490,13 @@ test('chat changes retire header and composer actions but a revision does not in
     await app.show(id, version);
     if (id === 2) {
       assert.equal(app.active, input);
+      assert.equal(app.controls['chat-status'], status);
       assert.equal(input.props.value, 'unfinished');
       app['Close chat'].focus();
-    } else assert.equal(app.active, null);
+    } else {
+      assert.equal(app.active, null);
+      assert.notEqual(app.controls['chat-status'], status, 'another chat must not inherit a scrolled-away access warning');
+    }
     assert.deepEqual(labels.filter((label, i) => app[label] === before[i]), [], 'controls reused across scopes');
   }
   assert.deepEqual(app.calls, []);
@@ -450,6 +514,62 @@ test('returning by phone does not autofocus a stale queue edit', async t => {
   await app.show(1, 7);
   await app.show(2, 8);
   assert.equal(app.active, 'editor');
+});
+
+test('access settings, Workers and review shortcuts navigate without granting, sharing or sending', async t => {
+  const app = await mountChat(t);
+  for (const full of [true, false]) {
+    app.access = { full, count: 2 };
+    await app.show(2, 4);
+    assert.ok(app.controls['access-settings']);
+    act(() => app.controls['access-settings'].props.onClick());
+  }
+  act(() => app.controls['chat-workers'].props.onClick());
+  app.locked = true;
+  await app.show(2, 5);
+  assert.equal(app['Review saved context'].props.disabled, true);
+  assert.equal(app['Project tools'].props.disabled, true);
+  assert.equal(app.Send.props.disabled, true);
+  act(() => app.click('open-review'));
+  act(() => app['Review files'].props.onClick());
+  await act(async () => app['Message Devtonic'].props.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} }));
+  assert.deepEqual(app.panels, ['settings', 'settings', 'workers', 'review', 'review']);
+  assert.match(app.notices.at(-1), /cancel the file review/);
+  assert.deepEqual(app.calls, []);
+});
+
+test('a held queue action cannot follow a revision; explicit interrupt keeps the scoped route', async t => {
+  const app = await mountChat(t);
+  app.chat = { busy: true };
+  await app.show(2, 5, ['one']);
+  const held = app.controls['queue-add'];
+  held.focus();
+  await app.show(2, 6, ['one', 'two']);
+  assert.notEqual(app.controls['queue-add'], held);
+  assert.equal(app.active, null);
+  assert.deepEqual(app.calls, []);
+  await act(async () => app.controls['queue-interrupt'].props.onClick());
+  assert.deepEqual(app.calls, [['chat.send', { id: 2, version: 6, provider: 'custom', model: 'demo', text: 'my draft', interrupt: true }]]);
+  assert.equal(app['Message Devtonic'].props.value, '');
+});
+
+test('closing the last stale edit restores the message field, never another chat after a phone switch', async t => {
+  const app = await mountChat(t);
+  let frame;
+  globalThis.requestAnimationFrame = callback => { frame = callback; };
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  for (const version of [5, 7]) {
+    await app.show(2, version, ['queued']);
+    act(() => app['Edit queued prompt 1'].props.onClick());
+    await app.show(2, version + 1);
+    assert.equal(app.controls['queue-save'].props.disabled, true);
+    act(() => app.controls['queue-editor'].props.onKeyDown({ key: 'Escape', nativeEvent: {}, preventDefault() {}, stopPropagation() {} }));
+    assert.equal(app.dirty.queue, false);
+    if (version === 7) await app.show(1, 9);
+    frame();
+    assert.equal(app.active, version === 5 ? app['Message Devtonic'] : null);
+  }
+  assert.deepEqual(app.calls, []);
 });
 
 test('only successful local navigation focuses its own destination', async t => {

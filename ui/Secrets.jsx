@@ -28,7 +28,7 @@ function ProjectSecrets({ initialTarget }) {
     setStatus('');
     try {
       if (key) {
-        // The user can change the destination in the native dialog. Only a boolean comes back.
+        // The user can change the destination in the private panel. Only a boolean comes back.
         const saved = await call('env.prompt', { id: chat.id, version: chat.version, key, target });
         if (saved) setNames(null);
         setStatus(saved ? `Saved ${key} in the file you confirmed.` : 'Canceled. Nothing was saved.');
@@ -48,13 +48,13 @@ function ProjectSecrets({ initialTarget }) {
   return <div className="secrets-scroll">
     <div className="secrets-card">
       <h2><LockKeyhole size={16} aria-hidden />Project variables</h2>
-      <p>Enter values only in the masked native window. Suite saves them in a plain text file for your project, not in Chat or your profile. Values aren’t sent to the agent. Keep the file out of version control.</p>
+      <p>Enter values only in the masked field in Suite. Suite saves them in a plain text file for your project, not in Chat or your profile. Values aren’t sent to the agent. Keep the file out of version control.</p>
       <label>File in <bdi>{project}</bdi>
         <select value={target} disabled={pending} onChange={e => { reset(); setTarget(e.target.value); }}>
           <option>.env.local</option><option>.env</option>
         </select>
       </label>
-      <p>Switching projects clears these names and requests. Check the full path in the window before saving.</p>
+      <p>Switching projects clears these names and requests. Check the full path in the panel before saving.</p>
       {locked && <p role="status">Finish the current turn, review or save before editing variables.</p>}
       {status && <p role="status">{status}</p>}
       {error && <p role="alert">{error}</p>}

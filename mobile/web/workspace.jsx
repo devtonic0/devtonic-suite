@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { draftLabel } from '../session.mjs';
-import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, History as Clock,
-  MessageSquare, Search, Settings as Gear, ShieldCheck, Square, SquarePen, Unlink as Disconnect, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
+  Menu, MessageSquare, Search, Settings as Gear, ShieldCheck, Square, SquarePen, Unlink as Disconnect, X } from 'lucide-react';
 
 const tabs = { Chat: MessageSquare, History: Clock, Agents: Bot, Mission: Flag, Settings: Gear };
 const title = row => row?.name || 'Untitled chat';
@@ -30,10 +30,22 @@ function Chat({ phone, state, visit }) {
   const last = chat.messages.at(-1)?.text;
   useLayoutEffect(() => { if (!away) latest(); }, [last, away, chat.messages.length]);
   useLayoutEffect(() => {
+    // Keyboard, rotation and a growing draft can all shrink the log without a new message.
+    if (away) return;
+    const resize = new ResizeObserver(latest);
+    resize.observe(transcript.current);
+    return () => resize.disconnect();
+  }, [away]);
+  function fitDraft() {
     const el = textarea.current;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [draft]);
+  }
+  useLayoutEffect(fitDraft, [draft]);
+  useLayoutEffect(() => {
+    window.addEventListener('resize', fitDraft);
+    return () => window.removeEventListener('resize', fitDraft);
+  }, []);
   async function send(event) {
     event.preventDefault();
     if (sendable && await phone.act('send', chat)) latest();
@@ -49,8 +61,8 @@ function Chat({ phone, state, visit }) {
     </div>
     {away && <button className="latest" onClick={latest}><ArrowDown/>Latest</button>}
     {(action || chat.busy || !chat.canSend || chat.queue > 0) && <button className="activity" onClick={() => visit('Agents')}>
-      {action === 'send' ? 'Sending…' : !chat.busy && chat.queue ? 'Finish queued prompts on your computer.'
-        : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.'}<ChevronRight/>
+      <span>{action === 'send' ? 'Sending…' : !chat.busy && chat.queue ? 'Finish queued prompts on your computer.'
+        : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.'}</span><ChevronRight/>
     </button>}
     <form className="composer" onSubmit={send}>
       <div className="row"><textarea aria-label="Message" ref={textarea} placeholder="Message Devtonic" rows={1} dir="auto"
@@ -133,44 +145,118 @@ function Settings({ state, phone, light, setLight, large, setLarge }) {
   </>;
 }
 
+function Navigation({ open, setOpen, trigger, tab, visit, data: { project, slot, chat } }) {
+  const drawer = useRef(null);
+  useLayoutEffect(() => {
+    // The trigger is recorded on open, so mounting Chat never steals focus.
+    if (!open) {
+      trigger.current?.focus({ preventScroll: true });
+      return;
+    }
+    const buttons = drawer.current.querySelectorAll('button');
+    const first = buttons[0], last = buttons[buttons.length - 1];
+    first.focus({ preventScroll: true });
+    function keydown(event) {
+      if (event.key === 'Escape') setOpen(false);
+      if (event.key !== 'Tab') return;
+      const edge = event.shiftKey ? first : last;
+      if (document.activeElement === edge || !drawer.current.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
+    document.addEventListener('keydown', keydown);
+    return () => document.removeEventListener('keydown', keydown);
+  }, [open, setOpen, trigger]);
+  return <div className="scrim" inert={!open} onClick={event => { if (event.target === event.currentTarget) setOpen(false); }}>
+    <section className="drawer" ref={drawer} id="navigation" role="dialog" aria-modal="true" aria-label="Navigation">
+      <div className="drawer-title row"><Folder className="accent"/>
+        <div><small>Workspace{slot > 1 && ` · Window ${slot}`}</small><h2><bdi>{project}</bdi></h2></div>
+        <button aria-label="Close navigation" onClick={() => setOpen(false)}><X/></button>
+      </div>
+      <nav aria-label="Workspace">{Object.entries(tabs).map(([name, Icon]) => <button key={name}
+        onClick={() => { visit(name); setOpen(false); }} aria-current={name === tab ? 'page' : undefined}>
+        <Icon/>{name}{name === 'Agents' && chat.busy && <i className="dot"/>}
+      </button>)}</nav>
+    </section>
+  </div>;
+}
+
+function useWorkspaceViewport() {
+  const shell = useRef(null);
+  useLayoutEffect(() => {
+    const el = shell.current, viewport = window.visualViewport;
+    // Safari moves the visual viewport above the keyboard without changing 100dvh.
+    // Leave the layout alone while the user is zooming or panning a zoomed page.
+    function size() {
+      if (!viewport || viewport.scale !== 1 || !viewport.height) return;
+      el.style.height = `${viewport.height}px`;
+      el.style.top = `${Math.max(0, viewport.offsetTop)}px`;
+    }
+    // iOS can still rubber-band a fixed page at a scroll boundary. Cancel only
+    // a one-finger vertical drag that no workspace scroller can consume.
+    let previous;
+    function start({ touches }) {
+      previous = touches.length === 1 ? touches[0] : null;
+    }
+    function move(event) {
+      if (!previous || !event.cancelable || event.touches.length !== 1 || (viewport && viewport.scale !== 1)) return;
+      const point = event.touches[0];
+      const dy = point.clientY - previous.clientY, dx = point.clientX - previous.clientX;
+      previous = point;
+      if (Math.abs(dy) <= Math.abs(dx)) return;
+      const area = event.target.closest('.transcript, .page, .notice, nav, textarea');
+      if (!area || (dy > 0 ? area.scrollTop <= 0 : area.scrollHeight - area.clientHeight - area.scrollTop <= 1)) {
+        event.preventDefault();
+      }
+    }
+    size();
+    viewport?.addEventListener('resize', size);
+    viewport?.addEventListener('scroll', size);
+    window.addEventListener('resize', size);
+    el.addEventListener('touchstart', start, { passive: true });
+    el.addEventListener('touchmove', move, { passive: false });
+    return () => {
+      viewport?.removeEventListener('resize', size);
+      viewport?.removeEventListener('scroll', size);
+      window.removeEventListener('resize', size);
+      el.removeEventListener('touchstart', start);
+      el.removeEventListener('touchmove', move);
+    };
+  }, []);
+  return shell;
+}
+
 export function Workspace(props) {
   const { state, phone, large } = props;
   const { project, slot, chat, mission } = state.data;
   const [tab, visit] = useState('Chat');
+  const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
+  const shell = useWorkspaceViewport();
   const disabled = !!state.action;
   const active = chat.chats.find(item => item.id === chat.id);
   async function choose(id) {
     if (id === chat.id || await phone.act(id == null ? 'new' : 'select', chat, id)) visit('Chat');
   }
-  // iOS Safari changes the visual viewport, not 100dvh, when the keyboard opens.
-  const shell = useRef(null);
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
-    function size() {
-      if (viewport.scale !== 1) return;
-      shell.current.style.height = `${viewport.height}px`;
-      shell.current.style.top = `${viewport.offsetTop}px`;
-    }
-    size();
-    viewport.addEventListener('resize', size);
-    viewport.addEventListener('scroll', size);
-    return () => { viewport.removeEventListener('resize', size); viewport.removeEventListener('scroll', size); };
-  }, []);
-  return <main ref={shell} className={'workspace' + (large ? ' large' : '')}>
-    <header className="topbar"><img src="./icon-180.png" alt=""/><div>
-      <span><i className="dot"/><bdi>{project}</bdi>{slot > 1 && ` · Window ${slot}`}</span>
-      <h1>{tab === 'Chat' ? title(active) : tab}</h1></div>
-      {['Chat', 'History'].includes(tab) && <button aria-label="New chat" onClick={() => choose()} disabled={disabled || locked(chat)}><SquarePen/></button>}
-    </header>
-    {state.notice && <div role="alert" className="notice">{state.notice}<button aria-label="Dismiss" onClick={phone.dismiss}><X/></button></div>}
-    {tab === 'Chat' ? <Chat key={chat.id} {...{ state, phone, visit }}/> : <div className="page" key={tab}>
-      {tab === 'History' && <History {...{ chat, choose, disabled }}/>}
-      {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
-      {tab === 'Mission' && <Mission mission={mission}/>}
-      {tab === 'Settings' && <Settings {...props}/>}
-    </div>}
-    <nav aria-label="Workspace">{Object.entries(tabs).map(([name, Icon]) => <button key={name} onClick={() => visit(name)}
-      aria-current={name === tab ? 'page' : undefined}><Icon/>{name}{name === 'Agents' && chat.busy && <i className="dot"/>}</button>)}</nav>
-  </main>;
+  return <div className="phone-shell" ref={shell}>
+    <main inert={open} className={'workspace' + (large ? ' large' : '')}>
+      <header className="topbar">
+        <button aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={open} aria-controls="navigation"
+          onClick={event => { trigger.current = event.currentTarget; setOpen(true); }}><Menu/></button>
+        <div><h1>{tab === 'Chat' ? title(active) : tab}</h1>
+          <span><i className="dot"/><bdi>{project}</bdi>{slot > 1 && ` · Window ${slot}`}</span></div>
+        {['Chat', 'History'].includes(tab) && <button className="accent" aria-label="New chat" onClick={() => choose()}
+          disabled={disabled || locked(chat)}><SquarePen/></button>}
+      </header>
+      {state.notice && <div role="alert" className="notice">{state.notice}<button aria-label="Dismiss" onClick={phone.dismiss}><X/></button></div>}
+      {tab === 'Chat' ? <Chat key={chat.id} {...{ state, phone, visit }}/> : <div className="page" key={tab}>
+        {tab === 'History' && <History {...{ chat, choose, disabled }}/>}
+        {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
+        {tab === 'Mission' && <Mission mission={mission}/>}
+        {tab === 'Settings' && <Settings {...props}/>}
+      </div>}
+    </main>
+    <Navigation {...{ open, setOpen, trigger, tab, visit }} data={state.data}/>
+  </div>;
 }

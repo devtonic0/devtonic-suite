@@ -1,0 +1,291 @@
+"""One active chain per verified folder and profile. Never execute a journal entry."""
+from contextlib import contextmanager, ExitStack
+import os
+import re
+from secrets import token_hex
+from time import time
+
+from . import workspace_store as files
+from .profile import public_route
+from .project import ProjectError, check_private_text
+from .worker_profile import BUSY, profile_access
+
+
+ACTIVE = ('starting', 'running', 'pausing', 'paused', 'gate', 'stopping')
+FINAL = ('done', 'failed', 'stopped', 'interrupted')
+MAX_STAGES = 32
+_LIMIT = 2 * 1024 * 1024
+_KEEP = 12
+_BAD = 'Cannot verify this worker record. Check the project and profile.'
+_STALE = 'Worker status changed. Check Workers before trying again.'
+
+
+def run_id(value):
+    return isinstance(value, str) and bool(re.fullmatch('[0-9a-f]{32}', value))
+
+
+def valid_request(name, args):
+    if name in ('workers.start', 'workers.queue'):
+        return (args.keys() == {'id', 'version', 'provider', 'model'} | ({'steps'} if name == 'workers.start' else set())
+                and type(args['id']) is int and type(args['version']) is int
+                and isinstance(args.get('steps', []), list) and bool(public_route(args['provider'], args['model'])))
+    if name == 'workers.stop':
+        return args.keys() == {'run'} and run_id(args['run'])
+    return (name in ('workers.pause', 'workers.resume') and args.keys() == {'run', 'revision'}
+            and run_id(args['run']) and type(args['revision']) is int and 0 <= args['revision'] < 2**53)
+
+
+def _plain(value, limit):
+    if (not isinstance(value, str) or not value.strip() or len(value) > limit
+            or not value.replace('\n', '').replace('\t', '').isprintable()):
+        return False
+    check_private_text(value)
+    value.encode('utf-8')
+    return True
+
+
+def steps_for(steps):
+    if (not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STAGES
+            or not all(_plain(s, 4000) for s in steps) or sum(len(s.encode()) for s in steps) > 100_000):
+        raise ProjectError('Use 1–32 plain text stages, up to 4,000 characters each and 100 KB total.')
+    return [s.strip() for s in steps]
+
+
+def _validate(rows):
+    if not isinstance(rows, list) or len(rows) > _KEEP:
+        raise ProjectError(_BAD)
+    seen = set()
+    for i, row in enumerate(rows):
+        if (not isinstance(row, dict) or row.keys() != {'id', 'revision', 'status', 'started', 'ended', 'provider', 'model',
+                'labels', 'results', 'phase', 'files', 'detail'} or not run_id(row['id']) or row['id'] in seen
+                or not public_route(row['provider'], row['model']) or row['status'] not in ACTIVE + FINAL
+                or i and row['status'] in ACTIVE or (row['status'] in FINAL) != bool(row['ended'])
+                or not all(type(row[k]) is int and 0 <= row[k] < 2**53 for k in ('started', 'ended', 'revision'))
+                or not isinstance(row['labels'], list) or not 1 <= len(row['labels']) <= MAX_STAGES
+                or not all(_plain(label, 100) for label in row['labels'])
+                or not isinstance(row['results'], list) or len(row['results']) > len(row['labels'])
+                or (row['status'] == 'done') != (len(row['results']) == len(row['labels']))
+                or not all(_plain(result, 4000) for result in row['results'])
+                or not isinstance(row['files'], list) or len(row['files']) > 32
+                or not all(_plain(path, 256) for path in row['files'])
+                or row['phase'] != '' and not _plain(row['phase'], 160)
+                or row['detail'] != '' and not _plain(row['detail'], 4000)):
+            raise ProjectError(_BAD)
+        seen.add(row['id'])
+
+
+def _finish(row, state, detail=''):
+    row.update(status=state, detail=detail, ended=int(time()), phase='')
+
+
+def _expire_start(row):
+    if not 0 <= time() - row['started'] < 60:
+        _finish(row, 'interrupted', 'The worker never confirmed startup. Check before retrying.')
+
+
+def _journal(raw, key):
+    data = files._decode(raw) if raw is not None else {'project': key, 'runs': []}
+    if data.keys() != {'project', 'runs'} or data['project'] != key or not isinstance(data['runs'], list):
+        raise ProjectError(_BAD)
+    return data
+
+
+def _save_journal(area, folder, name, data, revision, raw):
+    encoded = files._encode(data, _LIMIT * 2)
+    if encoded == raw:
+        return raw
+    rows = data['runs']
+    _validate(rows)
+    # Never drop the live run to make space for an older report.
+    while len(rows) > 1 and len(encoded) > _LIMIT:
+        rows.pop()
+        encoded = files._encode(data, _LIMIT * 2)
+    area._publish(folder, name, data, revision, _LIMIT)
+    return bytes(encoded)
+
+
+def check_reservations(area, folder):
+    """Under exclusive profile and catalog locks, only unclaimed launches can still start."""
+    with os.scandir(folder.fd if folder.fd is not None else folder.path) as entries:
+        names = [entry.name for entry in entries if re.fullmatch(r'v2-[0-9a-f]{32}\.json', entry.name.lower())]
+    for name in names:
+        raw, revision = files._read(folder, name, _LIMIT)
+        data = _journal(raw, name.lower().removesuffix('.json'))
+        rows = data['runs']
+        if not rows or rows[0].get('status') != 'starting':
+            continue
+        _validate(rows)
+        _expire_start(rows[0])
+        if rows[0]['status'] == 'starting':
+            raise ProjectError(BUSY)
+        # Retire before allowing a write, even if the clock later rolls back.
+        rows[0]['revision'] += 1
+        _save_journal(area, folder, name, data, revision, raw)
+
+
+def _control_state(row):
+    # A handoff can stay 'running'. Activity and edited files never change the target.
+    return row['status'], len(row['results']), tuple(row['labels'])
+
+
+class WorkerStore(files.WorkspaceStore):
+    """Serialize transitions separately from the child-held OS liveness lease."""
+    def __init__(self, project):
+        super().__init__()
+        self._path = self._path.with_name('workers')
+        self.project = project
+        self.identity = files._root(project)
+        if not self.identity[-1]:
+            raise ProjectError('Worker chains require a stable project folder identity.')
+        self._lease = None
+        self._validated = None
+
+    def _check(self):
+        super()._check()
+        if str(self._path.parent) != os.environ.get('HERMES_HOME') or files._root(self.project) != self.identity:
+            raise ProjectError(_BAD)
+
+    @contextmanager
+    def _transaction(self, *, start=False):
+        with self._access() as folder:
+            # _key includes the private profile scope. _check verifies the chosen
+            # path separately; two spellings of one folder must also share a lease.
+            key = 'v2-' + self._key({'path': '', 'identity': self.identity})
+            name, lock = key + '.json', key + '.lock'
+            raw, revision = files._read(folder, name, _LIMIT)
+            if raw is None or start:
+                # Pre-release filenames hashed the path. An older chain under
+                # another spelling cannot be ruled out by probing this path alone.
+                with os.scandir(folder.fd if folder.fd is not None else folder.path) as entries:
+                    if any(re.fullmatch(r'[0-9a-f]{32}\.json', entry.name) for entry in entries):
+                        raise ProjectError('Finish any older chains and archive this profile’s legacy worker records first.')
+            data = _journal(raw, key)
+            rows = data['runs']
+            # Re-read under the private file and lease checks on every poll. Skip
+            # repeated text scans only for identical bytes, never on mtime alone.
+            if raw != self._validated:
+                _validate(rows)
+                self._validated = raw
+            row = rows[0] if rows and rows[0]['status'] in ACTIVE else None
+            before = _control_state(row) if row else None
+            if self._lease:
+                files._check_lock(folder, lock, self._lease)
+            elif row:
+                if row['status'] == 'starting':
+                    _expire_start(row)
+                else:
+                    probe = files._lock(folder, lock)
+                    if probe:
+                        probe.close()
+                        _finish(row, 'interrupted', 'Worker exited without a report. Check changes before retrying.')
+            yield rows, folder, lock
+            self._check()
+            if row and _control_state(row) != before:
+                row['revision'] += 1
+            if raw is None and not start:
+                return
+            self._validated = _save_journal(self, folder, name, data, revision, raw)
+
+    def rows(self):
+        with self._transaction() as (rows, _, __):
+            return rows
+
+    def reserve(self, provider, model, steps, *, check=None):
+        steps = steps_for(steps)
+        labels = [s.split('\n', 1)[0][:100] for s in steps]
+        # Hand off from the final consent check to the durable starting row.
+        with profile_access():
+            if check is not None:
+                check()
+            with self._transaction(start=True) as (rows, _, __):
+                if rows and rows[0]['status'] in ACTIVE:
+                    raise ProjectError('A worker chain is already active in this project. Open Workers.')
+                run = token_hex(16)
+                rows.insert(0, dict(id=run, revision=0, status='starting', started=int(time()), ended=0,
+                                    provider=provider, model=model, labels=labels, results=[], phase='', files=[], detail=''))
+                del rows[_KEEP:]
+                return run
+
+    @contextmanager
+    def claim(self, run):
+        with ExitStack() as held:
+            held.enter_context(profile_access())
+            with self._transaction() as (rows, folder, lock):
+                if not rows or rows[0]['id'] != run or rows[0]['status'] != 'starting':
+                    raise ProjectError(_STALE)
+                lease = files._lock(folder, lock)
+                if not lease:
+                    raise ProjectError(_STALE)
+                held.enter_context(lease)
+                rows[0]['status'] = 'running'
+            self._lease = lease
+            try:
+                yield
+            finally:
+                self._lease = None
+
+    @contextmanager
+    def _active(self, run):
+        with self._transaction() as (rows, _, __):
+            if not rows or rows[0]['id'] != run or rows[0]['status'] not in ACTIVE:
+                raise ProjectError(_STALE)
+            yield rows[0]
+
+    def control(self, run, action, revision=None):
+        with self._active(run) as row:
+            if action != 'stop' and (type(revision) is not int or revision != row['revision']):
+                raise ProjectError(_STALE)
+            status = row['status']
+            if action == 'stop' and status == 'starting':
+                _finish(row, 'stopped')
+            elif action == 'stop' and status != 'stopping':
+                row['status'] = 'stopping'
+            elif action == 'pause' and status == 'running' and len(row['results']) + 1 < len(row['labels']):
+                row['status'] = 'pausing'
+            elif action == 'resume' and status in ('pausing', 'paused', 'gate'):
+                row['status'] = 'running'
+                row['phase'] = ''
+            else:
+                raise ProjectError(_STALE)
+
+    def queue_labels(self, run, labels):
+        with self._active(run) as row:
+            if not self._lease or row['status'] != 'running' or row['results']:
+                raise ProjectError(_STALE)
+            row['labels'] = [s[:100] for s in labels]
+
+    def wait_for_gate(self, run):
+        with self._active(run) as row:
+            if not self._lease or row['status'] not in ('running', 'pausing'):
+                raise ProjectError(_STALE)
+            pause = row['status'] == 'pausing'
+            row.update(status='gate', phase='Waiting for the project gate. Verify externally, then recheck.')
+            return pause
+
+    def progress(self, run, phase, paths):
+        with self._active(run) as row:
+            row['phase'] = phase
+            row['files'] = list(dict.fromkeys([*row['files'], *paths]))[:32]
+            return row['status']
+
+    def complete_step(self, run, result, *, pause=False):
+        with self._active(run) as row:
+            if row['status'] == 'stopping':
+                _finish(row, 'stopped')
+            elif not self._lease or row['status'] not in ('running', 'pausing'):
+                raise ProjectError(_STALE)
+            else:
+                row['results'].append(result)
+                row['phase'] = ''
+                if len(row['results']) == len(row['labels']):
+                    _finish(row, 'done')
+                elif pause or row['status'] == 'pausing':
+                    row['status'] = 'paused'
+            return row['status']
+
+    def fail(self, run, detail):
+        with self._active(run) as row:
+            if row['status'] == 'stopping':
+                _finish(row, 'stopped')
+            else:
+                _finish(row, 'failed', detail)

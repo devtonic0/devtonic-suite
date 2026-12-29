@@ -5,7 +5,7 @@
 
 Open a trusted project, edit files and chat with Devtonic Agent in one desktop window. The editor works offline without an account. For chat, choose a provider and model. The editor and Agent run in the same process, without a separate CLI, browser server or Electron shell.
 
-This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite opens a system terminal rather than an embedded shell. Git inspection is read-only, and Agents shows this conversation rather than external workers.
+This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite opens a system terminal rather than an embedded shell. Git inspection is read-only. Agents shows the foreground turn and Suite’s background workers, not unrelated processes.
 
 ![Chat and Code side by side in a sample Python project, with a test for the trail distance limit](docs/images/chat.png)
 
@@ -46,6 +46,8 @@ Click the profile name in Chat or open **Settings → New profile**. Use a lower
 
 Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes.
 
+Click **Google** or **Project** in the sidebar to collapse or expand that group. The two chevrons also work in the compact sidebar. Hiding a group leaves its tabs open. **Ctrl+K** (⌘K on Mac) still finds every panel.
+
 **Workspaces** remembers a folder only after you agree. The desktop reopens the last saved workspace on startup: layout, open file and cursor, recent paths, chat titles, selected models, recent messages and drafts. These are local copies in the Suite profile, not in the project or browser storage. Choose **No** at the prompt for a temporary workspace. Save file edits yourself. Close the folder in every window before using **Forget** to remove its saved state.
 
 Use **New window** (**Ctrl+Shift+N**) for another active session. Even for the same folder, windows have separate chat histories, drafts, one-time approvals and layouts. Choose a numbered window under **Recent workspaces** to return to its saved session. Windows share the files on disk. If another window changes your file, reload or reconcile your work instead of overwriting it. Stopped or queued work does not restart. **Review saved context** lets you choose whether to include recent complete exchanges with your next prompt to the same model. Reopening alone never sends them.
@@ -60,9 +62,26 @@ Switching to **Chat only** cancels any saved context selected for your next mess
 
 Supported commands include `python -m unittest`, `pytest`, `node --test`, `npm test`, `npm run build`, `git status` and `git diff`. Two higher-impact commands have specific warnings: `npm ci` replaces dependencies and can run install scripts; `git restore -- path` discards unstaged changes to one existing file. Restore requires read and command consent. The path must also match a single regular file in the Git index, not a directory, link or unresolved conflict.
 
+Node also accepts a single literal project path, e.g. `node --test scripts/chain/queue.test.mjs` or `node --check scripts/chain/queue.mjs`. Test files must have a test/spec name or live under `test` or `tests`. The only supported queue commands are `node scripts/chain/queue.mjs --list` and `node scripts/chain/queue.mjs --next`. These run project code, not built-in file reads.
+
 Even when the arguments are identical, the underlying scripts and data can change. Commands run at the project root with a temporary home, not with your shell startup files, aliases or Suite's embedded Python. Install the tools separately in a supported system location. Suite limits commands to two minutes and withholds incomplete, sensitive or oversized output (32 KiB). Use a separate terminal for interactive commands and custom arguments.
 
 [See the desktop permission prompt and Settings controls](docs/images/access.png)
+
+### Background worker chains
+
+Open a trusted folder, choose a connected model in Chat and enable project tools (**Ask first**). Open **Workspace → Workers** below **Agents**, or find **Workers** with **Ctrl+K**. Opening the panel does not start a chain.
+
+![Workspace before and after folding Google and Project, with the Workers tab open](docs/images/workers-sidebar.png)
+
+- **Custom stages**: enter a goal and check for each stage. Choose **Add stage** to add another, then **Review chain**. Each stage starts a fresh session with its own instructions and the previous public handoff, not your chat. You can enter 1–32 stages, up to 4,000 characters each and 100 KB total. A missing handoff, blocked result or failed tool stops the chain. Completion is model-reported.
+- **Review saved queue**: use a trusted project’s `scripts/chain/queue.mjs`. Its `--list` output must start with `N/M gated` followed by ordered `state  01-id: Title` lines. Its `--next` output must contain one matching `## 01-id: Title` assignment. Suite starts at the first unfinished stage. Verify each report with your project’s gate outside Suite, then choose **Recheck gate**. The next worker waits for exactly one new gated stage. Suite does not call a legacy dispatcher or generate gate receipts.
+
+You can also ask a tool-capable model in Chat to request a chain. Both routes require a separate confirmation on this computer, even with Full access. Approval allows project reads and may incur model charges. Edits, commands and sharing output use the originating window’s permissions. An approved worker can continue after you close Suite, but cannot get new edit or command approvals if you close that window or change projects.
+
+One chain can run per project and profile. Use **Workers** to see progress, pause after the current stage, resume or **Stop chain**. A pause or gate wait expires after 24 hours. Chat’s Stop is separate. Stopping does not undo changes. The original chat receives the outcome if retained. The profile keeps up to 12 recent reports per folder, including temporary workspaces. Reopening a project never launches, retries or resumes a worker.
+
+Finish or stop running chains before saving Config, replacing a connection or changing the profile default, even from another window. **Use for this chat** still works without changing the worker’s model.
 
 ### Link a phone (developer preview)
 

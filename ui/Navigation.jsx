@@ -1,19 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppWindow, Bot, Boxes, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen, Folders, Mail,
   GitBranch, Globe, History, KeyRound, ListChecks, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Target,
-  Settings2, SlidersHorizontal, SquareTerminal, Sun, Waypoints, X } from 'lucide-react';
+  Settings2, SlidersHorizontal, SquareTerminal, Sun, Waypoints, Workflow, X } from 'lucide-react';
 import { DragDropDiv } from 'rc-dock';
 import logo from './logo-small.png';
 import { preference } from './bridge.js';
 import { UpdateIndicator } from './AppUpdates.jsx';
 
 const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
-  plan: ListChecks, browser: Globe, config: SlidersHorizontal, secrets: KeyRound,
+  plan: ListChecks, workers: Workflow, browser: Globe, config: SlidersHorizontal, secrets: KeyRound,
   mission: Target, history: History, workspaces: Folders, gmail: Mail, calendar: CalendarDays,
   progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
   git: GitBranch, settings: Settings2, help: CircleHelp };
 const groups = {
-  Workspace: ['chat', 'workspaces', 'history', 'plan', 'tasks', 'code', 'review', 'browser'],
+  Workspace: ['chat', 'workspaces', 'history', 'plan', 'tasks', 'workers', 'code', 'review', 'browser'],
   Google: ['gmail', 'calendar'],
   Project: ['mission', 'git', 'progress', 'notes', 'map', 'secrets'],
   Account: ['config', 'usage'],
@@ -24,7 +24,27 @@ export function PanelLabel({ id, label }) {
   return <span className="panel-label"><Icon size={16} aria-hidden />{label}</span>;
 }
 
-export default function Navigation({ tabs, open, drag, project, actions, theme, toggleTheme, active, busy }) {
+function SidebarGroup({ name, children }) {
+  const key = `collapsed.${name}`;
+  const [collapsed, setCollapsed] = useState(() => preference(key) === '1');
+  if (name !== 'Google' && name !== 'Project') return <section><h2>{name}</h2>{children}</section>;
+  const id = `sidebar-${name}`;
+  function toggle() {
+    preference(key, collapsed ? '0' : '1');
+    setCollapsed(!collapsed);
+  }
+  return <section>
+    <h2 className="group-heading">
+      <button type="button" title={`${collapsed ? 'Expand' : 'Collapse'} ${name}`} aria-label={name}
+        aria-expanded={!collapsed} aria-controls={id} onClick={toggle}>
+        <span>{name}</span><ChevronDown aria-hidden />
+      </button>
+    </h2>
+    <div id={id} hidden={collapsed}>{children}</div>
+  </section>;
+}
+
+export default function Navigation({ tabs, open, drag, project, actions, theme, toggleTheme, active, busy, working }) {
   const [compact, setCompact] = useState(() => {
     const saved = preference('compact');
     return saved == null ? window.innerWidth <= 1100 : saved === '1';
@@ -82,7 +102,8 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
     return <DragDropDiv key={id} className="module-drag" onDragStartT={event => drag(id, event)}>
       <button title={`${label} — click to open or drag into a pane`} aria-label={label} data-panel={id}
         aria-pressed={active.includes(id)} onClick={() => open(id)}>
-        <PanelLabel id={id} label={label} />{id === 'tasks' && busy && <span className="dot busy" />}
+        <PanelLabel id={id} label={label} />
+        {((id === 'tasks' && busy) || (id === 'workers' && working)) && <span className="dot busy" />}
       </button>
     </DragDropDiv>;
   }
@@ -97,13 +118,13 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
       <FolderOpen /><span>{project || 'Open folder…'}</span><ChevronDown />
     </button>
     <button className="find" title="Find a panel (Ctrl+K)" onClick={() => show('panels')}><Search />All panels<kbd>Ctrl K</kbd></button>
-    <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <section key={group}>
-      <h2>{group}</h2>{ids.map(link)}
+    <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <SidebarGroup key={group} name={group}>
+      {ids.map(link)}
       {group === 'Project' && <button disabled={!project} title="Open system terminal in this folder (Ctrl+`)"
         aria-label="Open system terminal" onClick={actions.terminal}>
         <span className="panel-label"><SquareTerminal aria-hidden />Terminal ↗</span>
       </button>}
-    </section>)}</nav>
+    </SidebarGroup>)}</nav>
     <footer>
       <UpdateIndicator onOpen={() => open('settings')} />
       {link('settings')}

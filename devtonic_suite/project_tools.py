@@ -38,7 +38,9 @@ SCHEMAS = [
             'Supply the complete text with LF. Suite checks the user’s edit policy.',
             ['path', 'content'], path=_PATH, content=_STRING),
     _schema('terminal', 'Request a project command, e.g. npm test, npm run build, python -m unittest, '
-            'pytest, git status or git diff. npm ci and git restore -- path can destroy work; only request '
+            'pytest, git status, git diff, node --test [file.js], node --check file.mjs, or '
+            'node scripts/chain/queue.mjs --list or --next. Node files: literal .js/.mjs/.cjs relative paths. '
+            'npm ci and git restore -- path can destroy work; only request '
             'when explicitly asked. No shell, chaining or redirects. Output has separate permissions.',
             ['command'], command=_STRING),
 ]
@@ -115,8 +117,9 @@ class _Files:
 
 
 class ProjectTools:
-    def __init__(self, project: Project, approve, stopped: Event):
+    def __init__(self, project: Project, approve, stopped: Event, *, gated=False):
         self.project = project
+        self._gated = gated
         self._files = _Files(project)
         self._approve = approve
         self._stopped = stopped
@@ -170,6 +173,8 @@ class ProjectTools:
 
     def _call(self, name, **args):
         if name == 'terminal':
+            if self._gated and args['command'].startswith(('git restore ', 'npm ci')):
+                raise ProjectError('Destructive commands are unavailable in a saved queue.')
             return self._terminal(args['command'])
         if name == 'search_files':
             query = args['query']
@@ -193,6 +198,11 @@ class ProjectTools:
             return self._read(path, args.get('offset', 1), args.get('limit', _LINES))
         if name in ('write_file', 'edit_file'):
             path = _checked_path(args.pop('path'))
+            if self._gated:
+                key = path.as_posix().casefold()
+                if key.endswith('.gate') or key in ('scripts/chain/queue.mjs', 'scripts/chain/driver.py',
+                                                     'scripts/gate.sh', 'docs/chain/repairs.md'):
+                    raise ProjectError('Queue definitions, gates and receipts are read-only for workers.')
             for value in args.values():
                 _plain(value)
             self._consent()

@@ -25,19 +25,23 @@ _OUTPUT = 4 * 1024 * 1024
 _MAX_CHANGES = 200
 _INVALID = 'Choose a listed Git change or refresh the panel.'
 _UNAVAILABLE = 'This repository cannot be inspected safely.'
+_SYSTEM_TEMP = Path('/tmp') if os.name == 'posix' else None
 
 
 def _scratch(project):
     # gettempdir() itself probes candidates by writing a file. Validate even
     # the cached override first, and never fall back to the current directory.
     candidates = (tempfile.tempdir, os.getenv('TMPDIR'), os.getenv('TEMP'), os.getenv('TMP'))
-    if not any(candidates) and os.name == 'posix':
-        candidates = ('/tmp',)
+    # Embedded runtimes can cache a temp root under an excluded Agent home.
+    # Discard those overrides before considering the normal OS fallback. An
+    # explicit project-relative or project-internal override still fails closed.
+    candidates = [candidate for candidate in candidates if candidate and
+                  not project._in_profile(Path(os.fsdecode(candidate)))]
+    if not candidates and _SYSTEM_TEMP:
+        candidates = [_SYSTEM_TEMP]
     for candidate in candidates:
-        if not candidate:
-            continue
         path = Path(os.fsdecode(candidate))
-        if not path.is_absolute() or path.anchor.startswith(('//', '\\\\')) or project._in_profile(path):
+        if not path.is_absolute() or path.anchor.startswith(('//', '\\\\')):
             continue
         try:
             path = path.resolve(strict=True)

@@ -35,6 +35,23 @@ _GIT = {'status', 'status --short', 'status -sb', 'status --porcelain', 'diff', 
 _PYTEST = {'pytest', 'pytest -q', 'pytest -v', 'pytest -x', 'pytest tests', 'pytest -q tests'}
 _UNITTEST = {'unittest' + discovery + flag for discovery in ('', ' discover', ' discover -s tests')
              for flag in ('', ' -v', ' -q')}
+QUEUE_SCRIPT = 'scripts/chain/queue.mjs'
+
+
+def _node_file(command):
+    # Literal test/syntax targets and the two selector operations only. In
+    # particular, never treat a stage label as an executable or an option.
+    if command in (f'node {QUEUE_SCRIPT} --list', f'node {QUEUE_SCRIPT} --next'):
+        return QUEUE_SCRIPT
+    match = re.fullmatch(r'node --(?:check|test) ([A-Za-z0-9_][A-Za-z0-9_./-]*\.[cm]?js)', command)
+    if not match or any(part in ('', '.', '..') for part in match[1].split('/')):
+        raise ProjectError(_INVALID)
+    path = _relative(match[1])
+    check_review_path(path)
+    if (command.startswith('node --test ') and not re.search(r'(?:^|[.-])(?:test|spec)(?:[.-]|$)', path.name)
+            and not any(part in ('test', 'tests') for part in path.parts[:-1])):
+        raise ProjectError(_INVALID)
+    return path.as_posix()
 
 
 def _waitid():
@@ -75,7 +92,10 @@ def _argv(project, command):
             args.extend(['--no-ext-diff', '--no-textconv'])
         args = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + os.devnull,
                 *args, '--ignore-submodules=all', '--']
-    elif command != 'node --test':
+    elif name == 'node':
+        if command != 'node --test':
+            _node_file(command)
+    else:
         raise ProjectError(_INVALID)
     if _WINDOWS:
         from .windows_command import resolve
@@ -265,7 +285,7 @@ def _check_restore(project, target, index):
         raise ProjectError(_INDEX_ERROR)
 
 
-def _run(project, command, argv, versions, stopped, job, *, probe=False, index=None, target=None):
+def _run(project, command, argv, versions, stopped, job, *, probe=False, index=None, target=None, script=None):
     with tempfile.TemporaryDirectory(prefix='suite-command-', dir=_scratch(project)) as home:
         env = _environment(home, command.startswith('git '))
         if job:
@@ -282,6 +302,8 @@ def _run(project, command, argv, versions, stopped, job, *, probe=False, index=N
             argv = [*argv[:-4], 'ls-files', '--stage', '-z', '--', argv[-1]]
         elif target is not None:
             _check_restore(project, target, index)
+        if script is not None and project.read(script.path) != script:
+            raise ProjectError('The script changed while awaiting approval. Review it again.')
         with project._folder(Path()) as folder:
             if stopped.is_set():
                 raise ProjectError('Turn stopped.')
@@ -299,9 +321,14 @@ def _run(project, command, argv, versions, stopped, job, *, probe=False, index=N
 def run(project, command, ask, stopped, *, consent_read):
     argv = _argv(project, command)
     versions = _versions(argv, command)
-    target = index = None
+    target = index = script = None
     warning = ''
-    if command.startswith(_RESTORE):
+    if command.startswith('node ') and command != 'node --test':
+        consent_read()
+        script = project.read(_node_file(command))
+        if script.path.as_posix() == QUEUE_SCRIPT and argv[-1] in ('--list', '--next'):
+            warning = 'This runs a project-supplied queue selector, not a built-in read-only operation. '
+    elif command.startswith(_RESTORE):
         # Even a failed read can disclose file existence or private content.
         consent_read()
         target = project.read(argv[-1])
@@ -326,4 +353,4 @@ def run(project, command, ask, stopped, *, consent_read):
                         or expected is not None and entry != expected):
                     raise ProjectError(_INDEX_ERROR)
                 expected = entry
-        return _run(project, command, argv, versions, stopped, job, index=index, target=target)
+        return _run(project, command, argv, versions, stopped, job, index=index, target=target, script=script)

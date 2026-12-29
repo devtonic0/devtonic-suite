@@ -4,11 +4,22 @@ import re
 
 from .profile import _unique
 from .project import ProjectError, check_private_text
+from .worker_store import MAX_STAGES
 
 
-_COMPLEX = re.compile(r'\b(plan|steps|checklist|tasks|roadmap|implement|refactor|migrate|debug|investigate|compare|design|build)\b', re.I)
+_COMPLEX = re.compile(r'\b(plan|steps|checklist|tasks|roadmap|implement|refactor|migrate|debug|investigate|compare|design|build|workers?)\b', re.I)
 _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files': 'Search files',
-           'write_file': 'Write a file', 'edit_file': 'Edit a file', 'terminal': 'Run a command'}
+           'write_file': 'Write a file', 'edit_file': 'Edit a file', 'terminal': 'Run a command',
+           'start_worker_chain': 'Request a background chain'}
+_CHAIN = {'name': 'start_worker_chain',
+          'description': 'Request native approval for background workers in order, each with a fresh session. '
+                         'Only when explicitly asked. Supply either steps with self-contained goals and checks, '
+                         'or queue=true for a saved scripts/chain/queue.mjs gated project queue, never both. '
+                         'Return immediately after dispatch; the app delivers the outcome separately.',
+          'parameters': {'type': 'object', 'additionalProperties': False, 'required': [],
+                         'properties': {'queue': {'type': 'boolean'},
+                                        'steps': {'type': 'array', 'minItems': 1, 'maxItems': MAX_STAGES,
+                                                  'items': {'type': 'string', 'maxLength': 4000}}}}}
 
 
 def wants_plan(mode, text):
@@ -54,10 +65,14 @@ class TurnPlan:
         self.tool_attempted = False
         self.activity = []
         self.may_have_written = False
+        self.edits = []
+        self.tool_failed = False
+        self.launch_chain = None
+        self.chain_requested = False
         self.phase = ''
         self._calls = set()
 
-    def bind(self, project, approve, stopped):
+    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False):
         from .project_tools import ProjectTools, SCHEMAS
 
         def ask(kind, summary, detail):
@@ -67,8 +82,9 @@ class TurnPlan:
             finally:
                 self.phase = previous
 
-        self.project_tools = ProjectTools(project, ask, stopped)
-        self.schemas = SCHEMAS
+        self.project_tools = ProjectTools(project, ask, stopped, gated=gated)
+        self.launch_chain = launch_chain
+        self.schemas = [*SCHEMAS, _CHAIN] if launch_chain else SCHEMAS
 
     @property
     def store(self):
@@ -109,6 +125,8 @@ class TurnPlan:
         from agent.redact import redact_sensitive_text
 
         name, raw = tool.function.name, tool.function.arguments
+        if self.chain_requested:
+            raise ProjectError('Chain request already decided. Report the decision without further project actions.')
         if (not self.project_tools or name not in _LABELS or not any(s['name'] == name for s in self.schemas)
                 or not isinstance(tool.id, str) or not 0 < len(tool.id) <= 256 or tool.id in self._calls
                 or not isinstance(raw, str) or len(raw) > 800_000 or len(self._calls) >= 100):
@@ -123,7 +141,25 @@ class TurnPlan:
         try:
             if name in ('write_file', 'edit_file', 'terminal'):
                 self.may_have_written = True
-            data = self.project_tools.call(name, args)
+            if name == 'start_worker_chain':
+                from .worker_store import steps_for
+                if not self.launch_chain:
+                    raise ValueError
+                if args.keys() == {'steps'}:
+                    steps = steps_for(args['steps'])
+                elif args.keys() == {'queue'} and args['queue'] is True:
+                    steps = None
+                else:
+                    raise ValueError
+                for step in steps or []:
+                    if redact_sensitive_text(step, force=True, redact_url_credentials=True) != step:
+                        raise ValueError
+                self.chain_requested = True
+                self.phase = 'Waiting for chain approval…'
+                run = self.launch_chain(steps)
+                data = {'run': run, 'status': 'dispatched', 'message': 'Not finished. Report the launch only.'}
+            else:
+                data = self.project_tools.call(name, args)
             # Check strings before JSON escaping can conceal sensitive spans.
             def check(value):
                 if isinstance(value, str):
@@ -143,9 +179,13 @@ class TurnPlan:
                 raise ProjectError('Tool result too large. Request a smaller range.')
             if 'error' not in data:
                 status = 'Done'
+                if name in ('edit_file', 'write_file') and data.get('ok') and data.get('path'):
+                    self.edits = [*self.edits, data['path']]
             return result
         finally:
             self.phase = ''
+            if status != 'Done':
+                self.tool_failed = True
             self.activity = [*self.activity[-19:], f'{label} · {status}']
 
     def execute(self, message, messages, task_id, api_call_count=0):
@@ -159,8 +199,10 @@ class TurnPlan:
                 else:
                     result = self._project_call(tool)
             except ProjectError as error:
+                self.tool_failed = True
                 result = json.dumps({'error': str(error)})
             except Exception:
+                self.tool_failed = True
                 # Never include arguments, raw exceptions or command output here.
                 result = '{"error":"Unsupported, repeated or invalid tool request. Do not retry unchanged."}'
             messages.append({'role': 'tool', 'tool_call_id': tool.id, 'name': tool.function.name, 'content': result})

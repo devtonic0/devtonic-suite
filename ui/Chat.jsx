@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight
 import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
 import WorkspaceSettings from './WorkspaceSettings.jsx';
+import { WorkerMessage, WorkerSummary } from './Workers.jsx';
 import { HistorySettings } from './History.jsx';
 import { AccessSettings } from './AccessSettings.jsx';
 import { accessLabel } from './access-state.mjs';
@@ -332,7 +333,8 @@ function Transcript({ suggest }) {
     if (el.clientHeight) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   }}>
     {!chat.messages.length && <Welcome suggest={suggest} />}
-    {chat.messages.map((message, index) => <Message key={index} {...message} notify={notify}
+    {chat.messages.map((message, index) => message.who === 'worker'
+      ? <WorkerMessage key={message.run + message.status} {...message} /> : <Message key={index} {...message} notify={notify}
       showCost={config?.['display.show_cost']} showStats={config?.['suite.show_stats']} />)}
     {!!chat.requests?.length && <button className="tb-btn env-hint" onClick={() => open('secrets')}>
       Open Secrets · {chat.requests.join(', ')} <ArrowUpRight size={13}/></button>}
@@ -551,7 +553,11 @@ function ChatHeader({ hasDraft, navigate }) {
   const status = chat.stopping ? 'Stopping…' : chat.busy ? 'Working…' : chat.pending.length ? 'Queue paused'
     : review.locked ? 'Review pending' : !project ? 'Open a folder' : !ready ? 'Set up chat' : 'Ready';
   async function close() {
-    if ((hasDraft || chat.turn) && !await confirm('Discard this chat, its draft and review history?')) return;
+    if (hasDraft || chat.turn || chat.messages.length || chat.pendingWorkers) {
+      const workers = chat.pendingWorkers || chat.messages.some(message => message.who === 'worker');
+      const warning = workers ? ' Closing this chat does not stop workers. Use Workers to stop a chain.' : '';
+      if (!await confirm(`Discard this chat, its draft and review history?${warning}`)) return;
+    }
     navigate('chat.close');
   }
   return <div className="chat-meta">
@@ -723,6 +729,8 @@ export default function Chat() {
           : access?.count === null ? 'Saved rules and Full access are unavailable.'
           : access?.full ? 'Tools run without asking. Turn off in Settings.' : access?.count
             ? 'Matching rules apply automatically. Manage in Settings.' : 'Choose once or always in each approval.'}</span>
+        {state.workers && <button type="button" onClick={() => open('workers')} title="Manage background worker chains">
+          Workers <ArrowUpRight size={13} /></button>}
       </div>}
       <PromptQueue key={`queue-${chat.id}`} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
       <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
@@ -785,6 +793,7 @@ export function Agents() {
         <PromptQueue summary />
         {chat.busy && <footer><Stop /></footer>}
       </div>
+      <WorkerSummary />
       <section className="agent-details">
         <h2>Embedded Agent</h2>
         <dl><dt>Agent SHA</dt><dd>{agent || 'Source / unknown'}</dd></dl>

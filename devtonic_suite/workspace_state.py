@@ -5,6 +5,7 @@ import re
 from . import profile
 from .project import ProjectError, _relative, check_private_text
 from .studio_files import _path
+from .worker_store import FINAL, run_id
 
 
 _INVALID = 'Cannot restore that workspace safely. Reopen the folder or forget its saved workspace.'
@@ -88,7 +89,7 @@ def messages_for_disk(messages):
     remaining = _CHAT_BYTES
     for row in reversed(messages[-120:]):
         who = row.get('who')
-        if who not in ('user', 'hermes', 'system'):
+        if who not in ('user', 'hermes', 'system', 'worker'):
             continue
         text = row.get('text')
         if not isinstance(text, str) or not text:
@@ -102,6 +103,10 @@ def messages_for_disk(messages):
             break
         _text(text, remaining)
         clean = {'who': who, 'text': text}
+        if who == 'worker':
+            if not run_id(row.get('run')) or row.get('status') not in ('starting', *FINAL):
+                raise ValueError
+            clean.update(run=row['run'], status=row['status'])
         if who == 'user' and row.get('remote') is True:
             clean['remote'] = True
         if who == 'system' and text != _OMITTED and row.get('activity') is True:
@@ -111,6 +116,19 @@ def messages_for_disk(messages):
         rows.append(clean)
         remaining -= size
     return rows[::-1]
+
+
+def check_workers(items):
+    """Use the same pending-ID bounds and single-chat ownership on save and restore."""
+    seen = set()
+    for row in items:
+        pending = row.get('workers', [])
+        if not isinstance(pending, list) or len(pending) > 12:
+            raise ValueError
+        for run in pending:
+            if not run_id(run) or run in seen:
+                raise ValueError
+            seen.add(run)
 
 
 def restore(snapshot):
@@ -134,6 +152,7 @@ def restore(snapshot):
                     or not isinstance(row['messages'], list) or messages_for_disk(row['messages']) != row['messages']):
                 raise ValueError
             ids.add(key)
+        check_workers(items)
         if active not in ids:
             raise ValueError
         return chat, view_data(view, ids)
@@ -155,7 +174,7 @@ def context_for(chat):
             elif question:
                 pairs.append((question, row['text']))
             question = None
-        elif not row.get('activity'):
+        elif row['who'] != 'worker' and not row.get('activity'):
             question = None
     history = []
     for prompt, reply in reversed(pairs[-12:]):

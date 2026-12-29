@@ -37,7 +37,8 @@ The first milestone is an installable developer preview. A working chat window a
 - [ ] Verify preview isolation and protected variable editing on other native backends before enabling unsupported paths.
 - [x] Verify usage counters and project progress in the installed desktop with a loopback provider and a disposable project.
 - [ ] Attribute Git changes to specific runs. F8 shows current staged, unstaged and untracked changes. F6 stores verified per-turn saves but does not attribute other edits.
-- [ ] Add a docked terminal and external worker management. The desktop currently opens a separate system terminal after confirmation.
+- [x] Add native approval, a Workers panel and stage-by-stage handoff controls for Suite chains. Linux installer checks cover declining launch without dispatch. Handoff, stop, gate and recovery tests use stand-ins, not a live project queue.
+- [ ] Verify a live worker run with an authorized test account and project, including recovery and platform installers. Managing unrelated external processes and a docked terminal remain separate work.
 - [ ] Validate the integrated workspace from a clean installation on each supported OS. Document limitations and migration before recommending replacement of Desktop.
 
 Mark a milestone complete only when its tests and user-visible result are verified. Note anything requiring a separate decision, such as code-signing credentials, rather than weakening platform protections.

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ShieldCheck, Smartphone, TriangleAlert } from 'lucide-react';
+import { ExternalLink, ShieldCheck, Smartphone, TriangleAlert } from 'lucide-react';
 import { canUnlink, changeAccess, initialAccess, linkLabel } from './access-state.mjs';
 import { useStudio } from './bridge.js';
 import './access-settings.css';
@@ -65,6 +65,34 @@ function AccessHint({ id, reason }) {
   </div>;
 }
 
+const repository = 'github.com/devtonic0/devtonic-suite';
+const koyeb = new URLSearchParams({
+  type: 'git', repository, branch: 'main', name: 'devtonic-relay', builder: 'dockerfile', ports: '8080;http;/',
+});
+
+function RelaySetup() {
+  const { act } = useStudio();
+  const outside = (label, url) => <button type="button" className="tb-btn"
+    onClick={() => act('ui.link', { url })}>{label} <ExternalLink size={12} aria-hidden="true" /></button>;
+  return <details className="relay-setup">
+    <summary>Create your own relay</summary>
+    <p>Sign in with a host in your browser. Review pricing before deploying. Use one instance in one region.</p>
+    <div className="relay-host">
+      {outside('Render', `https://render.com/deploy?repo=https://${repository}`)}
+      <p>Apply the Blueprint and open the service’s onrender.com URL. Free services can sleep.</p>
+    </div>
+    <div className="relay-host">
+      {outside('Koyeb', `https://app.koyeb.com/deploy?${koyeb}`)}
+      <p>Deploy the prefilled web service and open its koyeb.app URL.</p>
+    </div>
+    <div className="relay-host">
+      <div>{outside('Fork on GitHub', `https://${repository}/fork`)}{outside('Railway', 'https://railway.com/new')}</div>
+      <p>Fork Suite, select your fork under GitHub in Railway and deploy. Open Settings → Networking → Generate Domain.</p>
+    </div>
+    <p>Open the public HTTPS URL and choose <strong>Copy relay address</strong>. Open that same URL in Safari to install your own phone app. Only use a deployment you trust.</p>
+  </details>;
+}
+
 export function AccessSettings({ saving }) {
   const { state, writing = {}, access } = useStudio();
   const { project } = state;
@@ -90,7 +118,7 @@ export function AccessSettings({ saving }) {
     </section>
     <section className="route-card access-card" aria-label="Link a phone">
       <h2><Smartphone size={16} /> Mobile companion</h2>
-      <p>Enter your secure relay address (wss://), then scan the QR code in the iOS or Android companion. Keep Suite open and the computer awake.</p>
+      {!linked && <p>A relay forwards encrypted messages between your devices. Paste its public HTTPS or wss:// address in <strong>Link a phone</strong>, then scan the private code in the companion.</p>}
       <div className="access-row">
         <span role="status">{linkLabel(phone)}</span>
         {linked ? <button className="tb-btn" disabled={pending} onClick={() => run('phone.unlink')}>Unlink phone</button>
@@ -99,7 +127,9 @@ export function AccessSettings({ saving }) {
       </div>
       {!linked && <AccessHint id={phoneHint} reason={reason} />}
       {failure?.name.startsWith('phone.') && <p role="alert">{failure.message}</p>}
+      {!linked && <RelaySetup />}
       {linked && <p>The phone can read chats and Mission, send chat-only prompts and stop a turn. It cannot approve tools.</p>}
+      <p>Keep Suite open and the computer awake. Full access is not required.</p>
     </section>
     <section className="route-card access-card danger-card" aria-label="Danger zone">
       <h2><TriangleAlert size={16} /> Danger zone</h2>

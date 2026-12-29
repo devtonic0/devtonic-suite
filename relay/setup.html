@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Your relay · Devtonic Suite</title>
+  <link rel="icon" href="/phone/icon-192.png">
+  <style>
+    :root { color-scheme:dark; font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif; background:#101116; color:#f2f3f9 }
+    * { box-sizing:border-box }
+    main { max-width:640px; margin:clamp(24px,10vh,116px) auto; padding:0 18px; overflow-wrap:anywhere }
+    header,.field { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+    header { font-weight:650; font-size:18px; letter-spacing:-.03em }
+    header img { width:38px; margin-left:-6px }
+    h1 { margin:32px 0 16px; font-size:clamp(26px,6vw,36px); letter-spacing:-.04em }
+    h2 { margin:0; font-size:18px; letter-spacing:-.02em }
+    section { border-top:1px solid #313440; padding:20px 0 }
+    p { margin:6px 0 0; color:#b5b9ca }
+    strong { color:#f2f3f9 }
+    input,button,a { font:inherit; padding:11px 13px; border-radius:10px; min-height:46px; border:1px solid #393d4c }
+    input { flex:1 1 280px; min-width:0; font:14px/1.5 ui-monospace,monospace; background:#191b23; color:inherit }
+    button,a { cursor:pointer; font-size:15px; font-weight:600; text-align:center }
+    button { flex:auto; background:#b2b6ff; color:#161736; border:none }
+    button:disabled { opacity:.55; cursor:default }
+    a { display:inline-block; margin-top:14px; text-decoration:none; color:#b2b6ff }
+    :focus-visible { outline:2px solid #b2b6ff; outline-offset:3px }
+    [hidden] { display:none }
+    [role=status] { margin:10px 0 24px; font-size:14px }
+    [role=status].ready { color:#52d5ad }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="/phone/icon-180.png" alt="">Devtonic Suite</header>
+    <h1>Your relay address</h1>
+    <div class="field">
+      <input aria-label="Relay address" readonly placeholder="Checking connection…">
+      <button type="button" disabled>Copy relay address</button>
+    </div>
+    <p role="status">Checking secure WebSocket support…</p>
+    <noscript>Enable JavaScript to check the relay, or use the public HTTPS address in Suite.</noscript>
+    <section>
+      <h2>On your computer</h2>
+      <p>Open a project in Suite. Go to <strong>Settings → Mobile companion → Link a phone</strong> and paste the address above. Keep the private QR code on your computer.</p>
+    </section>
+    <section>
+      <h2>On your phone</h2>
+      <p>Open this site in Safari. Only use a deployment you control. Tap <strong>Open phone app</strong>, then <strong>Share → Add to Home Screen</strong>.</p>
+      <a href="/phone/">Open phone app</a>
+      <p>Launch the new icon and scan the QR code in Suite. Check the relay hostname and all six digits before approving on your computer.</p>
+    </section>
+  </main>
+  <script src="/setup.js"></script>
+</body>
+</html>

@@ -3,10 +3,16 @@
 
 def relay_origin(wx, parent):
     with wx.TextEntryDialog(parent,
-                            'Secure relay address (wss://…)\nUse a relay you trust. Keep this window open while away.',
+                            'Paste the public HTTPS URL of your relay or its wss:// address.\n'
+                            'Need a relay? Cancel and choose “Create your own relay” in Settings.',
                             'Link a phone') as dialog:
         if dialog.ShowModal() == wx.ID_OK:
-            return dialog.GetValue().strip()
+            value = dialog.GetValue().strip().removesuffix('/')
+            # Only translate the scheme. PhoneLink still validates the entire
+            # origin, including credentials, paths and empty query delimiters.
+            if value.startswith('https://'):
+                return 'wss://' + value[len('https://'):]
+            return value
     return ''
 
 

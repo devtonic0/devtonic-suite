@@ -13,3 +13,12 @@
 .access-card .access-hint span { flex:1 1 180px }
 .access-card .tb-btn { min-height:32px }
 .suite-model-settings .access-card > p[role=alert] { margin:0; color:var(--red) }
+.relay-setup { border-block:1px solid var(--border); font-size:12px }
+.relay-setup summary { color:var(--accent); font-weight:550; padding:9px 0; cursor:pointer }
+.relay-setup summary:focus-visible, .relay-setup button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.relay-setup .relay-host { display:flex; align-items:center; flex-wrap:wrap; gap:7px 14px; padding:10px 0 }
+.relay-host + .relay-host { border-top:1px solid var(--border) }
+.relay-host > div { display:grid; gap:6px }
+.relay-host .tb-btn { display:flex; align-items:center; justify-content:space-between; gap:8px; width:140px; max-width:100%; color:var(--text) }
+.relay-host p { flex:1 1 210px }
+.relay-setup > p:last-child { margin-bottom:10px }

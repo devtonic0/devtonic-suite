@@ -66,7 +66,9 @@ Even when the arguments are identical, the underlying scripts and data can chang
 
 ### Link a phone (developer preview)
 
-On iPhone, [open the companion in Safari](https://devtonic0.github.io/devtonic-suite/) and tap **Share → Add to Home Screen → Add**. Launch it from the new icon before pairing. This is a Home Screen web app, not a TestFlight download. See [native iPhone and Android builds](mobile/README.md) for other installation options.
+Need a relay address? In **Settings → Mobile companion → Create your own relay**, choose [Render, Koyeb or Railway](relay/README.md#deploy-with-a-provider). Sign in on the provider's site and review its pricing. Open the deployed service's public HTTPS URL and choose **Copy relay address**. The root Dockerfile builds the relay and the phone web app, not the desktop.
+
+On iPhone, open **that same URL** in Safari, tap **Open phone app**, then **Share → Add to Home Screen → Add**. Launch it from the new icon before pairing. Only install from a host you control and trust. This is a Home Screen web app, not a TestFlight download. See [native builds and other install options](mobile/README.md).
 
 Open a project on the computer and select **Settings → Mobile companion → Link a phone**. Enter your [secure WebSocket relay](relay/README.md) origin, scan the temporary QR in the companion, and compare all six digits before approving on the computer. No permanent relay is bundled. Never share the QR or a screenshot of it. Full access is not required. If the controls are unavailable, follow the message beside them to finish a turn, queue, review or save first.
 

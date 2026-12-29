@@ -54,6 +54,17 @@ test('rejects browser origins, credentials in query, extra paths and excess room
   await connect();
 });
 
+test('hosted phone can join a native peer on its own HTTPS domain, not a different site', async t => {
+  const connect = await fixture(t, { hosted: true });
+  const Host = 'my-relay.example.org';
+  const desktop = await connect(undefined, { Host });
+  await assert.rejects(connect(undefined, { Host, Origin: 'https://other.example.org' }), /403/);
+  const phone = await connect(undefined, { Host, Origin: `https://${Host}` });
+  const incoming = once(desktop, 'message');
+  phone.send(frame);
+  assert.equal((await incoming)[0].toString(), frame);
+});
+
 test('web companion is opt-in and only the configured HTTPS origin can join', async t => {
   const origin = 'https://phone.example.org';
   const connect = await fixture(t, { webOrigin: origin });

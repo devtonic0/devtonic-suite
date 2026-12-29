@@ -229,7 +229,7 @@ class AccessControls:
         try:
             link = PhoneLink(origin, confirm, dispatch)
         except ValueError:
-            raise ProjectError('Enter the secure relay origin, such as wss://link.example.org.') from None
+            raise ProjectError('Paste the public relay URL (https:// or wss://) without a path, login or query.') from None
         self.phone = link
         try:
             link.start()

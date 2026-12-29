@@ -58,6 +58,18 @@ test('ready controls are clickable, and removing access or unlinking never waits
   assert.doesNotMatch(unavailable.phone, /disabled=""|Permissions unavailable/);
 });
 
+test('relay setup is available before pairing, never asks for credentials and disappears when linked', () => {
+  for (const phone of [cards().phone, cards({ project: '' }).phone]) {
+    assert.match(phone, /Create your own relay/);
+    assert.match(phone, /Copy relay address/);
+    for (const provider of ['Railway', 'Render', 'Koyeb']) assert.match(phone, new RegExp(provider));
+    assert.match(phone, /Generate Domain/);
+    assert.match(phone, /public HTTPS/);
+    assert.doesNotMatch(phone, /<a\b|href=|<input|<form|<iframe/);
+  }
+  assert.doesNotMatch(cards({ access: { phone: 'linked' } }).phone, /Create your own relay|Railway|Render|Koyeb/);
+});
+
 test('native refusal stays next to its control, not on the unrelated card', () => {
   const { full, phone } = cards({ access: { failure: { name: 'phone.pair', message: 'Check the relay address.' } } });
   assert.match(phone, /role="alert"[^>]*>Check the relay address/);

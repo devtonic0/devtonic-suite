@@ -42,7 +42,7 @@ jobs:
         run: |
           xcodebuild -version
           npm ci --ignore-scripts
-          npx --no-install expo prebuild --platform ios --no-install --npm
+          npx --no-install expo prebuild --platform ios --no-install
           cd ios && pod install
       - name: Compile Release for a physical iPhone (no signing keys)
         run: |

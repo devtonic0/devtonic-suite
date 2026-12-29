@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, ExternalLink, KeyRound, LogIn, Server, UserRound } from 'lucide-react';
 import { useStudio } from './bridge.js';
-import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, useCatalog } from './ModelFields.jsx';
+import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, resetCodex, useCatalog } from './ModelFields.jsx';
+import LocalModels from './LocalModels.jsx';
 import { connected, routeArgs, routeLocked, validEndpoint, validModel } from './model-options.mjs';
 import logo from './logo-small.png';
 import './setup.css';
@@ -9,7 +10,7 @@ import './setup.css';
 const methods = [
   ['codex', LogIn, 'Connect ChatGPT / Codex', 'Use your ChatGPT subscription in the browser.'],
   ['key', KeyRound, 'Use an API key', 'Choose a provider and enter a key securely.'],
-  ['local', Server, 'Use a local model', 'Connect to a compatible server on this computer.'],
+  ['local', Server, 'Use a local model', 'Find a model for this computer or connect a local server.'],
 ];
 
 export default function Setup() {
@@ -34,6 +35,7 @@ function Wizard({ initial, onClose }) {
   const seed = entries.find(item => item.id === initial.provider);
   const [kind, setKind] = useState(seed?.kind || '');
   const [step, setStep] = useState(seed ? 1 : 0);
+  const [manual, setManual] = useState(false);
   const [draft, setDraft] = useState(() => ({ ...modelDraft(seed, setup, chat), ...initial }));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -49,7 +51,13 @@ function Wizard({ initial, onClose }) {
   const save = routeArgs(chat, setup, entry, draft, true);
   const route = routeArgs(chat, setup, entry, draft);
   const title = step === 0 ? firstRun ? 'Welcome to Devtonic' : 'Set up chat'
-    : step === 2 ? 'Choose a model' : local ? 'Local server' : codex ? 'Connect ChatGPT / Codex' : 'Connect with an API key';
+    : step === 2 ? 'Choose a model' : local ? 'Local models' : codex ? 'Connect ChatGPT / Codex' : 'Connect with an API key';
+
+  const loaded = React.useCallback(model => {
+    setDraft({ provider: 'custom', model, endpoint: 'http://127.0.0.1:11434/v1' });
+    setError('');
+    setStep(2);
+  }, []);
 
   useLayoutEffect(() => {
     const el = dialog.current;
@@ -66,6 +74,7 @@ function Wizard({ initial, onClose }) {
     const selected = available.find(item => item.id === (imported?.provider || setup.provider)) || available[0];
     if (!selected) return;
     setKind(method);
+    setManual(false);
     setDraft({ ...modelDraft(selected, setup, chat), ...imported });
     go(1);
   }
@@ -81,6 +90,7 @@ function Wizard({ initial, onClose }) {
         if (!match || !validModel(result.model)) return setError('Those IDs are unavailable here. Choose a supported provider instead.');
         choose(match.kind, { provider: match.id, model: result.model });
       } else if (action === 'setup.codex' || action === 'setup.key') {
+        if (action === 'setup.codex') resetCodex();
         // The refreshed native snapshot may commit on a later React render.
         // Never enable Save from the action result alone.
         go(2);
@@ -110,7 +120,7 @@ function Wizard({ initial, onClose }) {
     <div className="tour-grid">
       <aside>
         <div className="tour-brand"><img src={logo} alt="" />Devtonic</div>
-        <ol>{['Welcome', local && step ? 'Server' : 'Account', 'Model'].map((label, i) =>
+        <ol>{['Welcome', local && step ? 'Library' : 'Account', 'Model'].map((label, i) =>
           <li key={i} aria-current={i === step ? 'step' : undefined} className={step > i ? 'done' : ''}>
             <span>{step > i ? <Check size={14} /> : i + 1}</span>{label}
           </li>)}</ol>
@@ -135,9 +145,14 @@ function Wizard({ initial, onClose }) {
             <progress aria-label="Waiting for ChatGPT sign-in" />
             <p>Return here when you’re done. Devtonic will wait for the browser to finish.</p>
           </div> : local ? <>
-            <p>Start an OpenAI-compatible server on this computer, then enter its address. No API key is needed.</p>
-            <EndpointField value={draft.endpoint} disabled={disabled} onChange={endpoint => setDraft({ ...draft, endpoint })} />
-            <p>For example, Ollama typically uses port 11434. Devtonic does not start or download models.</p>
+            <div className="local-tabs" role="group" aria-label="Local model source">
+              <button data-action="library" aria-pressed={!manual} onClick={() => setManual(false)}>Ollama library</button>
+              <button data-action="manual" aria-pressed={manual} onClick={() => setManual(true)}>Custom server</button>
+            </div>
+            {manual ? <>
+              <p>Enter the address of your own OpenAI-compatible server. No API key is needed.</p>
+              <EndpointField value={draft.endpoint} disabled={disabled} onChange={endpoint => setDraft({ ...draft, endpoint })} />
+            </> : <LocalModels disabled={disabled} onReady={loaded} />}
           </> : <>
             <p>{codex ? 'Sign in through your system browser with a ChatGPT account that includes Codex. This is separate from OpenAI API billing.'
               : 'Select a provider. Enter the key only in the masked system dialog, never in Chat.'}</p>
@@ -156,7 +171,8 @@ function Wizard({ initial, onClose }) {
           {step === 2 && <>
             <p className="tour-provider">{entry?.label} · {local ? draft.endpoint : ready ? codex ? 'Sign-in saved' : 'Key saved · not verified' : 'Waiting for connection'}</p>
             <ModelField entry={entry} value={draft.model} disabled={disabled} onChange={model => setDraft({ ...draft, model })} />
-            <p>{local ? 'Use the exact ID of a model available on your server.' : 'Choose a built-in suggestion or type a public model ID your account can use.'}</p>
+            <p>{local ? manual ? 'Use the exact ID of a model available on your server.' : 'Ollama loaded the selected model. Confirm your choice below.'
+              : 'Open the list for current suggestions or type an exact model ID. Access depends on your account.'}</p>
             <p>Saving sets the default for <strong>{setup.profile}</strong> and applies it to this chat. No message is sent.{!!chat.turn && ' Changing models starts a new session but keeps your transcript.'}</p>
           </>}
         </div>
@@ -167,7 +183,7 @@ function Wizard({ initial, onClose }) {
             {!!step && <button data-action="back" disabled={!!busy} onClick={() => go(step - 1)}><ArrowLeft size={14} />Back</button>}
             {!firstRun && <button data-action="cancel" disabled={!!busy} onClick={onClose}>Cancel</button>}
             {!step && firstRun && <button data-action="skip" disabled={disabled} onClick={() => run('setup.skip')}>Continue offline</button>}
-            {step === 1 && (local || ready) && <button className="primary" data-action="next" disabled={disabled || (local && !validEndpoint(draft.endpoint))}
+            {step === 1 && (local ? manual : ready) && <button className="primary" data-action="next" disabled={disabled || (local && !validEndpoint(draft.endpoint))}
               onClick={() => go(2)}>Choose model <ArrowRight size={14} /></button>}
             {step === 2 && <>
               {!firstRun && route && (route.model !== chat.model || route.provider !== chat.provider) &&

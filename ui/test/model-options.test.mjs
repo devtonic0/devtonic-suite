@@ -27,6 +27,41 @@ test('only one offline catalog load across consumers; failure is retryable, unsu
   unsubscribe();
 });
 
+test('refresh is shared and cached, honours route boundaries and keeps the last result on failure', async () => {
+  const catalog = createCatalog();
+  const calls = [];
+  const call = async (name, args) => {
+    if (name === 'setup.catalog') return [api, local, codex];
+    assert.equal(name, 'setup.refresh');
+    calls.push(args);
+    if (calls.length === 3) throw Error('Offline');
+    return { example: ['new', 'alpha'], custom: ['remote'], 'openai-codex': ['account', 'demo'] };
+  };
+  await catalog.load(call);
+  await Promise.all([catalog.refresh(call, 'public'), catalog.refresh(call, 'public')]);
+  await catalog.refresh(call, 'public');
+  const rows = () => catalog.getSnapshot().entries.map(item => item.models);
+  assert.deepEqual(rows(), [['new', 'alpha', 'beta'], [], ['demo']]);
+  await catalog.refresh(call, 'codex');
+  assert.deepEqual(rows()[2], ['account', 'demo']);
+  await catalog.refresh(call, 'public', true);
+  assert.deepEqual(calls, [{ source: 'public' }, { source: 'codex' }, { source: 'public' }]);
+  assert.deepEqual(rows()[0], ['new', 'alpha', 'beta']);
+  assert.equal(catalog.getSnapshot().public.error, 'Offline');
+});
+
+test('reconnecting Codex drops previous discoveries and rejects late results without touching other providers', async () => {
+  const catalog = createCatalog();
+  await catalog.load(async () => [api, codex]);
+  await catalog.refresh(async () => ({ 'openai-codex': ['private-choice'] }), 'codex');
+  let finish;
+  const slow = catalog.refresh(() => new Promise(resolve => { finish = resolve; }), 'codex', true);
+  catalog.resetCodex();
+  finish({ 'openai-codex': ['stale'] });
+  await slow;
+  assert.deepEqual(catalog.getSnapshot().entries, [api, codex]);
+});
+
 test('saved and current models stay selectable, scoped to their provider even with no catalog models', () => {
   assert.deepEqual(modelOptions(api, setup, chat), ['saved', 'current', 'alpha', 'beta']);
   assert.deepEqual(modelOptions(local, setup, chat), []);

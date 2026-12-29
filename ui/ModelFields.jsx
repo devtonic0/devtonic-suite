@@ -1,10 +1,11 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, RefreshCw } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import { connected, createCatalog, idText, modelOptions, validEndpoint, validModel } from './model-options.mjs';
 import './setup.css';
 
 const catalog = createCatalog();
+export const resetCodex = catalog.resetCodex;
 export function useCatalog() {
   const { call } = useStudio();
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot);
@@ -30,7 +31,7 @@ export function modelDraft(entry, setup, chat) {
 
 // Expand in the scroll area, not a portal: dock panes clip overlays and native
 // modal dialogs make content outside the dialog inert. Focus stays on the input.
-function Combo({ label, options, value, onChange, disabled, custom = false }) {
+function Combo({ label, options, value, onChange, disabled, custom = false, onOpen, revision }) {
   const id = useId();
   const input = useRef(null);
   const active = useRef(null);
@@ -41,6 +42,9 @@ function Combo({ label, options, value, onChange, disabled, custom = false }) {
   const selected = options.find(item => item.id === value);
   const matches = query ? options.filter(item => `${item.label} ${item.id}`.toLowerCase().includes(query.toLowerCase())) : options;
   const open = expanded && !disabled;
+  useEffect(() => { if (open) onOpen?.(); }, [open, onOpen]);
+  // An arriving list must not shift a highlighted row under the Enter key.
+  useEffect(() => { setIndex(-1); }, [revision]);
   const current = open && matches[index];
   const warning = invalid ? 'Use public IDs only, not keys or URLs.' : custom && value && !validModel(value) ? 'Complete the model ID.' : '';
   useEffect(() => { active.current?.scrollIntoView({ block: 'nearest' }); }, [index, open]);
@@ -117,10 +121,22 @@ export function ProviderField({ entries, value, disabled, onChange }) {
 }
 
 export function ModelField({ entry, value, disabled, onChange }) {
-  const { state: { setup, chat } } = useStudio();
+  const { state: { setup, chat }, call } = useStudio();
+  const source = entry?.kind === 'key' ? 'public' : entry?.kind === 'codex' && setup.codex ? 'codex' : null;
+  const status = useCatalog()[source];
+  const refresh = React.useCallback(() => { if (source) catalog.refresh(call, source); }, [call, source]);
   const options = modelOptions(entry, setup, chat).map(id => ({ id, label: id,
     detail: entry.id === setup.provider && id === setup.model ? 'Default' : entry.id === chat.provider && id === chat.model ? 'In use' : '' }));
-  return <Combo key={entry?.id} label="Model ID" options={options} value={value} disabled={disabled || !entry} onChange={onChange} custom />;
+  return <>
+    <Combo key={entry?.id} label="Model ID" options={options} value={value} disabled={disabled || !entry}
+      revision={entry?.models} onOpen={refresh} onChange={onChange} custom />
+    {source && <div className="model-refresh">
+      <span role="status">{status.error || (status.loading ? 'Checking models…' :
+        `${source === 'codex' ? 'ChatGPT account' : 'models.dev'} · ${status.updated ? 'Refreshed ' + new Date(status.updated).toLocaleTimeString() : 'Refreshes when opened'}`)}</span>
+      <button type="button" className="tb-btn" data-action="refresh-models" disabled={disabled || status.loading}
+        onClick={() => catalog.refresh(call, source, true)}><RefreshCw size={13} />Refresh models</button>
+    </div>}
+  </>;
 }
 
 export function EndpointField({ value, disabled, onChange }) {

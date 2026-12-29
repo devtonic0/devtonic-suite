@@ -13,7 +13,9 @@ from urllib.parse import urlsplit
 
 from .desktop_actions import open_action, valid_action
 from .home import current_profile, notify_started, startup_signal
+from .local_models import Library
 from .profile import agent_revision
+from .project import ProjectError
 from .setup import Setup
 from .studio import Studio, decode, local_page, public_error
 from .updates import Updater
@@ -21,21 +23,35 @@ from .updates import Updater
 
 class Worker:
     """Serialize project/session actions away from the GUI. Never block it on model I/O."""
-    def __init__(self, studio, deliver, updates):
+    def __init__(self, studio, deliver, updates, confirm=None):
         self.studio = studio
         self.deliver = deliver
         self.updates = updates
+        self.library = Library()
+        self.confirm = confirm
+        self.lookups = {}
         self.jobs = Queue()
         self.thread = Thread(target=self.run, name='workspace', daemon=True)
         self.thread.start()
 
-    def prices(self, request, insights):
-        try:
-            data = insights.find_prices()
-        except Exception as error:
-            self.deliver(id=request.id, error=public_error(error))
-        else:
-            self.deliver(id=request.id, data=data)
+    def background(self, request, function, *args):
+        # Only this worker creates jobs. Network reads must not hold up chat,
+        # Stop, folder changes, or closing a window with no unsaved work.
+        key = request.name, request.args.get('source')
+        previous = self.lookups.get(key)
+        if request.name != 'usage.prices' and previous and previous.is_alive():
+            raise ProjectError('A model lookup is already running. Please try again shortly.')
+
+        def lookup():
+            try:
+                data = function(*args)
+            except Exception as error:
+                self.deliver(id=request.id, error=public_error(error))
+            else:
+                self.deliver(id=request.id, data=data)
+
+        self.lookups[key] = Thread(target=lookup, daemon=True)
+        self.lookups[key].start()
 
     def run(self):
         studio = self.studio
@@ -45,6 +61,7 @@ class Worker:
             except Empty:
                 job = ()
             if job is None:
+                self.library.cancel()
                 studio.chat.close()
                 return
             if job:
@@ -57,8 +74,22 @@ class Worker:
                     elif request.name == 'app.updates':
                         reply['data'] = self.updates.action(request.args['action'])
                     elif request.name == 'usage.prices' and not request.args:
-                        Thread(target=self.prices, args=(request, studio.insights), daemon=True).start()
+                        self.background(request, studio.insights.find_prices)
                         continue
+                    elif request.name == 'setup.refresh':
+                        self.background(request, studio.setup.refresh, request.args['source'])
+                        continue
+                    elif request.name == 'local.list':
+                        self.background(request, self.library.list)
+                        continue
+                    elif request.name == 'local.status':
+                        reply['data'] = self.library.status()
+                    elif request.name == 'local.cancel':
+                        reply['data'] = self.library.cancel(request.args['job'])
+                    elif request.name in ('local.start', 'local.pull', 'local.run'):
+                        if studio.chat.blocked or studio.review.state(studio.chat)['locked']:
+                            raise ProjectError('Finish the current turn, queue or review before loading a model.')
+                        reply['data'] = self.library.begin(request.name[6:], request.args.get('model', ''), self.confirm)
                     else:
                         reply['data'] = studio.handle(request.epoch, request.name, request.args)
                 except Exception as error:
@@ -115,7 +146,7 @@ class Desktop:
         if not view.AddScriptMessageHandler('suite'):
             frame.Destroy()
             raise RuntimeError('Native messaging unavailable')
-        self.worker = Worker(studio, self.deliver, self.updates)
+        self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model)
         frame.Bind(wx.EVT_CLOSE, self.close)
         frame.Show()
         view.LoadURL(self.entry.as_uri())
@@ -172,6 +203,15 @@ class Desktop:
 
         self.wx.CallAfter(run)
         return result.result()
+
+    def confirm_model(self, text):
+        def prompt():
+            self.modal = True
+            try:
+                return self.confirm(text)
+            finally:
+                self.modal = False
+        return self._native(prompt)
 
     def ask_key(self, label):
         def prompt():
@@ -235,7 +275,9 @@ class Desktop:
                 self.setup.cancel.set()
             self.reply(id=request.id, data=self.signing_in is not None)
             return
-        if self.signing_in is not None or (name.startswith('setup.') and name != 'setup.catalog' and self.writing):
+        if self.signing_in is not None or (self.writing and (
+                name.startswith('setup.') and name not in ('setup.catalog', 'setup.refresh')
+                or name in ('local.start', 'local.pull', 'local.run'))):
             self.reply(id=request.id, error='Finish the current action first.')
             return
         if valid_action(name, args):
@@ -277,7 +319,7 @@ class Desktop:
                     path = Path(picker.GetPath())
             finally:
                 self.modal = False
-        if name != 'usage.prices':
+        if name not in ('usage.prices', 'setup.refresh', 'local.list', 'local.status'):
             self.pending.add(request.id)
         self.worker.jobs.put((request, path))
 

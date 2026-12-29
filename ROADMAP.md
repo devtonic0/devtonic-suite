@@ -8,7 +8,8 @@ The first milestone is an installable developer preview. A working chat window a
 - [x] Verify a two-turn conversation against the packaged in-process [Agent adapter](https://github.com/devtonic0/devtonic-agent) without a CLI or external daemon. The Linux installed-copy test also checks Stop, a follow-up and a project change with a loopback provider.
 - [x] Build and launch the [native installers](docs/packaging.md) from clean runners: Linux x64 DEB, Windows x64 Setup and macOS arm64 DMG. Each [installed copy](https://github.com/devtonic0/devtonic-suite/actions/runs/52141265896) passed the bundled runtime smoke before artifact upload. These previews are unsigned.
 - [x] Provide first-run provider discovery and a safe handoff for unconfigured profiles. Keep credentials out of the prompt and logs.
-  - The desktop wizard supports offline use, local models, a native API key prompt and separate ChatGPT / Codex sign-in. Searchable model IDs come from the bundled catalog. The installed probe sets up a disposable local profile; it does not verify live accounts.
+  - The desktop wizard supports offline use, local models, a native API key prompt and separate ChatGPT / Codex sign-in. Searchable model IDs combine offline suggestions with public and account-specific discovery. The installed probe sets up a disposable local profile; it does not verify live accounts.
+- [x] Recommend local models from machine resources, confirm Ollama downloads, show progress and load a model before saving the route.
 
 ## Workspace
 

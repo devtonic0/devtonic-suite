@@ -23,13 +23,13 @@ function supported(entry) {
   return entry.kind === 'key';
 }
 
-// Only the embedded public catalog is shared for the life of this webview. Account
-// state stays in the native snapshot; reopening a panel never reuses old credentials.
+// One shared picker per profile window. No account IDs are written to web storage.
 export function createCatalog() {
   const listeners = new Set();
-  let snapshot = { entries: [], loading: false, error: '' };
-  function publish(entries, loading, error = '') {
-    snapshot = { entries, loading, error };
+  let bundled = [];
+  let snapshot = { entries: [], loading: false, error: '', public: {}, codex: {} };
+  function publish(changes) {
+    snapshot = { ...snapshot, ...changes };
     listeners.forEach(listener => listener());
   }
   return {
@@ -40,14 +40,37 @@ export function createCatalog() {
     },
     async load(call) {
       if (snapshot.loading || snapshot.entries.length) return;
-      publish([], true);
+      publish({ loading: true, error: '' });
       try {
         const entries = (await call('setup.catalog')).filter(supported);
         if (!entries.length) throw Error('No supported providers in the embedded catalog.');
-        publish(entries, false);
+        bundled = entries;
+        publish({ entries, loading: false });
       } catch (error) {
-        publish([], false, error.message);
+        publish({ loading: false, error: error.message });
       }
+    },
+    async refresh(call, source, force = false) {
+      const current = snapshot[source];
+      if (!bundled.length || current.loading || (!force && Date.now() < current.retryAfter)) return;
+      const request = { loading: true };
+      publish({ [source]: request });
+      try {
+        const updates = await call('setup.refresh', { source });
+        if (snapshot[source] !== request) return;
+        const entries = snapshot.entries.map((entry, i) => {
+          if (entry.kind !== (source === 'codex' ? 'codex' : 'key')) return entry;
+          const ids = updates[entry.id]?.filter(validModel);
+          if (!ids?.length) return entry;
+          return { ...entry, models: [...new Set([...ids, ...bundled[i].models])] };
+        });
+        publish({ entries, [source]: { updated: Date.now(), retryAfter: Date.now() + 3600_000 } });
+      } catch (error) {
+        if (snapshot[source] === request) publish({ [source]: { error: error.message, retryAfter: Date.now() + 60_000 } });
+      }
+    },
+    resetCodex() {
+      publish({ codex: {}, entries: snapshot.entries.map((entry, i) => entry.kind === 'codex' ? bundled[i] : entry) });
     },
   };
 }

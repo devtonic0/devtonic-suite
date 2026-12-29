@@ -1,12 +1,12 @@
 ## Devtonic Suite developer preview
 
-**Ask first** lets a project chat request access as it works. Review what you share, file diffs, commands and output in the native prompts. Only run commands in trusted projects: they run as your OS user. Choose **Chat only** to disable project tools.
+**Ask first** lets a project chat request access as it works. Review what you share, file diffs, commands and output in Suite’s review panel. Only run commands in trusted projects: they run as your OS user. Choose **Chat only** to disable project tools.
 
 **Workspaces** can remember your chats, drafts, panes, file and cursor locally. Use **New window** for a parallel session. Review saved context before including it in a new prompt. Queued work and approvals never restart. **Gmail** and **Google Calendar** share a separate sign-in; see [Google setup](https://github.com/devtonic0/devtonic-suite/blob/main/docs/google-workspace.md).
 
 Open the same project folder you use in Devtonic Desktop. **Mission** reads `devtonic.config.json` for phases, architecture and features. Save shared tasks in **Progress** and Markdown in **Notes**. **History → Link Electron history** is optional, read-only and scoped to the matching project. Linking doesn't sign you in or send old chats to a model.
 
-Use **Config** for task planning, personalities and opt-in Auto model selection. **F9** shows the current checklist. **F10** opens Browser controls on supported systems. Enter requested project variables only in the native masked dialog, not in chat. Protected variable writes are currently Linux-only.
+Use **Config** for task planning, personalities and opt-in Auto model selection. **F9** shows the current checklist. **F10** opens Browser controls on supported systems. Enter requested project variables only in Suite’s masked field, not in chat. Protected variable writes are currently Linux-only.
 
 Inspect local Git changes with F8. Rename or find a chat, edit and reorder waiting prompts, and follow the active turn in Agents. Search and focus the project Map, write Markdown beside its preview in Notes, or open a system terminal at the project folder. Git is read-only and requires a local Git installation.
 

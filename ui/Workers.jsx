@@ -97,7 +97,7 @@ function Launch({ busy, error }) {
           disabled={disabled || stale || steps.some(text => !text.trim())} onClick={() => reviewChain(false)}>Review chain</button>
       </div>
     </div>
-    <p>Nothing starts until you approve a native prompt. Keep this window open for edits and commands. Closing a tab does not stop a worker.</p>
+    <p>Nothing starts until you approve the chain in Suite. Keep this window open for edits and commands. Closing a tab does not stop a worker.</p>
   </section>;
 }
 

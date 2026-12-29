@@ -10,6 +10,10 @@ The companion shares one Suite window’s **active chat**. Switching chats on th
 
 The Home Screen app keeps the link **in memory only**. Switching apps hides the workspace, disconnects and requests fresh state on return. Reloading, closing or iOS evicting the app loses the link. If the computer still shows a linked phone, choose **Unlink phone** there before creating another invitation. Safari cannot block screenshots or guarantee that iOS hides app-switcher snapshots. Use the native app when those protections matter.
 
+Once linked, tap the **menu** at the top left to open Chat, History, Agents, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
+
+![Chat before and after moving the bottom tabs into the side menu](../docs/images/phone-navigation.png)
+
 ## Build the Home Screen app
 
 From `mobile/` with Node 22.24, run `npm ci --ignore-scripts`, `npm test`, then `npm run build:web`. Serve **only** `dist/phone/` at a trusted HTTPS URL ending in `/`. The manifest and service worker use relative paths. Only the static shell is cached. Pairing and chat need a network connection. Set the relay’s `COMPANION_ORIGIN` to the exact HTTPS **origin** (no path). Use a dedicated origin for private deployments. Do not host untrusted content there. The manual **Phone Home Screen preview** workflow publishes only the built site from `main`, not the desktop or relay.
@@ -21,7 +25,7 @@ Use Node 22.24 or a compatible release in `package.json`. This Expo SDK 58 app n
 ```sh
 npm ci --ignore-scripts
 npm test                              # Node wire/session tests + Jest native interaction tests
-npm run test:web                      # Offline composer interaction test in installed Google Chrome
+npm run test:web                      # Offline navigation, touch, viewport and composer tests in installed Chrome
 npm run export                        # iOS + Android Hermes bundles in ignored dist/
 npm run android                       # Android Studio / JDK, emulator or authorized phone
 npm run ios                           # macOS, Xcode and CocoaPods

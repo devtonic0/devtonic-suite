@@ -11,7 +11,7 @@ from threading import Thread
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from . import project_env
+from . import project_env, sheets
 from .access_controls import AccessControls, valid_request as access_request
 from .browser import Browser
 from .desktop_actions import open_action, valid_action
@@ -205,7 +205,8 @@ class Desktop(AccessControls):
         frame.Centre()
         if sys.platform != 'darwin':
             frame.SetIcon(wx.Icon(str(root / 'suite.png'), wx.BITMAP_TYPE_PNG))
-        self.view = view = html.WebView.New(frame, backend=backend)
+        self.view = view = sheets.workspace(wx, frame, lambda parent: html.WebView.New(parent, backend=backend),
+                                            lambda active: self.send('showReviewBackdrop', active))
         view.EnableHistory(False)
         view.EnableAccessToDevTools(False)
         view.EnableBrowserAcceleratorKeys(False)
@@ -257,8 +258,13 @@ class Desktop(AccessControls):
         if self.closed:
             return
         if reply.get('envError'):
-            self.wx.MessageBox('Could not open the project variable editor. Try Secrets.',
-                               'Devtonic Suite', self.wx.OK | self.wx.ICON_WARNING, self.frame)
+            if not self.modal:
+                self.modal = True
+                try:
+                    sheets.notice(self.wx, self.frame, 'Could not open the variable editor',
+                                  'Open Secrets to review the file and try again.')
+                finally:
+                    self.modal = False
             return
         self.pending.discard(reply.get('id'))
         self._pending_views.discard(reply.get('id'))
@@ -279,10 +285,7 @@ class Desktop(AccessControls):
             self.view.Enable(True)
 
     def confirm(self, text):
-        wx = self.wx
-        with wx.MessageDialog(self.frame, text, 'Devtonic Suite',
-                              wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION) as dialog:
-            return dialog.ShowModal() == wx.ID_YES
+        return sheets.confirm(self.wx, self.frame, text)
 
     def _native(self, action):
         # Invoked only by host workers. No secret or authorization URL
@@ -295,46 +298,14 @@ class Desktop(AccessControls):
             except ProjectError as exc:
                 result.set_exception(exc)
             except Exception:
-                result.set_exception(RuntimeError('Native dialog unavailable.'))
+                result.set_exception(RuntimeError('Review panel unavailable.'))
 
         self.wx.CallAfter(run)
         return result.result()
 
     def decision(self, title, description, allow, *, always=None):
         """A native, deny-by-default decision. No renderer method can grant it."""
-        wx = self.wx
-        if '\x00' in description or not description:
-            return False
-        with wx.Dialog(self.frame, title='Devtonic Suite · ' + title,
-                       style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER) as dialog:
-            area = wx.GetClientDisplayRect()
-            size = dialog.FromDIP((740, 510))
-            dialog.SetSize(min(size.width, area.width), min(size.height, area.height))
-            body = wx.BoxSizer(wx.VERTICAL)
-            body.Add(wx.StaticText(dialog, label=title), 0, wx.ALL, 14)
-            preview = wx.TextCtrl(dialog, value=description, style=wx.TE_MULTILINE | wx.TE_READONLY)
-            preview.SetInsertionPoint(0)
-            preview.ShowPosition(0)
-            body.Add(preview, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
-            buttons = wx.BoxSizer(wx.HORIZONTAL)
-            deny = wx.Button(dialog, wx.ID_CANCEL, 'Decline')
-            accept = wx.Button(dialog, wx.ID_OK, allow)
-            buttons.Add(deny, 0, wx.RIGHT, 10)
-            buttons.Add(accept)
-            if always:
-                remember = wx.Button(dialog, wx.ID_YES, always)
-                remember.Bind(wx.EVT_BUTTON, lambda _: dialog.EndModal(wx.ID_YES))
-                buttons.Add(remember, 0, wx.LEFT, 10)
-            body.Add(buttons, 0, wx.ALIGN_RIGHT | wx.ALL, 14)
-            dialog.SetSizer(body)
-            dialog.SetEscapeId(wx.ID_CANCEL)
-            deny.SetDefault()
-            deny.SetFocus()
-            dialog.CentreOnParent()
-            answer = dialog.ShowModal()
-            if always and answer == wx.ID_YES:
-                return 'always'
-            return answer == wx.ID_OK
+        return sheets.decision(self.wx, self.frame, title, description, allow, always=always)
 
     def _exclusive(self, action):
         def prompt():
@@ -378,7 +349,8 @@ class Desktop(AccessControls):
         return result.result()
 
     def confirm_google(self, text):
-        return self._exclusive(lambda: self.decision('Confirm Google action', text, 'Confirm'))
+        return self._exclusive(lambda: sheets.decision(self.wx, self.frame, 'Confirm Google action', text,
+                                                       'Confirm', section='Google Workspace'))
 
     def pick_google_client(self):
         def pick():
@@ -413,14 +385,14 @@ class Desktop(AccessControls):
 
     def ask_key(self, label):
         def prompt():
-            wx = self.wx
+            if self.modal:
+                return None
             self.modal = True
             try:
-                text = (f'{label} API key for “{current_profile()}”\n\n'
-                        'Saved in this Devtonic profile on this computer.\n'
-                        'This replaces the previous key for this provider.')
-                with wx.PasswordEntryDialog(self.frame, text, 'Devtonic Suite · API key') as dialog:
-                    return dialog.GetValue() if dialog.ShowModal() == wx.ID_OK else None
+                return sheets.entry(self.wx, self.frame, 'Settings  /  Connections', f'Connect {label}',
+                                    f'Save a key for the “{current_profile()}” profile on this computer. '
+                                    'This replaces any previous key for this provider.',
+                                    'API key', 'Save key', masked=True)
             finally:
                 self.modal = False
         return self._native(prompt)
@@ -670,8 +642,7 @@ def launch(root):
     # decide whether to participate in the installation-wide window lock.
     lease = register(root)
     if lease.file is None:
-        wx.MessageBox('Suite may be updating. Try again after installation or check the installation permissions.',
-                      'Devtonic Suite', wx.OK | wx.ICON_INFORMATION)
+        sheets.updating(wx)
         return
     updates = None
     try:

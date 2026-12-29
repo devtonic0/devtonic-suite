@@ -95,7 +95,7 @@ export function Help() {
     <h2>Workspace</h2>
     <p>Drag a sidebar item or tab to split a pane. Drag the dotted handle to move an entire pane. Use the arrows in the corner to maximize or restore it.</p>
     <p>When you open a folder, choose whether to remember it. <button onClick={() => open('workspaces')}>Workspaces</button> restores saved chats, drafts, layout and editor position. Open a new window to run another session while this one works. Review saved context before sharing it again.</p>
-    <p>Connect <button onClick={() => open('gmail')}>Gmail</button> and <button onClick={() => open('calendar')}>Google Calendar</button> from either panel. Mail and events are separate from Chat. Review the native confirmation before sending a message or creating an event.</p>
+    <p>Connect <button onClick={() => open('gmail')}>Gmail</button> and <button onClick={() => open('calendar')}>Google Calendar</button> from either panel. Mail and events are separate from Chat. Check the details in Suite before sending a message or creating an event.</p>
     <h3>Project tools</h3>
     <p><strong>Ask first</strong> offers one-time access or <strong>Always allow</strong> for a specific folder, profile and model. Edits, reads, exact commands, output and saved history are separate decisions. Forget rules or manage Full access in <button onClick={() => open('settings')}>Settings</button>. Commands run as you, not in a sandbox. Stop cannot undo completed work.</p>
     <p>Choose <strong>Chat only</strong> to turn project tools off. Use Review for a separate, one-time file selection and prompt preview.</p>
@@ -106,7 +106,7 @@ export function Help() {
     <p>Search or rename open conversations in Chat. Edit or reorder waiting messages before resuming a paused queue. Use / to search the current Map and Escape to go back.</p>
     <p><button onClick={() => open('plan')}>Tasks</button> shows the current model’s checklist. Move unfinished items into Notes without sending them. Progress is the separate saved backlog.</p>
     <p><button onClick={() => open('browser')}>Browser</button> opens an isolated preview window. Ordinary links still use the system browser.</p>
-    <p>Enter project variables only in a masked native dialog. <button onClick={() => open('secrets')}>Secrets</button> can reopen a request. The value is not sent back to chat. Resume any paused queue yourself.</p>
+    <p>Enter project variables only in Suite’s masked field. <button onClick={() => open('secrets')}>Secrets</button> can reopen a request. The value is not sent back to chat. Resume any paused queue yourself.</p>
     <h3>Profiles and models</h3>
     <p><button onClick={() => window.dispatchEvent(new Event('studio:setup'))}>Set up a connection</button> with ChatGPT / Codex, an API key or a local model. You can edit files without an account.</p>
     <p>Use <button onClick={() => open('settings')}>Settings</button> to change models or open another profile. Each profile has its own sign-ins, defaults and usage under ~/.devtonic. Profiles open in separate windows.</p>

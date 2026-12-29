@@ -294,40 +294,23 @@ def _save(edit, value):
 def _dialog(frame, project, key, target):
     edit = _snapshot(project, target, key)
     import wx
+    from .sheets import sheet
 
-    with wx.Dialog(frame, title='Devtonic Suite · Project variable') as dialog:
-        layout = wx.BoxSizer(wx.VERTICAL)
-        width = dialog.FromDIP(460)
-
-        def add(control, space=8):
-            layout.Add(control, 0, wx.EXPAND | wx.TOP, dialog.FromDIP(space))
-            return control
-
-        def label(text):
-            item = add(wx.StaticText(dialog, label=text))
-            item.Wrap(width)
-            return item
-
-        heading = label(fill(key, width=36))
-        heading.SetFont(heading.GetFont().Bold())
+    with sheet(wx, frame, 'Secrets  /  Project variable', fill(key, width=26)) as review:
         purpose = {'TOKEN': 'an authentication token', 'KEY': 'a key', 'PASSWORD': 'a password',
                    'URL': 'a URL', 'SECRET': 'a secret'}.get(key.split('_')[-1], 'a setting')
-        label(f'Purpose: provide {purpose} to programs that load this file. Only save it if you trust this project.')
-        label('Project file')
-        choice = add(wx.Choice(dialog, choices=_TARGETS), 4)
+        review.label(f'Provide {purpose} to programs that load this file. Only save it if you trust this project.')
+        review.label('Project file', tone='ink', bold=True)
+        choice = review.add(wx.Choice(review.body, choices=_TARGETS), gap=6)
         choice.SetStringSelection(target)
-        path = add(wx.TextCtrl(dialog, size=dialog.FromDIP((460, 66)),
-                               style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_CHARWRAP))
-        path.SetName('Absolute destination')
-        status = label('')
-        value_label = label('New value')
-        secret = add(wx.TextCtrl(dialog, style=wx.TE_PASSWORD), 4)
-        secret.SetName('New value')
-        label('Saved as plain text, owner only. The value is not shared with the agent or stored in Chat. '
-              'Keep this file out of version control.')
-        add(dialog.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 16)
-        save = dialog.FindWindow(wx.ID_OK)
-        dialog.FindWindow(wx.ID_CANCEL).SetDefault()
+        path = review.preview('', name='Absolute destination', height=48)
+        status = review.label('')
+        value_label = review.label('New value', tone='ink', bold=True)
+        secret = review.field('New value', masked=True)
+        review.label('Saved as plain text, owner only. The value is not shared with the agent or stored in Chat. '
+                     'Keep this file out of version control.')
+        review.actions(accept='Replace value')
+        save = review.accept
 
         def display():
             path.ChangeValue(str(project.root / choice.GetStringSelection()))
@@ -340,9 +323,8 @@ def _dialog(frame, project, key, target):
                           'Create the file and add this variable.' if not edit.version else 'Add a new variable.')
                 status.SetLabelText(action)
                 save.SetLabelText('Replace value' if edit.replacing else 'Save value')
-            status.Wrap(width)
-            dialog.Layout()
-            dialog.Fit()
+            status.Wrap(review.inner)
+            review.refresh()
 
         def select(event):
             nonlocal edit
@@ -357,19 +339,14 @@ def _dialog(frame, project, key, target):
             valid = edit is not None and _valid_value(key, secret.GetValue())
             save.Enable(valid)
             value_label.SetLabelText('New value' if valid or secret.IsEmpty() else _INVALID)
-            value_label.Wrap(width)
-            dialog.Fit()
+            value_label.Wrap(review.inner)
+            review.refresh()
 
         choice.Bind(wx.EVT_CHOICE, select)
         secret.Bind(wx.EVT_TEXT, validate)
-        outer = wx.BoxSizer(wx.VERTICAL)
-        outer.Add(layout, 1, wx.ALL | wx.EXPAND, dialog.FromDIP(16))
-        dialog.SetSizer(outer)
         display()
-        dialog.CentreOnParent()
-        secret.SetFocus()
         try:
-            if dialog.ShowModal() != wx.ID_OK:
+            if review.run(secret) is not True:
                 return False
             if (not edit or edit.path.name != choice.GetStringSelection()
                     or str(edit.path) != path.GetValue()):
@@ -377,7 +354,8 @@ def _dialog(frame, project, key, target):
             _save(edit, secret.GetValue())
             return True
         finally:
-            secret.ChangeValue('')
+            if secret:
+                secret.ChangeValue('')
 
 
 def ask(frame, project, key, target) -> bool:

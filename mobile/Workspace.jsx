@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react';
-import { BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, Animated, BackHandler, Easing, Keyboard, KeyboardAvoidingView, Platform, Pressable,
+  ScrollView, StyleSheet, Switch, Text, TextInput, useAnimatedValue, View } from 'react-native';
+import Menu from 'lucide-react-native/icons/menu';
+import X from 'lucide-react-native/icons/x';
+import Folder from 'lucide-react-native/icons/folder';
 import MessageSquare from 'lucide-react-native/icons/message-square';
 import HistoryIcon from 'lucide-react-native/icons/history';
 import Bot from 'lucide-react-native/icons/bot';
 import Flag from 'lucide-react-native/icons/flag';
 import SettingsIcon from 'lucide-react-native/icons/settings';
-import Plus from 'lucide-react-native/icons/plus';
+import SquarePen from 'lucide-react-native/icons/square-pen';
 import Search from 'lucide-react-native/icons/search';
 import ChevronRight from 'lucide-react-native/icons/chevron-right';
 import Check from 'lucide-react-native/icons/check';
@@ -13,63 +17,142 @@ import Circle from 'lucide-react-native/icons/circle';
 import CircleCheck from 'lucide-react-native/icons/circle-check';
 import CircleDashed from 'lucide-react-native/icons/circle-dashed';
 import Square from 'lucide-react-native/icons/square';
-import { Button, Card, Detail, Heading, Label, Mark, Notice, UnlinkButton, common as c, useColors } from './ui';
+import { Button, Card, Detail, Heading, Label, Notice, UnlinkButton, common as c, useColors } from './ui';
 import { Chat } from './Chat';
 
-const tabs = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Mission: Flag, Settings: SettingsIcon };
+const sections = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Mission: Flag, Settings: SettingsIcon };
+const drawerWidth = 316;
 const titleFor = row => row?.name || 'Untitled chat';
+
+function focusButton(button) {
+  if (!button) return;
+  button.focus();
+  AccessibilityInfo.sendAccessibilityEvent(button, 'focus');
+}
+
+function HeaderButton({ label, ...props }) {
+  const p = useColors();
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} {...props}
+    style={({ pressed }) => [s.icon, pressed && { backgroundColor: p.tint }, props.disabled && { opacity: 0.45 }]}/>;
+}
+
+// Keep the drawer inside the protected safe area. A separate Android dialog can
+// blur the activity, which intentionally pauses the phone session.
+function Navigation({ workspace, windowLabel, tab, busy, visit, closing, setDrawer, closeButton }) {
+  const p = useColors();
+  const progress = useAnimatedValue(0);
+  const dismiss = () => setDrawer('closing');
+  useEffect(() => {
+    let animation, cancelled = false;
+    function slide(reduced) {
+      if (cancelled) return;
+      animation = Animated.timing(progress, {
+        toValue: closing ? 0 : 1, duration: reduced ? 0 : 220,
+        easing: Easing.bezier(0.2, 0.75, 0.25, 1), useNativeDriver: true,
+      });
+      animation.start(({ finished }) => {
+        if (cancelled || !finished) return;
+        if (closing) setDrawer('closed');
+        else focusButton(closeButton.current);
+      });
+    }
+    AccessibilityInfo.isReduceMotionEnabled().then(slide, () => slide(false));
+    return () => { cancelled = true; animation?.stop(); };
+  }, [closing, progress, setDrawer, closeButton]);
+  const translateX = useMemo(() => progress.interpolate({ inputRange: [0, 1], outputRange: [-drawerWidth, 0] }), [progress]);
+  return <View style={StyleSheet.absoluteFill} accessibilityViewIsModal onAccessibilityEscape={dismiss}
+    pointerEvents={closing ? 'none' : 'auto'} accessibilityElementsHidden={closing}
+    importantForAccessibility={closing ? 'no-hide-descendants' : 'auto'}>
+    <Pressable testID="navigation-backdrop" accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={dismiss}>
+      <Animated.View style={[c.flex, s.scrim, { opacity: progress }]}/>
+    </Pressable>
+    <Animated.View style={[s.drawer, { backgroundColor: p.panel, borderColor: p.line, transform: [{ translateX }] }]}>
+      <View style={[c.row, s.drawerHeader, { borderColor: p.line }]}>
+        <View style={[s.folder, { backgroundColor: p.tint }]}><Folder color={p.accent} size={20}/></View>
+        <View style={c.flex}>
+          <Text style={[c.label, s.drawerLabel, { color: p.dim }]}>Workspace{windowLabel}</Text>
+          <Text accessibilityRole="header" numberOfLines={1} style={[c.heading, { color: p.fg }]}>{workspace}</Text>
+        </View>
+        <HeaderButton ref={closeButton} label="Close navigation" onPress={dismiss} onAccessibilityEscape={dismiss}>
+          <X color={p.dim} size={21}/>
+        </HeaderButton>
+      </View>
+      <ScrollView contentContainerStyle={s.sections}>
+        {Object.entries(sections).map(([name, Icon]) => {
+          const selected = name === tab, running = name === 'Agents' && busy;
+          return <Pressable key={name} accessibilityRole="button" accessibilityLabel={name}
+            accessibilityState={{ selected, busy: running }} onAccessibilityEscape={dismiss}
+            onPress={() => { visit(name); dismiss(); }}
+            style={({ pressed }) => [c.row, s.section, (selected || pressed) && { backgroundColor: p.tint }]}>
+            <Icon color={selected ? p.ink : p.dim} size={21} strokeWidth={selected ? 2.25 : 1.75}/>
+            <Text style={[c.body, c.flex, { color: selected ? p.ink : p.fg, fontWeight: selected ? '600' : '500' }]}>{name}</Text>
+            {running && <View style={[s.dot, { backgroundColor: p.green }]}/>}
+          </Pressable>;
+        })}
+      </ScrollView>
+    </Animated.View>
+  </View>;
+}
 
 export function Workspace({ state, phone, options, setOptions }) {
   const p = useColors();
   const [tab, setTab] = useState('Chat');
-  const { chat, project, mission } = state.data;
+  const [drawer, setDrawer] = useState('closed');
+  const menuButton = useRef(null), closeButton = useRef(null);
+  const visible = drawer !== 'closed';
+  const { chat, project, slot, mission } = state.data;
+  const workspace = project || 'Linked workspace', windowLabel = slot > 1 ? ` · Window ${slot}` : '';
   const active = chat.chats.find(row => row.id === chat.id);
   const disabled = !!state.action;
   const switchingLocked = disabled || chat.busy || chat.queue > 0;
   useEffect(() => {
+    if (visible) return () => focusButton(menuButton.current);
+  }, [visible]);
+  useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (visible) { setDrawer('closing'); return true; }
       if (tab === 'Chat') return false;
       setTab('Chat');
       return true;
     });
     return () => back.remove();
-  }, [tab]);
+  }, [tab, visible]);
   function visit(name) { Keyboard.dismiss(); setTab(name); }
   async function changeChat(target) {
     if (target === chat.id || await phone.act(target == null ? 'new' : 'select', chat, target)) visit('Chat');
   }
-  return <KeyboardAvoidingView style={c.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <View style={[c.row, s.header, { borderColor: p.line }]}>
-      <Mark size={28}/>
-      <View style={c.flex}>
-        <View style={[c.row, { gap: 6 }]}>
-          <View style={[s.dot, { backgroundColor: p.green }]}/>
-          <Text numberOfLines={1} style={{ color: p.dim, fontSize: 12, flexShrink: 1 }}>{project || 'Linked workspace'}{state.data.slot > 1 ? ` · Window ${state.data.slot}` : ''}</Text>
+  return <KeyboardAvoidingView style={c.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    onKeyDown={({ nativeEvent }) => { if (visible && nativeEvent.key === 'Escape') setDrawer('closing'); }}>
+    <View style={c.flex} pointerEvents={visible ? 'none' : 'auto'} accessibilityElementsHidden={visible}
+      importantForAccessibility={visible ? 'no-hide-descendants' : 'auto'}
+      onClickCapture={visible ? event => event.stopPropagation() : undefined}
+      onFocus={visible ? () => { Keyboard.dismiss(); focusButton(closeButton.current); } : undefined}>
+      <View style={[c.row, s.header, { borderColor: p.line }]}>
+        <HeaderButton ref={menuButton} label="Open navigation" accessibilityState={{ expanded: visible }}
+          onPress={() => { Keyboard.dismiss(); setDrawer('open'); }}>
+          <Menu color={p.fg} size={24}/>
+        </HeaderButton>
+        <View style={c.flex}>
+          <Text accessibilityRole="header" numberOfLines={1} style={[s.title, { color: p.fg }]}>{tab === 'Chat' ? titleFor(active) : tab}</Text>
+          <View style={[c.row, { gap: 6 }]}>
+            <View style={[s.dot, { backgroundColor: p.green }]}/>
+            <Text numberOfLines={1} style={{ color: p.dim, fontSize: 12, flexShrink: 1 }}>{workspace}{windowLabel}</Text>
+          </View>
         </View>
-        <Text accessibilityRole="header" numberOfLines={1} style={[s.title, { color: p.fg }]}>{tab === 'Chat' ? titleFor(active) : tab}</Text>
+        {['Chat', 'History'].includes(tab) && <HeaderButton label="New chat" onPress={() => changeChat()} disabled={switchingLocked}>
+          <SquarePen color={p.accent} size={21}/>
+        </HeaderButton>}
       </View>
-      {['Chat', 'History'].includes(tab) && <Button title="New chat" icon={Plus} compact={tab === 'Chat'}
-        onPress={() => changeChat()} disabled={switchingLocked}/>}
+      {!!state.notice && <View style={{ marginHorizontal: 14, marginTop: 8 }}><Notice message={state.notice} dismiss={phone.dismiss}/></View>}
+      <View style={c.flex}>
+        {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
+        {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
+        {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
+        {tab === 'Mission' && <Mission mission={mission}/>}
+        {tab === 'Settings' && <Settings {...{ state, phone, options, setOptions }}/>}
+      </View>
     </View>
-    {!!state.notice && <View style={{ marginHorizontal: 14, marginTop: 8 }}><Notice message={state.notice} dismiss={phone.dismiss}/></View>}
-    <View style={c.flex}>
-      {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
-      {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
-      {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
-      {tab === 'Mission' && <Mission mission={mission}/>}
-      {tab === 'Settings' && <Settings {...{ state, phone, options, setOptions }}/>}
-    </View>
-    <View accessibilityRole="tablist" style={[s.tabs, { backgroundColor: p.panel, borderColor: p.line }]}>
-      {Object.entries(tabs).map(([name, Icon]) => {
-        const selected = name === tab, color = selected ? p.ink : p.dim;
-        return <Pressable key={name} accessibilityRole="tab" accessibilityLabel={name} accessibilityState={{ selected }}
-          onPress={() => visit(name)} style={({ pressed }) => [s.tab, (selected || pressed) && { backgroundColor: p.tint }]}>
-          <Icon color={color} size={21} strokeWidth={selected ? 2.25 : 1.75}/>
-          <Text numberOfLines={1} adjustsFontSizeToFit style={{ color, fontSize: 12, fontWeight: selected ? '600' : '400' }}>{name}</Text>
-          {name === 'Agents' && chat.busy && <View style={[s.dot, { position: 'absolute', top: 6, right: 10, backgroundColor: p.green }]}/>}
-        </Pressable>;
-      })}
-    </View>
+    {visible && <Navigation {...{ workspace, windowLabel, tab, visit, setDrawer, closeButton }} closing={drawer === 'closing'} busy={chat.busy}/>}
   </KeyboardAvoidingView>;
 }
 
@@ -198,11 +281,18 @@ function Settings({ state, phone, options, setOptions }) {
 }
 
 const s = StyleSheet.create({
-  header: { paddingHorizontal: 16, paddingVertical: 10, minHeight: 68, borderBottomWidth: 1 },
-  title: { fontSize: 20, letterSpacing: -0.4, fontWeight: '600', marginTop: 2 },
+  header: { paddingHorizontal: 10, paddingVertical: 6, gap: 9, borderBottomWidth: 1 },
+  title: { fontSize: 17, letterSpacing: -0.4, fontWeight: '600', marginBottom: 2 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  tabs: { flexDirection: 'row', paddingVertical: 7, paddingHorizontal: 6, gap: 3, borderTopWidth: 1 },
-  tab: { flex: 1, minHeight: 56, borderRadius: 13, paddingVertical: 7, gap: 4, alignItems: 'center', justifyContent: 'center' },
+  icon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  scrim: { backgroundColor: '#0608138c' },
+  drawer: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 52, maxWidth: drawerWidth, borderRightWidth: 1,
+    boxShadow: '8px 0 40px #0002' },
+  drawerHeader: { paddingVertical: 16, paddingLeft: 20, paddingRight: 12, borderBottomWidth: 1 },
+  drawerLabel: { marginBottom: 3, fontSize: 10, letterSpacing: 0.8 },
+  folder: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  sections: { paddingHorizontal: 12, paddingVertical: 16, gap: 5 },
+  section: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14, gap: 15 },
   chatRow: { paddingHorizontal: 14, paddingVertical: 15, borderWidth: 1, borderRadius: 14 },
   avatar: { alignItems: 'center', justifyContent: 'center', borderRadius: 14, width: 48, height: 48 },
   search: { paddingHorizontal: 12, borderWidth: 1, borderRadius: 13 },

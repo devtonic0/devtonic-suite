@@ -27,7 +27,8 @@ test('the Secrets panel offers only project targets and never collects values in
   assert.match(html, /\.env\.local/);
   assert.match(html, />\.env</);
   assert.match(html, /[Ss]how names/);
-  assert.match(html, /native|masked/i);
+  assert.match(html, /masked field in Suite/);
+  assert.doesNotMatch(html, /native window|system dialog/i);
   assert.match(html, /switch/i);
   assert.doesNotMatch(html, /fixture-transcript|<textarea|<input|\.env\.production/);
   assert.doesNotMatch(html, /<button[^>]*data-action="env-prompt"[^>]*disabled/);

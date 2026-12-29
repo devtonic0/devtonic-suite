@@ -1,5 +1,6 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { AccessibilityInfo, BackHandler, Keyboard } from 'react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Camera } from 'expo-camera';
 import { Companion } from '../App';
 import { createSession } from '../session.mjs';
@@ -27,6 +28,89 @@ async function mount(data, options) {
   return { phone, link };
 }
 const press = label => fireEvent.press(screen.getByLabelText(label));
+async function chooseSection(section) {
+  await press(section);
+  await screen.findByLabelText('Open navigation');
+}
+async function visit(section) {
+  await press('Open navigation');
+  await chooseSection(section);
+}
+afterEach(() => jest.restoreAllMocks());
+
+test('navigation exposes the five sections only in the drawer and blocks the underlying composer', async () => {
+  const { link } = await mount(snapshot);
+  const dismiss = jest.spyOn(Keyboard, 'dismiss');
+  const sections = ['Chat', 'History', 'Agents', 'Mission', 'Settings'];
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'Keep this draft');
+  const send = screen.getByLabelText('Send message');
+  expect(screen.getByText('Test workspace · Window 2')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Open navigation', expanded: false })).toBeEnabled();
+  expect(screen.queryAllByRole('tab', { includeHiddenElements: true })).toHaveLength(0);
+  for (const name of sections) expect(screen.queryByLabelText(name, { includeHiddenElements: true })).toBeNull();
+
+  await press('Open navigation');
+  expect(dismiss).toHaveBeenCalled();
+  expect(screen.getByRole('header', { name: 'Test workspace' })).toBeOnTheScreen();
+  expect(screen.getByText('Workspace · Window 2')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('New chat')).toBeNull();
+  expect(screen.queryByLabelText('Message')).toBeNull();
+  await fireEvent.press(send);
+  for (const name of sections) {
+    expect(screen.getByRole('button', { name, selected: name === 'Chat' })).toBeEnabled();
+  }
+  await chooseSection('History');
+  expect(screen.queryByLabelText('Close navigation', { includeHiddenElements: true })).toBeNull();
+  expect(screen.getByLabelText('Search chats')).toBeOnTheScreen();
+  await press('Open navigation');
+  expect(screen.getByRole('button', { name: 'History', selected: true })).toBeEnabled();
+  await chooseSection('Chat');
+  expect(screen.getByLabelText('Message').props.value).toBe('Keep this draft');
+  expect(link.request).not.toHaveBeenCalled();
+  expect(link.unlink).not.toHaveBeenCalled();
+});
+
+test('close, backdrop and escape dismiss navigation without resetting the screen or stranding focus', async () => {
+  const { link } = await mount(snapshot);
+  const expectFocus = label => waitFor(() => {
+    const [button, event] = AccessibilityInfo.sendAccessibilityEvent.mock.lastCall || [];
+    expect(event).toBe('focus');
+    expect(button.props.accessibilityLabel).toBe(label);
+  });
+  await visit('History');
+  await fireEvent.changeText(screen.getByLabelText('Search chats'), 'Second');
+  for (const dismiss of [
+    () => press('Close navigation'),
+    () => fireEvent.press(screen.getByTestId('navigation-backdrop')),
+    () => fireEvent(screen.getByLabelText('Close navigation'), 'accessibilityEscape'),
+    () => fireEvent(screen.getByLabelText('Close navigation'), 'keyDown', { nativeEvent: { key: 'Escape' } }),
+  ]) {
+    await press('Open navigation');
+    await expectFocus('Close navigation');
+    await dismiss();
+    await expectFocus('Open navigation');
+    expect(screen.getByLabelText('Search chats').props.value).toBe('Second');
+    expect(screen.queryByLabelText('Close navigation')).toBeNull();
+  }
+  expect(link.request).not.toHaveBeenCalled();
+});
+
+test('hardware back dismisses navigation before returning to Chat or leaving the workspace', async () => {
+  const listener = jest.spyOn(BackHandler, 'addEventListener');
+  const back = handled => act(async () => {
+    const [event, handle] = listener.mock.lastCall;
+    expect(event).toBe('hardwareBackPress');
+    expect(handle()).toBe(handled);
+  });
+  await mount(snapshot);
+  await visit('Mission');
+  await press('Open navigation');
+  await back(true);
+  expect(await screen.findByText('Next item')).toBeOnTheScreen();
+  await back(true);
+  expect(screen.getByLabelText('Message')).toBeOnTheScreen();
+  await back(false);
+});
 
 test('pairing guide separates the desktop invite and the approval without requesting the camera', async () => {
   Camera.requestCameraPermissionsAsync.mockClear();
@@ -54,7 +138,7 @@ test('a queued prompt explains why a new chat and composer cannot send', async (
   expect(screen.getByLabelText('New chat')).toBeDisabled();
   expect(screen.getByLabelText('Send message')).toBeDisabled();
   expect(screen.getByText(/queued prompt/)).toBeOnTheScreen();
-  await press('History');
+  await visit('History');
   expect(screen.getByLabelText('Open Second')).toBeDisabled();
   expect(link.request).not.toHaveBeenCalled();
 });
@@ -128,23 +212,26 @@ test('send, switch, new chat, real task and mission details, display options and
   await fireEvent.changeText(screen.getByLabelText('Message'), 'Hello');
   await press('Send message');
   expect(link.request).toHaveBeenCalledWith('send', { id: 4, version: 8, text: 'Hello' });
-  await press('History');
+  await visit('History');
   await press('Open Second');
   expect(link.request).toHaveBeenCalledWith('select', { id: 4, version: 8, target: 9 });
-  await press('History');
+  await visit('History');
   await press('New chat');
   expect(link.request).toHaveBeenCalledWith('new', { id: 4, version: 8 });
-  await press('Agents');
+  await visit('Agents');
   expect(screen.getByText('Verified item')).toBeOnTheScreen();
-  await press('Mission');
+  await visit('Mission');
   expect(screen.getByText('Next item')).toBeOnTheScreen();
   expect(screen.getByText('Current phase')).toBeOnTheScreen();
-  await press('Settings');
+  await visit('Settings');
   expect(screen.getByText('Test provider')).toBeOnTheScreen();
   expect(screen.getByText('Test model')).toBeOnTheScreen();
   expect(screen.getByText('Test provider')).toHaveStyle({ color: '#eceef4' });
   await fireEvent(screen.getByLabelText('Dark mode'), 'valueChange', false);
   expect(screen.getByText('Test provider')).toHaveStyle({ color: '#212332' });
+  await press('Open navigation');
+  expect(screen.getByText('Settings')).toHaveStyle({ color: '#4642b3' });
+  await chooseSection('Settings');
   await press('Unlink phone');
   expect(link.unlink).not.toHaveBeenCalled();
   await press('Confirm unlink');
@@ -169,7 +256,12 @@ test('busy chat offers stop; no sensitive content survives screen pause', async 
   expect(screen.queryByLabelText('Send message')).toBeNull();
   await press('Stop turn');
   expect(link.request).toHaveBeenCalledWith('stop', { id: 4, version: 8 });
+  await press('Open navigation');
+  expect(screen.getByRole('button', { name: 'Agents', busy: true })).toBeOnTheScreen();
   await act(async () => phone.pause());
-  expect(screen.queryByText('From desktop')).toBeNull();
-  expect(screen.queryByText('Test workspace')).toBeNull();
+  expect(screen.queryByText('From desktop', { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryAllByText(/Test workspace/, { includeHiddenElements: true })).toHaveLength(0);
+  expect(screen.queryByLabelText('Close navigation', { includeHiddenElements: true })).toBeNull();
+  await act(async () => phone.resume());
+  expect(screen.getByLabelText('Open navigation')).toBeOnTheScreen();
 });

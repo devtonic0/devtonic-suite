@@ -683,7 +683,7 @@ class HostTests(unittest.TestCase):
 
     def test_launch_during_exclusive_install_does_not_open_an_untracked_editor(self):
         wx, installer = Mock(), Mock()
-        wx.OK, wx.ICON_INFORMATION = 1, 2
+        notice = self.enterContext(patch.object(desktop.sheets, 'updating'))
         installer.register.return_value.file = None
         self.enterContext(patch.dict(sys.modules, wx=wx, **{'devtonic_suite.update_install': installer}))
         window = self.enterContext(patch.object(desktop, 'Desktop'))
@@ -692,7 +692,7 @@ class HostTests(unittest.TestCase):
         desktop.launch(self.root)
         window.assert_not_called()
         updater.assert_not_called()
-        wx.MessageBox.assert_called_once()
+        notice.assert_called_once_with(wx)
 
     def test_launch_leases_once_and_hands_off_only_after_ordinary_mainloop_exit(self):
         wx, installer = Mock(), Mock()

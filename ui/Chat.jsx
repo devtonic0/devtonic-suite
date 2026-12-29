@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
-  FileDiff, FolderOpen, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, ShieldCheck, Sparkles, Square, UserRound, X } from 'lucide-react';
+  FileDiff, FolderOpen, History, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck,
+  Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
 import WorkspaceSettings from './WorkspaceSettings.jsx';
@@ -46,7 +47,7 @@ function ProfileButton({ compact = false, disabled = false }) {
   return <button type="button" className={compact ? 'chat-router' : 'tb-btn'} aria-label="Use profile model"
     title={chat.turn || chat.canRetry ? 'Start a new chat to use the profile model' : ready ? `Use ${setup.profile} · ${setup.model}` : 'Set up a profile model'}
     disabled={loading || disabled || routeLocked(state, writing) || !!chat.turn || chat.canRetry} onClick={load}>
-    {loading ? 'Loading…' : compact ? 'Profile model' : 'Use profile model'}
+    {loading ? 'Loading…' : compact ? <><UserRound size={14} aria-hidden /><span>Profile model</span></> : 'Use profile model'}
   </button>;
 }
 
@@ -209,7 +210,7 @@ function ModelPicker() {
   return <>
     <button ref={toggle} className="chat-model" aria-label="Choose model" title={label} disabled={routeLocked(state, writing)}
       aria-expanded={expanded} aria-haspopup="dialog" onClick={() => setExpanded(!expanded)}>
-      <span>{label}</span><ChevronDown size={12} />
+      <span>{chat.model && <span className="model-provider">{chat.provider} · </span>}{chat.model || label}</span><ChevronDown size={12} />
     </button>
     {expanded && <div className="chat-route-pop" ref={popup} role="dialog" aria-label="Chat model"
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }}>
@@ -346,7 +347,7 @@ function Transcript({ suggest }) {
   </div>;
 }
 
-function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }) {
+function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing, inputRef }) {
   const { state: { chat, review, config }, act, notify } = useStudio();
   const ready = useChatReady();
   const { pending, paused, busy, stopping } = chat;
@@ -358,10 +359,13 @@ function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }
   const stale = editing && editing.version !== chat.version;
   const canSave = editing && !stale && !review.locked && !saving && !!editing.text.trim();
   function focusRow(index) {
+    // The entire queue can disappear on Cancel. Don't follow the shared ref
+    // into another conversation if a switch wins the race with the next frame.
+    const input = queue.current && inputRef?.current;
     requestAnimationFrame(() => {
-      const el = queue.current;
-      const button = el?.querySelectorAll('.queue-edit')[index];
-      (button && !button.disabled ? button : el?.closest('.composer')?.querySelector('.chat-input'))?.focus();
+      if (!input?.clientHeight || inputRef.current !== input) return;
+      const button = queue.current?.querySelectorAll('.queue-edit')[index];
+      (button && !button.disabled ? button : input).focus();
     });
   }
   function cancel() {
@@ -387,7 +391,7 @@ function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }
       <div className="queue-heading">
         <span role="status">{pending.length} queued{priority ? ' · Replacement next' : paused ? ' · Paused' : ''}
           {priority && paused && pending.length > 1 && ' · remaining paused'}</span>
-        {paused && !busy && <button className="queue-resume" disabled={review.locked || !ready}
+        {paused && !busy && <button key={chat.version} className="queue-resume" disabled={review.locked || !ready}
           onClick={() => act('chat.resume', destination(chat))}>Resume queue</button>}
       </div>
       <ol aria-label="Queued prompts">
@@ -425,7 +429,7 @@ function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }
       <button disabled={saving} onClick={cancel}>Cancel</button>
       <button className="queue-save" disabled={!canSave} onClick={save} title="Save changes (Ctrl or Cmd + Enter)">Save</button>
     </div>}
-    {actions && <div className="queue-actions">
+    {actions && <div className="queue-actions" key={chat.version}>
       {stopping ? <span role="status">Stopping…</span> : <button className="queue-interrupt" disabled={!canSubmit}
         onClick={() => submit(true)} title="Stop this turn and run your prompt next (Ctrl or Cmd + Enter)">Interrupt &amp; send</button>}
       <button className="queue-add" disabled={!canSubmit} onClick={() => submit()}
@@ -440,6 +444,62 @@ function Stop({ compact = false }) {
     title="Stop (Esc)" aria-label="Stop turn and pause queue" onClick={() => act('chat.stop', scope(chat))}>
     <Square size={14} />{!compact && 'Stop'}
   </button>;
+}
+
+function ChatAccess({ disabled }) {
+  const { state: { chat }, access, act, open } = useStudio();
+  const enabled = !!chat.projectTools;
+  const full = enabled && !!access?.full;
+  const mode = accessLabel(enabled, access);
+  const detail = access?.count === null ? 'Saved rules and Full access are unavailable.'
+    : access?.full ? 'Tools run without asking.' : access?.count ? 'Matching rules apply automatically.'
+      : 'Choose once or always in each approval.';
+  const title = enabled ? `${mode}. ${detail} Switch to Chat only.`
+    : `Chat only. Turn on project tools for this chat. ${access?.full ? 'Full access is on for this window. ' : ''}${detail}`;
+  const settings = access?.full ? 'Turn off Full access in Settings → Danger zone'
+    : access?.count === null || access?.count ? 'Manage permissions in Settings → Agent permissions' : '';
+  const phone = chat.busy && chat.remoteTurn;
+  return <div className="chat-access" data-full={full}>
+    <button type="button" aria-label="Project tools" aria-pressed={enabled} disabled={disabled} title={title}
+      onClick={() => act('chat.access', { ...scope(chat), enabled: !enabled })}>
+      {full ? <ShieldAlert size={14} aria-hidden /> : <ShieldCheck size={14} aria-hidden />}{mode}
+    </button>
+    {phone ? <span role="status">Phone turn · chat only</span>
+      : full ? <span>Tools run without asking</span>
+      : access?.full ? <span>Full access off here</span>
+      : enabled && !!access?.count && <span>Matches auto-approved</span>}
+    {settings && <button type="button" className="access-settings" title={settings} aria-label={settings}
+      onClick={() => open('settings')}>Settings</button>}
+  </div>;
+}
+
+function ChatOptions({ ready, sending, predicted }) {
+  const { state, act, open, writing } = useStudio();
+  const { project, chat, review, workers } = state;
+  const locked = routeLocked(state, writing) || sending;
+  const pairs = chat.contextPairs;
+  const reviewContext = `Review saved context · ${pairs} ${pairs === 1 ? 'exchange' : 'exchanges'} · not sent by default. `
+    + `If approved, included on your next turn with ${chat.model} only.`;
+  const different = predicted && predicted.model !== chat.model;
+  const context = different ? `Saved context applies on your next turn with ${chat.model} only. Auto currently points to ${predicted.model}.`
+    : `Saved context included on your next turn with ${chat.model} only.`;
+  return <>
+    {project && <ChatAccess disabled={locked} />}
+    <div className="chat-links">
+      {chat.missing && <button className="chat-hint" onClick={() => open('help')}>Agent not found · Setup help <ArrowUpRight size={13} /></button>}
+      {!chat.missing && !ready && <button className="chat-hint" data-action="setup" disabled={locked}
+        onClick={() => openSetup()}>Set up chat <ArrowUpRight size={13} /></button>}
+      {review.locked && <button className="chat-hint" data-action="open-review" onClick={() => open('review')}>
+        Open file review <ArrowUpRight size={13} /></button>}
+      {!!pairs && <button type="button" className="chat-hint" title={reviewContext} aria-label={reviewContext} disabled={locked}
+        onClick={() => act('chat.context', scope(chat))}>Review saved context <span>({pairs}) · Not sent</span></button>}
+      {chat.contextReady && <span className="chat-context" role="status" title={context} aria-label={context}>
+        <History size={14} aria-hidden />Saved context · {different ? 'Not included' : 'Next turn'}
+      </span>}
+      {project && workers && <button type="button" className="chat-workers" onClick={() => open('workers')}
+        title="Manage background worker chains">Workers <ArrowUpRight size={13} /></button>}
+    </div>
+  </>;
 }
 
 function ChatSwitcher({ disabled, navigate }) {
@@ -615,7 +675,7 @@ function useDrafts() {
 }
 
 export default function Chat() {
-  const { state, act, open, notify, writing, markDirty, setConfigPage, access } = useStudio();
+  const { state, act, open, notify, markDirty, setConfigPage } = useStudio();
   const { project, review, chat, config } = state;
   const { input, edit, drafts, saver } = useDrafts();
   const auto = config?.routes?.[chat.provider]?.enabled;
@@ -710,34 +770,16 @@ export default function Chat() {
   return <div className="panel-body conversation suite-chat">
     <ChatHeader key={actionKey} hasDraft={!!input || !!editing} navigate={navigate} />
     <Transcript key={chat.id} suggest={suggest} />
+    <div key={`status-${chat.id}`} className="chat-status" role="group" aria-label="Chat status and actions">
+      <ChatOptions key={chat.version} ready={ready} sending={sending} predicted={predicted} />
+      {predicted && <div className="route-prediction" role="status">{tiers[predicted.tier]} → {predicted.model}
+        {!!chat.turn && predicted.model !== chat.sessionModel && ' · fresh session'}</div>}
+      <PromptQueue inputRef={composer} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
+    </div>
     <div className="composer">
-      {chat.missing && <button className="chat-hint" onClick={() => open('help')}>Agent not found · Open setup help <ArrowUpRight size={13} /></button>}
-      {!chat.missing && !ready && <button key={`setup-${actionKey}`} className="chat-hint" data-action="setup" disabled={routeLocked(state, writing)}
-        onClick={() => openSetup()}>Set up chat <ArrowUpRight size={13} /></button>}
-      {review.locked && <button className="chat-hint" onClick={() => open('review')}>File review · Open review <ArrowUpRight size={13} /></button>}
-      {!!chat.contextPairs && <button key={`context-${actionKey}`} type="button" className="chat-hint" disabled={routeLocked(state, writing)}
-        onClick={() => act('chat.context', scope(chat))}>Review saved context · {chat.contextPairs} {chat.contextPairs === 1 ? 'exchange' : 'exchanges'} · not sent by default</button>}
-      {chat.contextReady && <div className="route-prediction">Saved context included on your next turn with {chat.model} only.</div>}
-      {project && <div className="chat-access" data-full={!!access?.full && chat.projectTools}>
-        <button key={actionKey} type="button" aria-label="Project tools" aria-pressed={!!chat.projectTools}
-          disabled={routeLocked(state, writing) || sending}
-          title={chat.projectTools ? 'Switch to chat only' : 'Let the agent request project access'}
-          onClick={() => act('chat.access', { ...scope(chat), enabled: !chat.projectTools })}>
-          <ShieldCheck size={13} />{accessLabel(chat.projectTools, access)}
-        </button>
-        <span>{chat.busy && chat.remoteTurn ? 'Phone turn · chat only' : !chat.projectTools ? 'Project tools off for this chat.'
-          : access?.count === null ? 'Saved rules and Full access are unavailable.'
-          : access?.full ? 'Tools run without asking. Turn off in Settings.' : access?.count
-            ? 'Matching rules apply automatically. Manage in Settings.' : 'Choose once or always in each approval.'}</span>
-        {state.workers && <button type="button" onClick={() => open('workers')} title="Manage background worker chains">
-          Workers <ArrowUpRight size={13} /></button>}
-      </div>}
-      <PromptQueue key={`queue-${chat.id}`} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
       <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
         placeholder={interruptOnEnter ? 'Enter interrupts & sends…' : queued && !review.locked ? 'Queue a follow-up…' : 'Message Devtonic…'} spellCheck={false} autoComplete="off"
         onChange={e => edit(e.target.value)} onKeyDown={keyDown} />
-      {predicted && <div className="route-prediction" role="status">{tiers[predicted.tier]} → {predicted.model}
-        {!!chat.turn && predicted.model !== chat.sessionModel && ' · fresh session'}</div>}
       <div key={`tools-${actionKey}`} className="compose-tools">
         <ModelPicker />
         <button type="button" className={`chat-router auto-mode${auto ? ' enabled' : ''}`} aria-label="Configure Auto routing"

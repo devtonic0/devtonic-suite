@@ -1,5 +1,6 @@
 """Desktop-only controls. The renderer may ask for a native decision, never supply one."""
 from concurrent.futures import Future, TimeoutError
+from functools import cached_property
 from threading import Event
 
 from .project import ProjectError
@@ -78,9 +79,16 @@ class AccessControls:
         if hasattr(self, 'permissions'):
             self.permissions.set_full_access(None, False)
 
+    @cached_property
+    def _pending_views(self):
+        # Window-local subset of pending. These still guard close, switch and
+        # restart, but cannot start a turn or change its permission scope.
+        return set()
+
     def _idle(self):
-        return not (self.pending or self.writing or self.signing_in is not None or self.state['chat']['busy']
-                    or self.state['chat']['pending'] or self.state['review']['locked'])
+        return (self.pending <= self._pending_views and not self.writing and self.signing_in is None
+                and not self.state['chat']['busy'] and not self.state['chat']['pending']
+                and not self.state['review']['locked'])
 
     def access_request(self, request):
         from .studio import public_error
@@ -110,7 +118,8 @@ class AccessControls:
                         'Code can delete data, use the network or access files outside this project. '
                         'Only enable this in a trusted project.\n\nEnds on workspace switch or close. '
                         'Phone messages stay chat only. This does not grant administrator rights.') is True:
-                        if not self._idle() or studio.epoch != request.epoch or self.closed:
+                        if (not self._idle() or studio.epoch != request.epoch
+                                or studio.project is not project or self.closed):
                             raise ProjectError(_BUSY)
                         self.permissions.set_full_access(project, True)
                 finally:

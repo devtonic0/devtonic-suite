@@ -6,7 +6,13 @@ import { WebSocket, WebSocketServer } from 'ws';
 const MAX_FRAME = 524288;
 const envelope = /^(?:[0-9a-f]{2})+$/;
 
-export function createRelay({ maxRooms = 256, burst = 24 } = {}) {
+export function createRelay({ maxRooms = 256, burst = 24, webOrigin } = {}) {
+  // No cross-origin browser client by default. Keep the exact public app
+  // origin separate from the relay's Host header and from the room URL.
+  if (webOrigin !== undefined && (typeof webOrigin !== 'string' || !URL.canParse(webOrigin)
+      || !webOrigin.startsWith('https://') || new URL(webOrigin).origin !== webOrigin)) {
+    throw new Error('COMPANION_ORIGIN must be a single HTTPS origin, without a path');
+  }
   const rooms = new Map();
   const connections = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_FRAME });
   const server = createServer({ headersTimeout: 10000, requestTimeout: 15000 }, (req, res) => {
@@ -20,7 +26,7 @@ export function createRelay({ maxRooms = 256, burst = 24 } = {}) {
     if (!/^\/v1\/[a-f0-9]{32}$/.test(path)) return reject(404);
     // Some native WebSocket stacks add the equivalent HTTPS origin.
     const origin = req.headers.origin;
-    if (origin && origin !== `https://${req.headers.host}`) return reject(403);
+    if (origin !== undefined && origin !== `https://${req.headers.host}` && origin !== webOrigin) return reject(403);
     const peers = rooms.get(path) ?? new Set();
     if (!peers.size && rooms.size >= maxRooms) return reject(503);
     if (peers.size >= 2) return reject(409);
@@ -73,7 +79,7 @@ export function createRelay({ maxRooms = 256, burst = 24 } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? '8787');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
-  const server = createRelay();
+  const server = createRelay({ webOrigin: process.env.COMPANION_ORIGIN });
   server.listen(port, '127.0.0.1', () => console.info(`Link relay: 127.0.0.1:${port} (TLS proxy required)`));
   process.once('SIGINT', server.shutdown);
   process.once('SIGTERM', server.shutdown);

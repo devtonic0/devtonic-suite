@@ -3,6 +3,7 @@
 Run one small relay on an always-on host with a DNS name and a TLS certificate trusted by both devices. The laptop and phone both dial out. Do not forward a port to Suite, expose a desktop bridge, or run the relay in place of an authenticated shell.
 
 1. Use Node 22 or newer. In `relay/` run `npm ci --ignore-scripts`, `npm test`, then `npm start`. The process listens on `127.0.0.1:8787` only. Set `PORT` to change it. `GET /health` returns 204.
+   To accept the iPhone Home Screen preview, start with `COMPANION_ORIGIN=https://devtonic0.github.io npm start`. For your own build, substitute its exact HTTPS origin (include a nonstandard port, but **no path or trailing slash**). This is opt-in and does not authorize any desktop action. Use a dedicated origin you trust: browser origins do not distinguish separate sites under one hostname. Never use a wildcard. Keep the proxy's original Host and Origin headers intact.
 2. Put a WebSocket-aware HTTPS proxy on the same machine. For example, a Caddy site with public DNS and ports 80 and 443 reachable:
 
    ```caddyfile

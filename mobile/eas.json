@@ -1,0 +1,14 @@
+{
+  "cli": { "version": ">= 16.0.0", "appVersionSource": "remote" },
+  "build": {
+    "iphone": {
+      "distribution": "internal",
+      "ios": { "simulator": false, "buildConfiguration": "Release" }
+    },
+    "testflight": {
+      "distribution": "store",
+      "autoIncrement": true,
+      "ios": { "simulator": false, "buildConfiguration": "Release" }
+    }
+  }
+}

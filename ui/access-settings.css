@@ -6,4 +6,10 @@
 .suite-model-settings .route-card.danger-card { border-color:color-mix(in srgb,var(--red) 45%,var(--border)); margin-top:14px }
 .suite-model-settings .danger-card h2, .chat-access[data-full=true] button { color:var(--red) }
 .danger-card .update-controls [aria-checked=true]::before { background:var(--red) }
-.danger-card .update-controls strong { font-size:12px; font-weight:500 }
+.danger-card .update-controls [role=switch] { flex:1; min-height:36px }
+.danger-card .update-controls [role=switch]:enabled:hover { background:var(--hover) }
+.danger-card .update-controls strong { margin-left:auto; font-size:12px; font-weight:500 }
+.access-card .access-hint { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; color:var(--warn); font-size:12px; line-height:1.5 }
+.access-card .access-hint span { flex:1 1 180px }
+.access-card .tb-btn { min-height:32px }
+.suite-model-settings .access-card > p[role=alert] { margin:0; color:var(--red) }

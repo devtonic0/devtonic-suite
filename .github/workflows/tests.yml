@@ -32,7 +32,9 @@ jobs:
         run: |
           npm --prefix mobile ci --ignore-scripts
           npm --prefix mobile test
+          npm --prefix mobile run test:web
           npm --prefix mobile run export
+          npm --prefix mobile run build:web
 
   test:
     strategy:

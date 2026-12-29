@@ -25,6 +25,7 @@ export function Workspace({ state, phone, options, setOptions }) {
   const { chat, project, mission } = state.data;
   const active = chat.chats.find(row => row.id === chat.id);
   const disabled = !!state.action;
+  const switchingLocked = disabled || chat.busy || chat.queue > 0;
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (tab === 'Chat') return false;
@@ -43,17 +44,17 @@ export function Workspace({ state, phone, options, setOptions }) {
       <View style={c.flex}>
         <View style={[c.row, { gap: 6 }]}>
           <View style={[s.dot, { backgroundColor: p.green }]}/>
-          <Text numberOfLines={1} style={{ color: p.dim, fontSize: 12, flexShrink: 1 }}>{project || 'Linked workspace'}</Text>
+          <Text numberOfLines={1} style={{ color: p.dim, fontSize: 12, flexShrink: 1 }}>{project || 'Linked workspace'}{state.data.slot > 1 ? ` · Window ${state.data.slot}` : ''}</Text>
         </View>
         <Text accessibilityRole="header" numberOfLines={1} style={[s.title, { color: p.fg }]}>{tab === 'Chat' ? titleFor(active) : tab}</Text>
       </View>
       {['Chat', 'History'].includes(tab) && <Button title="New chat" icon={Plus} compact={tab === 'Chat'}
-        onPress={() => changeChat()} disabled={disabled || chat.busy}/>}
+        onPress={() => changeChat()} disabled={switchingLocked}/>}
     </View>
     {!!state.notice && <View style={{ marginHorizontal: 14, marginTop: 8 }}><Notice message={state.notice} dismiss={phone.dismiss}/></View>}
     <View style={c.flex}>
       {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
-      {tab === 'History' && <History {...{ chat, changeChat, disabled }}/>}
+      {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
       {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
       {tab === 'Mission' && <Mission mission={mission}/>}
       {tab === 'Settings' && <Settings {...{ state, phone, options, setOptions }}/>}
@@ -82,12 +83,12 @@ function History({ chat, changeChat, disabled }) {
       <TextInput value={query} onChangeText={setQuery} accessibilityLabel="Search chats" placeholder="Search chats" placeholderTextColor={p.dim}
         autoCapitalize="none" autoCorrect={false} clearButtonMode="while-editing" style={[c.flex, { fontSize: 16, color: p.fg, minHeight: 46 }]}/>
     </View>
-    <Detail>{chat.busy ? 'Wait for the current turn to finish before changing chats.' : 'Opening or creating a chat also switches the active chat on your computer.'}</Detail>
+    <Detail>{chat.busy || chat.queue ? 'Finish the turn and queued prompts on your computer before switching chats.' : 'Switching chats here also switches chats on your computer.'}</Detail>
     <Label>Workspace chats</Label>
     {matches.length === 0 && <Card><Detail>{query ? 'No matching chats.' : 'No chats in this workspace.'}</Detail></Card>}
     {matches.map(row => {
       const selected = row.id === chat.id;
-      const inactive = !selected && (disabled || chat.busy);
+      const inactive = !selected && disabled;
       return <Pressable key={row.id} accessibilityLabel={'Open ' + titleFor(row)} accessibilityRole="button"
         accessibilityState={{ selected, disabled: inactive }} disabled={inactive} onPress={() => changeChat(row.id)}
         style={({ pressed }) => [c.row, s.chatRow, { backgroundColor: selected || pressed ? p.tint : p.panel,

@@ -176,7 +176,7 @@ export function ModelSettings({ onApplied }) {
       </div>
       <WorkspaceSettings />
       <HistorySettings />
-      <AccessSettings disabled={disabled} />
+      <AccessSettings saving={saving} />
     </div>
   </section>;
 }

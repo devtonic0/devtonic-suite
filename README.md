@@ -66,7 +66,9 @@ Even when the arguments are identical, the underlying scripts and data can chang
 
 ### Link a phone (developer preview)
 
-Use the [mobile app](mobile/README.md) and an operator-run [secure WebSocket relay](relay/README.md). No hosted relay is configured. On the computer open a project and select **Settings → Mobile companion → Link a phone**. Enter the relay origin, scan the temporary QR in the phone app, and compare the code on both devices before approving on the computer. Never share the QR or a screenshot of it.
+On iPhone, [open the companion in Safari](https://devtonic0.github.io/devtonic-suite/) and tap **Share → Add to Home Screen → Add**. Launch it from the new icon before pairing. This is a Home Screen web app, not a TestFlight download. See [native iPhone and Android builds](mobile/README.md) for other installation options.
+
+Open a project on the computer and select **Settings → Mobile companion → Link a phone**. Enter your [secure WebSocket relay](relay/README.md) origin, scan the temporary QR in the companion, and compare all six digits before approving on the computer. No permanent relay is bundled. Never share the QR or a screenshot of it. Full access is not required. If the controls are unavailable, follow the message beside them to finish a turn, queue, review or save first.
 
 The phone can view this window's Suite chat history, switch conversations, start a chat, send a message, see active work and the Mission summary, or stop the current turn. Sending can incur provider charges. Phone prompts are chat only, even with Full access enabled on the desktop. Returning to desktop chat starts a fresh model session so phone instructions cannot carry over to project tools. The visible transcript stays put. The phone has no editor, shell, raw configuration, connected mailbox or permission controls. Leave Suite open and the computer awake. Select **Unlink phone** on the computer to revoke access. Closing the window or switching workspaces ends the link. A new link requires another scan.
 

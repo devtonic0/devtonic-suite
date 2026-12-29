@@ -91,6 +91,20 @@ class AccessControlTests(unittest.TestCase):
         h.permissions.clear.assert_called_once_with(self.project)
         self.assertEqual(h.confirm.call_count, 2)
 
+    def test_replaced_project_cannot_inherit_confirmation_even_in_the_same_epoch(self):
+        h = self.host
+
+        def replace_project(_prompt):
+            h.worker.studio.project = NS(root=self.project.root)
+            return True
+
+        h.confirm.side_effect = replace_project
+        h.access_request(self.request('access.full', enabled=True))
+        h.confirm.assert_called_once()
+        h.permissions.set_full_access.assert_not_called()
+        self.assertIn('error', h.reply.call_args.kwargs)
+        self.assertFalse(h.modal)
+
     def test_switch_revokes_window_grant_and_link(self):
         h = self.host
         del h.reply
@@ -102,6 +116,24 @@ class AccessControlTests(unittest.TestCase):
         phone.close.assert_called_once()
         self.assertIsNone(h.phone)
         h.permissions.set_full_access.assert_called_once_with(None, False)
+
+    def test_an_active_turn_paused_queue_review_or_save_still_blocks_both_prompts(self):
+        h = self.host
+        h.confirm.return_value = True
+        h.pair_phone = Mock()
+        for owner, key, value in [(h.state['chat'], 'busy', True), (h.state['chat'], 'pending', ['test']),
+                                  (h.state['review'], 'locked', True), (h.__dict__, 'writing', True),
+                                  (h.__dict__, 'signing_in', 23)]:
+            with self.subTest(key=key):
+                old, owner[key] = owner[key], value
+                try:
+                    h.access_request(self.request('access.full', enabled=True))
+                    h.access_request(self.request('phone.pair'))
+                    h.confirm.assert_not_called()
+                    h.permissions.set_full_access.assert_not_called()
+                    h.pair_phone.assert_not_called()
+                finally:
+                    owner[key] = old
 
     def test_phone_link_can_only_be_initiated_by_an_idle_native_owner(self):
         h = self.host

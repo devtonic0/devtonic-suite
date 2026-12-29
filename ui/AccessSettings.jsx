@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ShieldCheck, Smartphone, TriangleAlert } from 'lucide-react';
 import { canUnlink, changeAccess, initialAccess, linkLabel } from './access-state.mjs';
 import { useStudio } from './bridge.js';
@@ -9,24 +9,29 @@ import './access-settings.css';
 export function useAccess(call, project, version, visible, notify) {
   const [status, setStatus] = useState(initialAccess);
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState(null);
   const sequence = useRef(0);
   const changing = useRef(false);
   const run = useCallback(async (name, args = {}) => {
     if (changing.current || !project) return;
     const ticket = ++sequence.current;
     const write = name !== 'access.status';
-    if (write) { changing.current = true; setPending(true); }
+    if (write) { changing.current = true; setPending(true); setFailure(null); }
     try {
       const next = await call(name, args);
       if (ticket === sequence.current) setStatus(changeAccess(next));
     } catch (e) {
-      if (write && ticket === sequence.current) notify(e.message);
+      if (write && ticket === sequence.current) {
+        setFailure({ name, message: e.message });
+        notify(e.message);
+      }
     } finally {
       if (write) { changing.current = false; setPending(false); }
     }
   }, [call, notify, project]);
   useEffect(() => {
     setStatus(initialAccess);
+    setFailure(null);
     return () => { sequence.current++; };
   }, [call]);
   useEffect(() => {
@@ -37,14 +42,40 @@ export function useAccess(call, project, version, visible, notify) {
     window.addEventListener('focus', refresh);
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, [project, version, visible, run, status.phone]);
-  return { ...status, pending, run };
+  return { ...status, pending, failure, run };
 }
 
-export function AccessSettings({ disabled }) {
-  const { state: { project }, access } = useStudio();
-  const { full, count, phone, run, pending } = access;
+function blocker({ project, chat, review }, writing, saving) {
+  if (!project) return { text: 'Open a project folder first.', action: 'Open folder', panel: 'folder' };
+  if (saving || Object.values(writing).some(Boolean)) return { text: 'Wait for the current save to finish.' };
+  if (review.locked) return { text: 'Finish or cancel the file review first.', action: 'Open review', panel: 'review' };
+  if (chat.busy) return { text: 'Wait for the current turn to finish or stop it in Chat.', action: 'Open chat', panel: 'chat' };
+  if (chat.pending.length) return { text: 'Finish or remove the queued prompts in Chat first.', action: 'Open chat', panel: 'chat' };
+  return null;
+}
+
+function AccessHint({ id, reason }) {
+  const { open, pick, access } = useStudio();
+  if (!reason) return null;
+  const { text, action, panel } = reason;
+  return <div className="access-hint">
+    <span id={id} role="status">{text}</span>
+    {action && <button type="button" className="tb-btn" onClick={panel === 'folder' ? pick
+      : panel === 'status' ? () => access.run('access.status') : () => open(panel)}>{action}</button>}
+  </div>;
+}
+
+export function AccessSettings({ saving }) {
+  const { state, writing = {}, access } = useStudio();
+  const { project } = state;
+  const { full, count, phone, run, pending, failure } = access;
   const unavailable = count === null;
   const linked = canUnlink(phone);
+  const reason = blocker(state, writing, saving);
+  const fullReason = full ? null : unavailable && project
+    ? { text: 'Cannot verify this folder’s permissions. Check the folder and profile.', action: 'Check again', panel: 'status' }
+    : reason;
+  const phoneHint = useId(), fullHint = useId();
   return <>
     <section className="route-card access-card" aria-label="Agent permissions">
       <h2><ShieldCheck size={16} /> Agent permissions</h2>
@@ -55,24 +86,33 @@ export function AccessSettings({ disabled }) {
         <span>{count} saved {count === 1 ? 'rule' : 'rules'} · {project}</span>
         <button className="tb-btn" disabled={pending || !count} onClick={() => run('access.clear')}>Forget rules</button>
       </div>}
+      {failure?.name === 'access.clear' && <p role="alert">{failure.message}</p>}
     </section>
     <section className="route-card access-card" aria-label="Link a phone">
       <h2><Smartphone size={16} /> Mobile companion</h2>
-      <p>Scan a private QR code to follow this window from your phone. Keep Suite open and the computer awake. Requires a secure WebSocket relay.</p>
+      <p>Enter your secure relay address (wss://), then scan the QR code in the iOS or Android companion. Keep Suite open and the computer awake.</p>
       <div className="access-row">
         <span role="status">{linkLabel(phone)}</span>
         {linked ? <button className="tb-btn" disabled={pending} onClick={() => run('phone.unlink')}>Unlink phone</button>
-          : <button className="tb-btn" disabled={!project || pending || disabled} onClick={() => run('phone.pair')}>Link a phone</button>}
+          : <button className="tb-btn" disabled={!!reason || pending} aria-describedby={reason ? phoneHint : undefined}
+            title={reason?.text || 'Enter a secure relay address'} onClick={() => run('phone.pair')}>Link a phone</button>}
       </div>
+      {!linked && <AccessHint id={phoneHint} reason={reason} />}
+      {failure?.name.startsWith('phone.') && <p role="alert">{failure.message}</p>}
       {linked && <p>The phone can read chats and Mission, send chat-only prompts and stop a turn. It cannot approve tools.</p>}
     </section>
     <section className="route-card access-card danger-card" aria-label="Danger zone">
       <h2><TriangleAlert size={16} /> Danger zone</h2>
       <div className="update-controls">
-        <button role="switch" type="button" aria-checked={full} disabled={!project || unavailable || pending || (disabled && !full)}
-          onClick={() => run('access.full', { enabled: !full })}>Full access</button>
-        <strong>{unavailable ? 'Unavailable' : full ? 'On · this window' : 'Off'}</strong>
+        <button role="switch" type="button" aria-label="Full access" aria-checked={full}
+          disabled={!!fullReason || pending} aria-describedby={fullReason ? fullHint : undefined}
+          title={fullReason?.text || (full ? 'Turn off Full access' : 'Review Full access for this window')}
+          onClick={() => run('access.full', { enabled: !full })}>Full access
+          <strong aria-hidden>{unavailable ? 'Unavailable' : full ? 'On · this window' : 'Off'}</strong>
+        </button>
       </div>
+      <AccessHint id={fullHint} reason={fullReason} />
+      {failure?.name === 'access.full' && <p role="alert">{failure.message}</p>}
       <p>Auto-approve all supported agent tools for this project, including file edits, running commands and sharing output. Commands run as you and can change files outside the project.</p>
       <p>Switching workspaces or closing the window turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
     </section>

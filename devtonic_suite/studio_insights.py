@@ -34,12 +34,12 @@ def _stats(stats):
     }
 
 
-def _parse(value):
+def _parse(value, parser=prices.parse_amount):
     if isinstance(value, str) and len(value) <= 20:
         try:
-            return prices.parse_rate(value)
-        except ValueError:
-            pass
+            return parser(value)
+        except ValueError as exc:
+            raise ProjectError(str(exc)) from None
     raise ProjectError('Enter a non-negative USD amount or leave blank.')
 
 
@@ -165,7 +165,8 @@ class InsightsController:
             raise ProjectError('Choose a model from the loaded usage report.')
         if not isinstance(rates, dict) or not rates.keys() <= set(prices.FIELDS):
             raise ProjectError('Use only input, output and cache token rates.')
-        self._manual[route] = {k: value for k, text in rates.items() if (value := _parse(text)) is not None}
+        self._manual[route] = {k: value for k, text in rates.items()
+                               if (value := _parse(text, prices.parse_rate)) is not None}
 
     def _report(self):
         snapshot = self._snapshot

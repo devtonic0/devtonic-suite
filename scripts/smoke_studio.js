@@ -243,6 +243,18 @@
     q('.dt-usage .du-find').click();
     await wait('measured turn', () => q('.du-model')?.textContent.includes('suite-loopback')
       && q('.du-metrics b')?.textContent === '21' && q('.du-find:enabled')?.textContent.includes('Find prices'));
+    q('.du-model details').open = true;
+    const rate = field => q(`.du-model input[name="${field}"]`);
+    input(rate('input'), '2000000');
+    q('.du-model form button').click();
+    await wait('reject token count', () => q('.dt-usage [role=alert]')?.textContent.includes('per million'));
+    input(rate('input'), '100');
+    input(rate('output'), '25');
+    q('.du-model form button').click();
+    await wait('apply unit prices', () => q('.du-metrics')?.textContent.includes('≈$0.0018'));
+    q('.du-model .du-reset').click();
+    await wait('reset unit prices', () => !rate('input').value && !rate('output').value
+      && !q('.du-metrics').textContent.includes('≈$0.0018'));
     panel('config');
     const cfg = s => q('.suite-config ' + s);
     await wait('profile Config', () => cfg('[aria-label="Personality"]') && cfg('[aria-label="Prompt for missing variables"]'));

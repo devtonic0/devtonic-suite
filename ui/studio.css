@@ -5,7 +5,7 @@
 .studio a[data-external] { cursor:pointer; text-decoration:underline; text-underline-offset:3px }
 .studio a:not([data-external]) { color:inherit }
 :root[data-review] .studio, :root[data-review] .setup-tour { opacity:.54; pointer-events:none }
-.studio .workspace-notice { top:54px; left:auto; right:12px; transform:none; max-width:min(400px,95%); white-space:normal; overflow-wrap:anywhere; line-height:1.5; padding-block:8px; background:var(--panel); box-shadow:0 8px 24px #0003 }
+.studio .workspace-notice { align-self:flex-end; max-width:min(400px,100%); white-space:normal; overflow-wrap:anywhere; line-height:1.5; padding-block:8px; background:var(--panel); box-shadow:0 8px 24px #0003 }
 .studio .workspace-notice button { flex:none; color:var(--dim); background:none }
 .studio .workspace-notice button:hover { color:var(--text); background:var(--hover) }
 @media (prefers-reduced-motion:no-preference) {

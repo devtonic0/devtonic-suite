@@ -75,6 +75,17 @@
     await wait('worker controls', () => q('.suite-workers [data-action="review-queue"]:enabled')?.offsetWidth);
     q('.suite-workers [data-action="review-queue"]').click();
     await wait('declined worker request', () => q('.workspace-notice')?.textContent.includes('Worker chain declined'));
+    q('.rail .find').click();
+    const reset = () => [...document.querySelectorAll('.finder[open] [role=option]')]
+      .find(button => button.textContent === 'Reset workspace layout');
+    await wait('layout actions', reset);
+    reset().click();
+    const undo = () => q('button[title="Undo layout change"]');
+    await wait('layout undo', undo);
+    if (undo().getBoundingClientRect().bottom > q('.workspace-notice').getBoundingClientRect().top)
+      throw Error('workspace notice overlaps Undo');
+    undo().click();
+    await wait('restore layout under notice', () => !undo() && q('.suite-workers')?.offsetWidth);
     q('.workspace-notice button').click();
     if (q('.chain-report') || q('.worker-message')) throw Error('unapproved worker launched');
     access().click();

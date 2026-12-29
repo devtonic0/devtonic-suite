@@ -191,7 +191,8 @@ body > .dragging-layer .panel-label { gap:7px; flex-shrink:0 }
 .studio .dock-layout > .dock-drop-indicator { opacity:1; border:2px solid var(--accent); background:var(--selected); box-shadow:none; border-radius:10px; transition:none }
 /* rc-dock centers its 30px-wide tab indicator on the insertion point. */
 .studio .dock-layout > .dock-drop-indicator[style*="width: 30px"] { width:3px !important; transform:translateX(13.5px); background:var(--accent); border:0; border-radius:2px }
-.layout-toast { display:flex; align-items:center; gap:16px; position:absolute; top:54px; left:50%; transform:translateX(-50%); z-index:450; border:1px solid var(--border2); background:var(--bg2); box-shadow:0 4px 18px #0002; padding:5px 7px 5px 14px; font-size:12px; border-radius:10px; white-space:nowrap }
+.workspace-notices { position:absolute; inset:54px 12px auto; z-index:450; display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none }
+.layout-toast { display:flex; align-items:center; gap:16px; pointer-events:auto; border:1px solid var(--border2); background:var(--bg2); box-shadow:0 4px 18px #0002; padding:5px 7px 5px 14px; font-size:12px; border-radius:10px; white-space:nowrap }
 .layout-toast button { display:flex; align-items:center; gap:5px; padding:6px 8px; color:var(--ink); background:var(--selected); border:0; font-weight:550; border-radius:6px }
 .layout-toast button:hover { background:var(--press); color:white }
 body.dock-dragging .layout-toast { display:none }

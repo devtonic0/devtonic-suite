@@ -9,12 +9,27 @@ import sys
 
 _PALETTE = {'dark': ('#101116', '#a0a6b6', '#292c35'), 'light': ('#f2f3f7', '#61687a', '#e0e2ea')}
 _PTR = c.c_void_p
+LINUX_APP_ID = 'devtonic-suite'
 
 
 def _function(lib, name, result, *args):
     function = getattr(lib, name)
     function.argtypes, function.restype = args, result
     return function
+
+
+def create_app(wx, name='Devtonic Suite'):
+    if sys.platform == 'linux' and wx.Platform == '__WXGTK__':
+        # GTK takes Wayland's app ID from the program name at startup. Without
+        # this, the shell looks for launch.py.desktop (or -c.desktop for Browser).
+        gtk = c.CDLL('libgtk-3.so.0')
+        _function(gtk, 'g_set_prgname', None, c.c_char_p)(LINUX_APP_ID.encode())
+        _function(gtk, 'g_set_application_name', None, c.c_char_p)(b'Devtonic Suite')
+        # wx sets X11's WM_CLASS from this name. Match Tk and StartupWMClass.
+        name = LINUX_APP_ID.capitalize()
+    app = wx.App(False)
+    app.SetAppName(name)
+    return app
 
 
 class _GtkHeader:

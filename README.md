@@ -1,12 +1,15 @@
 # Devtonic Suite
 
-A native project workspace with a local text editor and **Devtonic Agent in the same process**. Pick a trusted project and edit files without an account. For chat, choose a provider and model. Neither workflow starts a CLI, browser server, Electron shell or separate background service.
+> [!IMPORTANT]
+> Devtonic Suite is in early development. We may release several updates in a single day. You can turn off automatic updates in **Settings → App updates**.
+
+Open a trusted project, edit files and chat with Devtonic Agent in one desktop window. The editor works offline without an account. For chat, choose a provider and model. The editor and Agent run in the same process, without a separate CLI, browser server or Electron shell.
 
 This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite opens a system terminal rather than an embedded shell. Git inspection is read-only, and Agents shows this conversation rather than external workers.
 
-![Chat alongside a syntax-highlighted Python file in the installed Suite workspace](docs/images/chat.png)
+![Chat and Code side by side in a sample Python project, with a test for the trail distance limit](docs/images/chat.png)
 
-*Installed Linux preview with a disposable project and test profile. [Previous workspace](docs/images/studio.png).*
+*Screenshots show the installed Linux app with a sample project and example conversation.*
 
 ## Platforms
 
@@ -25,7 +28,7 @@ Upgrading from a previous preview? Suite now starts with its own profile in `~/.
 - **Use a local model** opens the Ollama library. If Ollama isn't running, use **Start Ollama** or follow **Get Ollama** to install it, then refresh. **Custom server** keeps the manual OpenAI-compatible setup: enter a loopback HTTP address with an explicit port and `/v1`, then the exact model ID.
 - **Continue offline** opens the workspace without connecting anything. **Import model IDs from Hermes** is optional and reads only the public provider and model pair from the standard profile. It does not copy authentication or server addresses.
 
-![First launch on an 800 by 560 display](docs/images/setup.png)
+![First launch: connect ChatGPT, enter an API key, use a local model or continue offline](docs/images/setup.png)
 
 Open the model list in setup, Chat or Settings for current suggestions, or type an exact ID. **Refresh models** checks again immediately. API providers use public [models.dev](https://models.dev) suggestions, not a guarantee of access. The request contains no key, provider choice, project or messages. ChatGPT / Codex asks ChatGPT separately using this profile’s sign-in, so restricted models and extended context options depend on your account. Refresh failures keep previous suggestions. Public IDs are cached locally; account-specific results stay in the window. Offline, the bundled list and saved choices still work.
 
@@ -60,6 +63,8 @@ Supported commands include `python -m unittest`, `pytest`, `node --test`, `npm t
 **Config** controls the current profile's chat settings, personalities, planning and display. **Auto** is off until enabled for a provider. Set tier model IDs you can access; check the preview in Chat. A model change starts a fresh model context, even though earlier messages stay visible. Portable presets are for copying into another client: they don't enable CLI tools, memory, voice or integrations here. **Settings** also controls scale, editor preferences, Git refresh while Chat works, and Map search depth.
 
 **Mission** reads the selected folder's `devtonic.config.json`. Save phases in Mission, tasks in Progress and Markdown in Notes. Explore architecture layers and feature flows; select a file reference to jump to Code. **Add summary to draft** includes just the saved active phase and up to six open tasks. Without a shared file, Notes is a temporary scratchpad. **Create shared config** copies saved Suite tasks; for an older `.hermes/mission.json`, use **Copy legacy config** instead. Originals stay in place. Nothing migrates on open.
+
+![Mission shows the active phase alongside the same project's saved Progress checklist in light mode](docs/images/mission.png)
 
 **History → Link Electron history** asks once per Suite profile. Open the same local folder to list saved conversations, last active first. Use Refresh to pick up more messages, or Disconnect to stop reading them. This is read-only, not a session transfer. Chats without a matching project path, tool records and detected private data are excluded. Search covers loaded messages. **Add to draft** copies one visible message to Chat for review; nothing is sent automatically. No sign-ins are imported.
 

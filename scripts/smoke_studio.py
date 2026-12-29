@@ -76,6 +76,7 @@ def probe(payload):
     import wx
     import wx.html2 as html
     from devtonic_suite.desktop import Desktop
+    from devtonic_suite.window_chrome import create_app
     from devtonic_suite import home as suite_home
     if 'OPENAI_API_KEY' in os.environ or Path(os.environ['HERMES_HOME']) != home / '.devtonic':
         raise RuntimeError('Inherited another account')
@@ -179,7 +180,7 @@ def probe(payload):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         endpoint = f'http://127.0.0.1:{server.server_port}/v1'
         script = script.replace('LOCAL_TEST_ENDPOINT', endpoint)
-        app = wx.App(False)
+        app = create_app(wx)
         temp = home / 'temp'
         temp.mkdir()
         os.environ.update(TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
@@ -198,6 +199,15 @@ def probe(payload):
         window.decision = decide  # Only for this isolated fixture, never the installed launcher.
         if not window.state['agent']:
             raise RuntimeError('Missing installed Agent provenance')
+        if sys.platform == 'linux':
+            import ctypes
+            gtk = ctypes.CDLL('libgtk-3.so.0')
+            gtk.g_get_prgname.restype = gtk.gdk_get_program_class.restype = ctypes.c_char_p
+            # GetIcon() queries the system size, not the installed 256 px icon.
+            icon = window.frame.GetIcons().GetIcon(wx.Size(256, 256))
+            if (gtk.g_get_prgname() != b'devtonic-suite' or gtk.gdk_get_program_class() != b'Devtonic-suite'
+                    or not icon.IsOk()):
+                raise RuntimeError('Installed workspace does not match the Suite desktop launcher')
         results = []
 
         def close_saved(retries=60):

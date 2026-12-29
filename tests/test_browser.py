@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread, current_thread
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from devtonic_suite import browser, desktop
 from devtonic_suite.project import ProjectError
@@ -69,6 +69,26 @@ class BrowserTests(unittest.TestCase):
         config.EnablePersistentStorage.return_value = True
         self.assertIs(browser._private_view(html, 'backend'), html.WebView.New.return_value)
         html.WebView.New.assert_called_once_with(config)
+
+    def test_preview_uses_packaged_icon_only_on_linux(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        icon = root / 'suite.png'
+        icon.touch()
+        self.enterContext(patch.object(browser, '__file__', str(root / 'devtonic_suite' / 'browser.py')))
+        self.enterContext(patch.object(browser, '_block_gtk_files'))
+        for platform in ('linux', 'win32', 'darwin'):
+            with self.subTest(platform=platform), patch.object(sys, 'platform', platform):
+                wx = MagicMock()
+                size = wx.GetClientDisplayRect.return_value = SimpleNamespace(width=1200, height=800)
+                frame = wx.Frame.return_value
+                frame.FromDIP.side_effect = lambda value: size if isinstance(value, tuple) else value
+                with patch.dict(sys.modules, {'wx': wx, 'wx.html2': wx.html2}):
+                    browser._Preview(None, Mock(), 'https://example.test/')
+                if platform == 'linux':
+                    wx.Icon.assert_called_once_with(str(icon), wx.BITMAP_TYPE_PNG)
+                    frame.SetIcon.assert_called_once_with(wx.Icon.return_value)
+                else:
+                    frame.SetIcon.assert_not_called()
 
     def test_navigation_and_external_handoff_validate_the_actual_page(self):
         window = browser._Preview.__new__(browser._Preview)

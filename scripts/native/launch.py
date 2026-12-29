@@ -40,8 +40,9 @@ def create_window():
     prepare()
     import tkinter as tk
     from devtonic_suite.app import App
+    from devtonic_suite.window_chrome import LINUX_APP_ID
 
-    root = tk.Tk(className='DevtonicSuite')
+    root = tk.Tk(className=LINUX_APP_ID if sys.platform == 'linux' else 'DevtonicSuite')
     if sys.platform != 'darwin':
         root.iconphoto(True, tk.PhotoImage(master=root, file=str(ROOT / 'suite.png')))
     return App(root, entry_point=ROOT / 'launch.py')

@@ -53,6 +53,15 @@ test('Chat shows the actual tier, task and checked counters, never a guessed dol
   assert.doesNotMatch(finished, /\$0\.00/);
 });
 
+test('restored messages keep the model without inventing elapsed time; zero is a real duration', () => {
+  const details = elapsed => show(Chat, { busy: false, pending: [], messages: [
+    { who: 'hermes', text: 'A short loop', model: 'demo', elapsed },
+  ] }).match(/class="turn-details">([^<]+)/)?.[1];
+  assert.equal(details(), 'demo');
+  assert.equal(details(0), 'demo · 00:00');
+  assert.equal(details(65), 'demo · 01:05');
+});
+
 test('search matches only names and wraps keyboard selection inside filtered results', async () => {
   const { matchingChats, nextChatIndex } = await import('../chat-switcher.mjs');
   const chats = [...chat.chats, { id: 3, name: 'Ｒｅｌｅａｓｅ build', draft: 'private' }];

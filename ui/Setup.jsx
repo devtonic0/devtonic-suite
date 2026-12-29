@@ -14,18 +14,24 @@ const methods = [
 ];
 
 export default function Setup() {
-  const { state: { setup } } = useStudio();
+  const { state: { setup, chat: { id, version } } } = useStudio();
+  // Retire the request owner, not just the dialog. A phone switch must never
+  // render the old draft in a new chat or let its late reply close a new wizard.
+  return <SetupRequest key={`${id}:${version}`} scope={{ id, version }} firstRun={setup.firstRun} />;
+}
+
+function SetupRequest({ scope, firstRun }) {
   const [request, setRequest] = useState(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     function show(event) { setRequest(current => current || event.detail || {}); }
     window.addEventListener('studio:setup', show);
     return () => window.removeEventListener('studio:setup', show);
   }, []);
-  useEffect(() => { if (setup.firstRun) setRequest({}); }, [setup.firstRun]);
-  return request && <Wizard initial={request} onClose={() => setRequest(null)} />;
+  useEffect(() => { if (firstRun) setRequest({}); }, [firstRun]);
+  return request && <Wizard scope={scope} initial={request} onClose={() => setRequest(null)} />;
 }
 
-function Wizard({ initial, onClose }) {
+function Wizard({ scope, initial, onClose }) {
   const { state, writing, call, notify } = useStudio();
   const { setup, chat } = state;
   const { entries, error: catalogError } = useCatalog();
@@ -48,8 +54,8 @@ function Wizard({ initial, onClose }) {
   const ready = connected(entry, setup);
   const local = kind === 'local';
   const codex = kind === 'codex';
-  const save = routeArgs(chat, setup, entry, draft, true);
-  const route = routeArgs(chat, setup, entry, draft);
+  const save = routeArgs(scope, setup, entry, draft, true);
+  const route = routeArgs(scope, setup, entry, draft);
   const title = step === 0 ? firstRun ? 'Welcome to Devtonic' : 'Set up chat'
     : step === 2 ? 'Choose a model' : local ? 'Local models' : codex ? 'Connect ChatGPT / Codex' : 'Connect with an API key';
 

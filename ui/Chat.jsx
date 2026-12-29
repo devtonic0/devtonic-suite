@@ -5,6 +5,8 @@ import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
 import WorkspaceSettings from './WorkspaceSettings.jsx';
 import { HistorySettings } from './History.jsx';
+import { AccessSettings } from './AccessSettings.jsx';
+import { accessLabel } from './access-state.mjs';
 import { matchingChats, nextChatIndex } from './chat-switcher.mjs';
 import { createDraftSaver } from './chat-drafts.mjs';
 import { UpdateSettings } from './AppUpdates.jsx';
@@ -173,6 +175,7 @@ export function ModelSettings({ onApplied }) {
       </div>
       <WorkspaceSettings />
       <HistorySettings />
+      <AccessSettings disabled={disabled} />
     </div>
   </section>;
 }
@@ -242,7 +245,7 @@ async function copyText(text, button) {
   }
 }
 
-const Message = React.memo(function Message({ who, text, notify, model, tier, elapsed, stats, showStats, showCost }) {
+const Message = React.memo(function Message({ who, remote, text, notify, model, tier, elapsed, stats, showStats, showCost }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -260,7 +263,7 @@ const Message = React.memo(function Message({ who, text, notify, model, tier, el
     showStats && clock(elapsed), showStats && stats?.tokens != null && `${stats.tokens.toLocaleString()} tokens`,
     showCost && stats?.cost].filter(Boolean).join(' · ');
   return <div className={`msg ${who}`}>
-    <div className="who">{who === 'user' ? 'You' : 'Devtonic'}
+    <div className="who">{who === 'user' ? (remote ? 'You · Phone' : 'You') : 'Devtonic'}
       <button className="icon-action" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={copy}>
         {copied ? <Check /> : <Copy />}
       </button>
@@ -412,7 +415,7 @@ function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }
       }
     }}>
       <label>Editing queued prompt {editing.index + 1}
-        <textarea autoFocus rows={3} spellCheck={false} readOnly={saving || stale || review.locked}
+        <textarea autoFocus={!stale} rows={3} spellCheck={false} readOnly={saving || stale || review.locked}
           value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })} />
       </label>
       <span role="status">{stale ? 'Queue changed. Copy your edits before closing.' : 'The original stays queued until you save.'}</span>
@@ -436,7 +439,7 @@ function Stop({ compact = false }) {
   </button>;
 }
 
-function ChatSwitcher({ disabled }) {
+function ChatSwitcher({ disabled, navigate }) {
   const { state: { chat }, act } = useStudio();
   const [mode, setMode] = useState('');
   const [text, setText] = useState('');
@@ -477,7 +480,7 @@ function ChatSwitcher({ disabled }) {
   function select(target) {
     if (disabled) return;
     if (mode) close();
-    if (target !== chat.id) act('chat.select', { ...scope(chat), target });
+    if (target !== chat.id) navigate('chat.select', { target });
   }
   async function save(event) {
     event.preventDefault();
@@ -538,8 +541,8 @@ function ChatSwitcher({ disabled }) {
   </>;
 }
 
-function ChatHeader({ hasDraft }) {
-  const { state, act, confirm, open, writing } = useStudio();
+function ChatHeader({ hasDraft, navigate }) {
+  const { state, confirm, open, writing } = useStudio();
   const { chat, project, review, setup } = state;
   const disabled = routeLocked(state, writing) || !project;
   const ready = useChatReady();
@@ -548,12 +551,12 @@ function ChatHeader({ hasDraft }) {
     : review.locked ? 'Review pending' : !project ? 'Open a folder' : !ready ? 'Set up chat' : 'Ready';
   async function close() {
     if ((hasDraft || chat.turn) && !await confirm('Discard this chat, its draft and review history?')) return;
-    act('chat.close', scope(chat));
+    navigate('chat.close');
   }
   return <div className="chat-meta">
-    <ChatSwitcher key={chat.id} disabled={disabled} />
+    <ChatSwitcher disabled={disabled} navigate={navigate} />
     <button className="icon-action" aria-label="New chat" disabled={disabled || full}
-      title={full ? 'Close a chat first (eight open)' : 'New chat'} onClick={() => act('chat.new', scope(chat))}>
+      title={full ? 'Close a chat first (eight open)' : 'New chat'} onClick={() => navigate('chat.new')}>
       <MessageSquarePlus />
     </button>
     <button className="icon-action" aria-label="Close chat" title="Close chat" disabled={disabled} onClick={close}><X /></button>
@@ -605,7 +608,7 @@ function useDrafts() {
 }
 
 export default function Chat() {
-  const { state, act, open, notify, writing, markDirty, setConfigPage } = useStudio();
+  const { state, act, open, notify, writing, markDirty, setConfigPage, access } = useStudio();
   const { project, review, chat, config } = state;
   const { input, edit, drafts, saver } = useDrafts();
   const auto = config?.routes?.[chat.provider]?.enabled;
@@ -630,7 +633,7 @@ export default function Chat() {
     markDirty('queue', retained.size > 0);
   }, [chat.chats, queueDrafts, markDirty]);
   const composer = useRef(null);
-  const previous = useRef(chat.id);
+  const [focusVersion, setFocusVersion] = useState(null);
   const inFlight = useRef(false);
   const [sending, setSending] = useState(false);
   const ready = useChatReady();
@@ -641,10 +644,14 @@ export default function Chat() {
     window.addEventListener('studio:focus-chat', focus);
     return () => window.removeEventListener('studio:focus-chat', focus);
   }, []);
+  async function navigate(name, args) {
+    // A successful scoped action advances exactly one revision. Its reply and
+    // React's commit can arrive in either order; never focus a later phone switch.
+    if (await act(name, { ...scope(chat), ...args })) setFocusVersion(chat.version + 1);
+  }
   useLayoutEffect(() => {
-    if (previous.current !== chat.id && composer.current?.clientHeight) composer.current.focus();
-    previous.current = chat.id;
-  }, [chat.id]);
+    if (focusVersion === chat.version && composer.current?.clientHeight) composer.current.focus();
+  }, [focusVersion, chat.version]);
   useLayoutEffect(() => {
     const el = composer.current;
     if (el && !CSS.supports('field-sizing', 'content')) {
@@ -690,25 +697,31 @@ export default function Chat() {
       if (!event.repeat) submit(interruptOnEnter || event.ctrlKey || event.metaKey);
     }
   }
+  // Retire held activations on a phone switch or revision, but keep the
+  // composer focused while the same chat advances during typing.
+  const actionKey = `${chat.id}:${chat.version}`;
   return <div className="panel-body conversation suite-chat">
-    <ChatHeader hasDraft={!!input || !!editing} />
+    <ChatHeader key={actionKey} hasDraft={!!input || !!editing} navigate={navigate} />
     <Transcript key={chat.id} suggest={suggest} />
     <div className="composer">
       {chat.missing && <button className="chat-hint" onClick={() => open('help')}>Agent not found · Open setup help <ArrowUpRight size={13} /></button>}
-      {!chat.missing && !ready && <button className="chat-hint" data-action="setup" disabled={routeLocked(state, writing)}
+      {!chat.missing && !ready && <button key={`setup-${actionKey}`} className="chat-hint" data-action="setup" disabled={routeLocked(state, writing)}
         onClick={() => openSetup()}>Set up chat <ArrowUpRight size={13} /></button>}
       {review.locked && <button className="chat-hint" onClick={() => open('review')}>File review · Open review <ArrowUpRight size={13} /></button>}
-      {!!chat.contextPairs && <button type="button" className="chat-hint" disabled={routeLocked(state, writing)}
+      {!!chat.contextPairs && <button key={`context-${actionKey}`} type="button" className="chat-hint" disabled={routeLocked(state, writing)}
         onClick={() => act('chat.context', scope(chat))}>Review saved context · {chat.contextPairs} {chat.contextPairs === 1 ? 'exchange' : 'exchanges'} · not sent by default</button>}
       {chat.contextReady && <div className="route-prediction">Saved context included on your next turn with {chat.model} only.</div>}
-      {project && <div className="chat-access">
-        <button type="button" aria-label="Project tools" aria-pressed={!!chat.projectTools}
+      {project && <div className="chat-access" data-full={!!access?.full && chat.projectTools}>
+        <button key={actionKey} type="button" aria-label="Project tools" aria-pressed={!!chat.projectTools}
           disabled={routeLocked(state, writing) || sending}
           title={chat.projectTools ? 'Switch to chat only' : 'Let the agent request project access'}
           onClick={() => act('chat.access', { ...scope(chat), enabled: !chat.projectTools })}>
-          <ShieldCheck size={13} />{chat.projectTools ? 'Ask first' : 'Chat only'}
+          <ShieldCheck size={13} />{accessLabel(chat.projectTools, access)}
         </button>
-        <span>{chat.projectTools ? 'Approve reads per turn, edits and commands individually.' : 'Project tools off for this chat.'}</span>
+        <span>{chat.busy && chat.remoteTurn ? 'Phone turn · chat only' : !chat.projectTools ? 'Project tools off for this chat.'
+          : access?.count === null ? 'Saved rules and Full access are unavailable.'
+          : access?.full ? 'Tools run without asking. Turn off in Settings.' : access?.count
+            ? 'Matching rules apply automatically. Manage in Settings.' : 'Choose once or always in each approval.'}</span>
       </div>}
       <PromptQueue key={`queue-${chat.id}`} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
       <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
@@ -716,8 +729,8 @@ export default function Chat() {
         onChange={e => edit(e.target.value)} onKeyDown={keyDown} />
       {predicted && <div className="route-prediction" role="status">{tiers[predicted.tier]} → {predicted.model}
         {!!chat.turn && predicted.model !== chat.sessionModel && ' · fresh session'}</div>}
-      <div className="compose-tools">
-        <ModelPicker key={chat.id} />
+      <div key={`tools-${actionKey}`} className="compose-tools">
+        <ModelPicker />
         <button type="button" className={`chat-router auto-mode${auto ? ' enabled' : ''}`} aria-label="Configure Auto routing"
           title={auto ? 'Auto routing enabled · Edit tiers' : 'Configure automatic model switching'}
           onClick={() => { setConfigPage('auto'); open('config'); }}>Auto{auto && ' on'}</button>

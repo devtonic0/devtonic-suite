@@ -1,0 +1,76 @@
+import React, { useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import ArrowUp from 'lucide-react-native/icons/arrow-up';
+import ArrowDown from 'lucide-react-native/icons/arrow-down';
+import ShieldCheck from 'lucide-react-native/icons/shield-check';
+import Square from 'lucide-react-native/icons/square';
+import { Button, Detail, Heading, Mark, common as c, mono, useColors } from './ui';
+
+function Bubble({ item, large }) {
+  const p = useColors();
+  if (item.who === 'system') return <Text selectable style={[s.system, { color: p.dim }]}>{item.text}</Text>;
+  const mine = item.who === 'user';
+  return <View style={[s.message, { alignSelf: mine ? 'flex-end' : 'flex-start', alignItems: mine ? 'flex-end' : 'flex-start' }]}>
+    <View style={[c.row, { gap: 6 }]}>{!mine && <Mark size={14}/>}
+      <Text style={[c.label, { color: mine ? p.ink : p.dim }]}>{mine ? 'You' : 'Devtonic'}</Text>
+    </View>
+    <View style={[s.bubble, { backgroundColor: mine ? p.tint : p.raised, borderColor: mine ? p.accent + '50' : p.line },
+      mine ? { borderTopRightRadius: 4 } : { borderTopLeftRadius: 4 }]}>
+      <Text selectable style={[c.body, { color: p.fg }, large && { fontSize: 19, lineHeight: 28 }]}>{item.text}</Text>
+    </View>
+  </View>;
+}
+
+export function Chat({ phone, state, options, visit }) {
+  const { data: { chat }, draft, action } = state;
+  const p = useColors(), list = useRef(null);
+  const [scrolled, setScrolled] = useState(false);
+  const canSend = chat.canSend && !chat.busy && !action && !!draft.trim();
+  const latest = () => list.current?.scrollToOffset({ offset: 0, animated: true });
+  async function send() { if (await phone.act('send', chat)) latest(); }
+  return <View style={[c.flex, s.column]}>
+    <FlatList ref={list} data={[...chat.messages].reverse()} inverted={chat.messages.length > 0} style={c.flex}
+      contentContainerStyle={[s.messages, !chat.messages.length && s.empty]}
+      keyExtractor={(_, i) => String(chat.messages.length - i)}
+      renderItem={({ item }) => <Bubble item={item} large={options.large}/>}
+      keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
+      onScroll={event => setScrolled(event.nativeEvent.contentOffset.y > 240)} scrollEventThrottle={100}
+      ListEmptyComponent={<View style={s.empty}>
+        <Mark size={42}/><Heading>Start a conversation</Heading>
+        <Detail style={{ textAlign: 'center' }}>Messages appear here and in the active chat on your computer.</Detail>
+      </View>}/>
+    {scrolled && <Button compact title="Latest message" icon={ArrowDown} style={{ alignSelf: 'center' }} onPress={latest}/>}
+    {(chat.busy || !chat.canSend || !!action) && <Pressable accessibilityRole="button" accessibilityLabel="View turn details"
+      onPress={() => visit('Agents')} style={[c.row, s.activity]}>
+      {(action || chat.busy) && <ActivityIndicator size="small" color={p.accent}/>}
+      <Detail style={c.flex}>{action === 'send' ? 'Sending…' : chat.status || 'Check the active chat on your computer.'}</Detail>
+    </Pressable>}
+    <View style={[s.compose, { backgroundColor: p.panel, borderColor: p.edge }]}>
+      <View style={[c.row, { alignItems: 'flex-end' }]}>
+        <TextInput multiline maxLength={8000} value={draft} accessibilityLabel="Message" placeholder="Message Devtonic" placeholderTextColor={p.dim}
+          editable={!action} onChangeText={value => phone.edit(chat, value)} autoComplete="off" autoCorrect={false}
+          importantForAutofill="no" textContentType="none" keyboardAppearance={options.dark ? 'dark' : 'light'}
+          style={[c.flex, s.input, { color: p.fg }]}/>
+        {chat.canStop ? <Button title="Stop turn" icon={Square} compact danger disabled={!!action} onPress={() => phone.act('stop', chat)}/> :
+          <Button title="Send message" icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
+      </View>
+      <View style={[c.row, { gap: 6, paddingHorizontal: 4, paddingBottom: 3 }]}>
+        <ShieldCheck size={15} color={p.accent}/>
+        <Text style={{ color: p.ink, fontWeight: '600', fontSize: 13 }}>Chat only</Text>
+        <Text style={[c.flex, { color: p.dim, textAlign: 'right', fontSize: 13 }]} numberOfLines={1}>{draft.length > 7500 ? `${draft.length}/8000` : chat.model}</Text>
+      </View>
+    </View>
+  </View>;
+}
+
+const s = StyleSheet.create({
+  column: { width: '100%', maxWidth: 730, alignSelf: 'center' },
+  messages: { padding: 16, gap: 17 },
+  message: { maxWidth: '92%', gap: 6 },
+  system: { textAlign: 'center', fontFamily: mono, fontSize: 13, lineHeight: 19, paddingHorizontal: 10 },
+  bubble: { paddingHorizontal: 14, paddingVertical: 11, borderWidth: 1, borderRadius: 17 },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, gap: 12 },
+  activity: { minHeight: 44, marginHorizontal: 16 },
+  compose: { padding: 10, gap: 9, marginHorizontal: 12, marginVertical: 10, borderWidth: 1, borderRadius: 19 },
+  input: { fontSize: 16, lineHeight: 22, paddingVertical: 12, paddingHorizontal: 5, minHeight: 46, maxHeight: 136 },
+});

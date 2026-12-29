@@ -1,0 +1,157 @@
+// One foreground owner. No request (including a periodic refresh) crosses an epoch.
+const uncertain = 'Delivery is unconfirmed. Check the conversation before sending again.';
+const offline = 'Check your connection and keep the linked Suite window open. If it closed or switched workspaces, unlink and scan a new code.';
+const publicError = error => ['invitation', 'expired', 'pair', 'storage', 'desktop', 'invalid'].includes(error?.code)
+  ? error.message : offline;
+const draftKey = data => JSON.stringify([data.slot, data.project, data.chat.id]);
+
+export function createSession(link) {
+  let state = { status: 'paused' }, token = 0, invitation, refreshing, warning = '';
+  let unlinkNotice = '';
+  const listeners = new Set(), drafts = new Map();
+  function show(next) {
+    state = next;
+    for (const notify of listeners) notify();
+  }
+  function reset() {
+    token++;
+    invitation = refreshing = undefined;
+    if (state.action === 'send') warning = uncertain;
+  }
+  function welcome(notice = unlinkNotice) {
+    drafts.clear();
+    warning = '';
+    show({ status: 'welcome', notice });
+  }
+  function online(data, notice = warning) {
+    unlinkNotice = '';
+    show({ status: 'online', data, host: link.host, draft: drafts.get(draftKey(data)) ?? '', notice });
+  }
+  function disconnected(error) {
+    link.close();
+    show({ status: 'offline', notice: publicError(error) });
+  }
+  function pause() {
+    reset();
+    link.close();
+    show({ status: 'paused' });
+  }
+  async function resume() {
+    if (state.retrying) return;
+    reset();
+    const owner = token;
+    show(state.status === 'offline' ? { ...state, retrying: true } : { status: 'connecting' });
+    try {
+      const data = await link.resume();
+      if (owner === token) data ? online(data) : welcome();
+    } catch (error) { if (owner === token) disconnected(error); }
+  }
+  function review(raw) {
+    if (state.status !== 'welcome') return;
+    try {
+      const meta = link.inspect(raw);
+      invitation = raw;
+      show({ status: 'review', ...meta });
+    } catch (error) { welcome(publicError(error)); }
+  }
+  async function confirm() {
+    if (state.status !== 'review') return;
+    const owner = token;
+    show({ ...state, status: 'pairing' });
+    try {
+      const pending = link.pair(invitation, code => {
+        if (owner === token) show({ ...state, code });
+      }, () => {
+        if (owner === token) show({ status: 'connecting' });
+      });
+      invitation = undefined;
+      const data = await pending;
+      if (owner === token) online(data);
+    } catch (error) {
+      if (owner !== token) return;
+      if (link.saved) disconnected(error);
+      else welcome(publicError(error));
+    }
+  }
+  function cancel() {
+    if (!['review', 'pairing'].includes(state.status)) return;
+    reset();
+    link.close();
+    welcome();
+  }
+  async function poll() {
+    if (state.status === 'offline') return resume();
+    if (state.status !== 'online' || state.action || refreshing) return;
+    const owner = token;
+    refreshing = link.request('state');
+    try {
+      const data = await refreshing;
+      if (owner === token) online(data, state.notice);
+    } catch (error) { if (owner === token) disconnected(error); }
+    finally { if (owner === token) refreshing = undefined; }
+  }
+  function edit(chat, text) {
+    if (state.data?.chat.id !== chat.id || state.action === 'send') return;
+    const key = draftKey(state.data);
+    if (text) drafts.set(key, text); else drafts.delete(key);
+    show({ ...state, draft: text });
+  }
+  async function act(name, chat, target) {
+    if (state.status !== 'online' || state.action) return false;
+    const owner = token;
+    const { id, version } = chat;
+    const args = { id, version };
+    if (name === 'select') args.target = target;
+    if (name === 'send') args.text = state.draft.trim();
+    // If a poll is already in flight, check the revision again before sending.
+    if (refreshing) {
+      show({ ...state, action: 'waiting' });
+      try { await refreshing; } catch { return false; }
+    }
+    if (owner !== token || state.status !== 'online') return false;
+    const active = state.data.chat;
+    if (active.id !== id || active.version !== version) {
+      show({ ...state, action: null, notice: 'The chat changed on your computer. Review it before continuing.' });
+      return false;
+    }
+    if (name === 'send' && (!args.text || !active.canSend || active.busy)) return false;
+    if (name === 'stop' && !active.canStop) return false;
+    if (['new', 'select'].includes(name) && active.busy) return false;
+    const key = draftKey(state.data);
+    show({ ...state, action: name, notice: '' });
+    try {
+      const data = await link.request(name, args);
+      if (owner !== token) return false;
+      if (name === 'send' && drafts.get(key)?.trim() === args.text) drafts.delete(key);
+      warning = '';
+      online(data);
+      return true;
+    } catch (error) {
+      if (owner !== token) return false;
+      if (error?.code === 'desktop' || error?.code === 'invalid') {
+        show({ ...state, action: null, notice: publicError(error) });
+      } else {
+        if (name === 'send') warning = uncertain;
+        disconnected(error);
+      }
+      return false;
+    }
+  }
+  async function unlink() {
+    if (!['online', 'offline'].includes(state.status)) return;
+    reset();
+    const owner = token;
+    show({ status: 'unlinking' });
+    drafts.clear();
+    try {
+      const confirmed = await link.unlink();
+      // A foreground read queues behind this deletion. Keep its result across pauses,
+      // but let only the current foreground owner show the welcome screen.
+      unlinkNotice = confirmed ? '' : 'Removed from this phone. Also unlink in Suite on your computer.';
+      if (owner === token) welcome();
+    } catch (error) { if (owner === token) disconnected(error); }
+  }
+  return { read: () => state, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    pause, resume, review, confirm, cancel, poll, edit, act, unlink,
+    dismiss() { warning = unlinkNotice = ''; show({ ...state, notice: '' }); } };
+}

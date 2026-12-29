@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "Devtonic Suite",
+    "slug": "devtonic-suite-mobile",
+    "version": "0.1.0",
+    "platforms": ["ios", "android"],
+    "orientation": "portrait",
+    "icon": "./icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": { "bundleIdentifier": "io.devtonic.suite.mobile" },
+    "android": {
+      "package": "io.devtonic.suite.mobile",
+      "softwareKeyboardLayoutMode": "resize",
+      "blockedPermissions": ["android.permission.RECORD_AUDIO", "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"]
+    },
+    "plugins": [
+      ["expo-camera", {
+        "cameraPermission": "Scan a private QR code to link this phone to Devtonic Suite on your computer.",
+        "microphonePermission": false,
+        "recordAudioAndroid": false,
+        "barcodeScannerEnabled": true
+      }],
+      ["expo-secure-store", { "configureAndroidBackup": true, "faceIDPermission": false }],
+      "./withRelayPolicy.cjs"
+    ]
+  }
+}

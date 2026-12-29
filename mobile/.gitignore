@@ -1,0 +1,14 @@
+/.expo/
+/android/
+/ios/
+/node_modules/
+/dist/
+/coverage/
+*.keystore
+*.mobileprovision
+*.p8
+*.ipa
+*.apk
+*.aab
+*.hbc
+*.bundle

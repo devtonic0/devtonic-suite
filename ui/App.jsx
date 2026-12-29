@@ -5,6 +5,7 @@ import { defaultLayout, restoreLayout, visiblePanels } from './dock-layout.mjs';
 import { StudioContext, useStudio, preference } from './bridge.js';
 import Navigation, { PanelLabel } from './Navigation.jsx';
 import { UpdateProvider } from './AppUpdates.jsx';
+import { useAccess } from './AccessSettings.jsx';
 import Setup from './Setup.jsx';
 import Browser from './Browser.jsx';
 import Workspaces from './Workspaces.jsx';
@@ -137,6 +138,7 @@ export default function App({ state, request }) {
     [act, state.workspace.slot]);
   useEffect(() => { if (state.workspace.warning) setNotice(state.workspace.warning); }, [state.workspace.warning]);
   const { dirty, writing, markDirty, markWriting, guards } = useGuards(call, setNotice);
+  const access = useAccess(call, state.project, state.chat.version, active.includes('settings'), setNotice);
   const mission = useMission(state.project, call, confirm, setNotice, markDirty, markWriting);
   const history = useElectronHistory(call);
   const closeGuarded = useCallback(async id => {
@@ -232,7 +234,7 @@ export default function App({ state, request }) {
   }
 
   const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
-  return <StudioContext.Provider value={{ state, call, act, confirm, pick, notify: setNotice, open: openTab,
+  return <StudioContext.Provider value={{ state, call, act, confirm, pick, access, notify: setNotice, open: openTab,
     draft, setDraft, saveView, mission, history, note: mission.note, setNote: mission.setNote,
     file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting,
     closeGuarded, configPage, setConfigPage, resetLayout, visible: active }}>

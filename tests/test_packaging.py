@@ -195,6 +195,34 @@ class PackagingTests(unittest.TestCase):
             with self.subTest(event=event), self.assertRaises(OSError):
                 smoke.offline(event, args)
 
+    def test_ci_checks_companion_and_both_phone_exports_without_publish_access(self):
+        workflow = (ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+        self.assertIn('  companion:\n', workflow)
+        for package in ('mobile', 'relay'):
+            self.assertIn(f'npm --prefix {package} ci --ignore-scripts', workflow)
+            self.assertIn(f'npm --prefix {package} test', workflow)
+        self.assertIn('npm --prefix mobile run export', workflow)
+        self.assertNotIn(': write', workflow)
+        self.assertNotIn('secrets.', workflow)
+        for action in re.findall(r'uses:\s+(\S+)', workflow):
+            self.assertRegex(action, r'@[a-f0-9]{40}$')
+
+    def test_installed_phone_probe_refuses_missing_transport_tests(self):
+        studio = script('smoke_studio')
+        result = unittest.TestResult()
+        with self.assertRaises(RuntimeError):
+            studio.require_phone_tests(result)
+        result.testsRun = 1
+        result.addSkip(self, 'transport unavailable')
+        with self.assertRaises(RuntimeError):
+            studio.require_phone_tests(result)
+        result.skipped.clear()
+        studio.require_phone_tests(result)
+        result.failures.append((self, 'private failure'))
+        with self.assertRaises(RuntimeError) as denied:
+            studio.require_phone_tests(result)
+        self.assertNotIn('private failure', str(denied.exception))
+
     def test_ci_pins_actions_and_smokes_before_upload(self):
         workflow = (ROOT / '.github/workflows/native.yml').read_text(encoding='utf-8')
         builds, marker, publisher = workflow.partition('\n  release:\n')

@@ -1,5 +1,5 @@
 """One turn at a time. Tk stays on its main thread, including all error UI."""
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -25,9 +25,11 @@ class Workspace:
         self._asking = Event()
         self._session = None
         self._session_model = None
+        self._session_remote = False
         self.options = {}
         self.project = self.approve = None
         self.project_access = False
+        self.phone_turn = False
         self.resume_history = []
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
@@ -86,6 +88,7 @@ class Workspace:
                 self._session.close()
         self._session = None
         self._session_model = None
+        self._session_remote = False
 
     def pause_queue(self):
         # No automatic replacement is pending once dispatch has been refused.
@@ -106,7 +109,7 @@ class Workspace:
         self.cancel_failed = False
         self.paused = False
 
-    def send(self, root, model, provider, prompt):
+    def send(self, root, model, provider, prompt, *, phone_admission=None):
         if self.busy or self._pending:
             raise RuntimeError('Finish or clear the current queue first.')
         if not root or not Path(root).is_dir():
@@ -114,12 +117,16 @@ class Workspace:
         if not prompt.strip():
             raise ValueError('Enter a question first.')
         key = (Path(root).resolve(), model.strip(), provider.strip())
-        if key != self._key:
-            resume = self.resume_history if self._key is None else []
-            self.reset()
-            self._key = key
-            self.resume_history = resume
-        self._start(prompt.strip())
+        # Do not hold the link's lock over filesystem or route validation.
+        # Once unlinked, a queued phone request must not start a paid turn.
+        remote = phone_admission is not None
+        with phone_admission if remote else nullcontext():
+            if key != self._key:
+                resume = self.resume_history if self._key is None else []
+                self.reset()
+                self._key = key
+                self.resume_history = resume
+            self._start(prompt.strip(), phone=remote)
 
     def send_review(self, request):
         """One confirmed request, never a queued prompt or retry candidate."""
@@ -131,15 +138,21 @@ class Workspace:
             self._key = key
         self._start(None, request)
 
-    def _start(self, prompt, request=None, *, retry=False):
+    def _start(self, prompt, request=None, *, retry=False, phone=False):
         # The queue retains the selected base route. Classify the final text
         # only when admitted; Retry and confirmed file reviews cannot drift.
         root, model, provider = self._key
         if not retry:
+            # Latch before starting the background turn. Retrying a phone prompt
+            # never upgrades it to a local tool-capable prompt.
+            self.phone_turn = phone
             self.actual_model, self.tier = (model, '') if request is not None else preferences.route(
                 self.options.get('routes', {}), provider, model, prompt)
         # A review changes the displayed model, not the ordinary chat's history.
-        if request is None and self._session is not None and self.actual_model != self._session_model:
+        # A phone can continue a conversation, but its input must never be
+        # replayed into a session that regains desktop tools (even on Retry).
+        if request is None and self._session is not None and (
+                self.actual_model != self._session_model or self._session_remote and not self.phone_turn):
             self._retire_session()
         self.plan = TurnPlan()
         self.turn_stats = None
@@ -294,10 +307,13 @@ class Workspace:
                 else:
                     self._session = self.factory(project_root=root, model=model, provider=provider)
                 self._session_model = model
+            self._session_remote = self.phone_turn
             if desktop:
-                if self.project_access and self.approve and self.project and self.project.root == root:
+                if (not self.phone_turn and self.project_access and self.approve and self.project
+                        and self.project.root == root):
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop)
-                self._session.configure(self.options, self.plan)
+                options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
+                self._session.configure(options, self.plan)
             if not self._stop.is_set():
                 self._asking.set()
                 text = self._run_turn(self._session, prompt)

@@ -2,6 +2,7 @@
 from base64 import b64encode
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
+import importlib.util
 from io import BytesIO
 import json
 import os
@@ -10,6 +11,7 @@ import runpy
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import unittest
 from unittest.mock import Mock
 
 
@@ -63,6 +65,24 @@ def _create_history_fixture(home, project):
     return electron, fixture
 
 
+def require_phone_tests(result):
+    # Optional wheel dependencies are mandatory in every standalone build.
+    if not result.testsRun or result.skipped or not result.wasSuccessful():
+        failed = [case.id() for case, _ in result.errors + result.failures + result.skipped]
+        raise RuntimeError(f'Installed phone checks failed or skipped: {failed}')
+
+
+def check_phone_runtime():
+    tests = Path(__file__).resolve().parents[1] / 'tests'
+    for name in ('test_phone_link', 'test_phone_pairing'):
+        spec = importlib.util.spec_from_file_location(name, tests / (name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        result = unittest.TestResult()
+        unittest.TestLoader().loadTestsFromModule(module).run(result)
+        require_phone_tests(result)
+
+
 def probe(payload):
     home = Path.cwd().resolve()
     profile = home / 'hermes_home'
@@ -79,6 +99,7 @@ def probe(payload):
     from devtonic_suite import home as suite_home
     if 'OPENAI_API_KEY' in os.environ or Path(os.environ['HERMES_HOME']) != home / '.devtonic':
         raise RuntimeError('Inherited another account')
+    check_phone_runtime()
 
     project = home / 'sample project'
     project.mkdir()
@@ -186,9 +207,9 @@ def probe(payload):
         updates = offline_updates(payload)
         updates.start()
         window = Desktop(payload, project=project, updates=updates)
-        def decide(title, description, label):
+        def decide(title, description, label, *, always=None):
             index = len(decisions)
-            if (str(project) not in description or helpers['MODEL'] not in description
+            if (always != 'Always allow' or str(project) not in description or helpers['MODEL'] not in description
                     or index > 2 or label != ('Apply this change' if index == 1 else 'Allow reads this turn')
                     or index == 1 and ('-greeting = "Hello"' not in description
                                        or '+greeting = "Welcome"' not in description)):
@@ -283,7 +304,7 @@ def probe(payload):
         from devtonic_suite.preferences import Preferences
         if not Preferences().read()['routes']['custom']['enabled'] or (project / '.env').exists():
             raise RuntimeError('Unexpected Config or project variable state')
-        print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, approved edit, declined read, Google setup.')
+        print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, approved edit, declined read, Google setup, permission controls, QR and loopback link.')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,13 @@
+# Public HTTPS + WebSocket service. The room registry lives in one process.
+services:
+  - type: web
+    name: devtonic-relay
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PORT
+        value: "8080"

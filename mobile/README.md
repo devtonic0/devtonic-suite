@@ -1,20 +1,39 @@
 # Devtonic Suite · Phone
 
-Native iOS and Android companion for one open Suite window. The phone shares its **active chat**. New chat and switching chats also change the selection on the computer. Phone prompts run in **Chat only**, without local tools, file access or permission approvals. The desktop's configured provider receives your turn.
+The companion shares one Suite window’s **active chat**. Switching chats on the phone also switches them on the computer. The desktop provider receives your prompts in **Chat only**. The phone cannot use tools, access files or approve changes.
 
-## Build and try it
+## Install on iPhone
+
+1. Open [Devtonic Companion](https://devtonic0.github.io/devtonic-suite/) in **Safari**. Check the address before scanning anything.
+2. Choose **Share → Add to Home Screen**. Turn on **Open as Web App** if shown, then tap **Add**. Share may be under More.
+3. Open **Devtonic** from the new icon. [Link your computer](#link-your-computer) below. Installing this version needs no Apple developer account, Expo account or TestFlight invitation. Pairing needs a separate relay.
+
+The Home Screen app keeps the link **in memory only**. Switching apps hides the workspace, disconnects and requests fresh state on return. Reloading, closing or iOS evicting the app loses the link. If the computer still shows a linked phone, choose **Unlink phone** there before creating another invitation. Safari cannot block screenshots or guarantee that iOS hides app-switcher snapshots. Use the native app when those protections matter.
+
+## Build the Home Screen app
+
+From `mobile/` with Node 22.24, run `npm ci --ignore-scripts`, `npm test`, then `npm run build:web`. Serve **only** `dist/phone/` at a trusted HTTPS URL ending in `/`. The manifest and service worker use relative paths. Only the static shell is cached. Pairing and chat need a network connection. Set the relay’s `COMPANION_ORIGIN` to the exact HTTPS **origin** (no path). Use a dedicated origin for private deployments. Do not host untrusted content there. The manual **Phone Home Screen preview** workflow publishes only the built site from `main`, not the desktop or relay.
+
+## Native builds
 
 Use Node 22.24 or a compatible release in `package.json`. This Expo SDK 58 app needs a **native build**, not Expo Go: the Android WebSocket redirect policy is installed at native build time. From `mobile/`:
 
 ```sh
 npm ci --ignore-scripts
 npm test                              # Node wire/session tests + Jest native interaction tests
+npm run test:web                      # Offline composer interaction test in installed Google Chrome
 npm run export                        # iOS + Android Hermes bundles in ignored dist/
 npm run android                       # Android Studio / JDK, emulator or authorized phone
 npm run ios                           # macOS, Xcode and CocoaPods
 ```
 
 The run commands generate native projects locally. Rebuild after changing native dependencies or plugins. Use `npm start` for Metro on later launches with the same development build. Real-device installation can require platform signing. The export command alone does not build an APK or IPA. Avoid sensitive projects in developer builds; do not enable remote debugging or traffic logging.
+
+- **Xcode on a Mac:** connect the iPhone, enable Developer Mode if prompted and sign in to Xcode. Run `npm run ios:device` and select your phone and signing team. If needed, open `ios/DevtonicSuite.xcworkspace` in Xcode and select the team under Signing & Capabilities. [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/) provisioning expires after seven days.
+- **Apple Developer Program members:** use a clean checkout. In `mobile/`, sign in through the official EAS CLI, run `eas init` for your Expo project, then `eas device:create` and register the phone. Run `eas build --platform ios --profile iphone`. Authorize signing in EAS. Open the resulting [internal build](https://docs.expo.dev/build/internal-distribution/) link on the registered phone. New phones need updated provisioning. The `testflight` profile instead creates a store build. Uploading it to App Store Connect and inviting testers are separate steps.
+- **CI:** the [iPhone device build](https://github.com/devtonic0/devtonic-suite/actions/workflows/iphone.yml) compiles an arm64 release without signing credentials. Its `iPhone-unsigned-not-installable` artifact verifies compilation only. It is **not** a TestFlight or device installer. Do not install unknown certificates or profiles to open it.
+
+## Link your computer
 
 1. Set up an [owner-operated WebSocket relay](../relay/README.md) behind trusted TLS, without redirects. Open a workspace and configure chat in Suite on the computer. Keep it awake.
 2. In Suite settings, under **Mobile companion**, choose **Link a phone** and enter the `wss://` relay origin. On the phone tap **Scan QR code** and grant camera access. Use a phone or emulator with a camera that can see the desktop code. No gallery import, clipboard pairing, microphone or photo storage.
@@ -25,8 +44,8 @@ The run commands generate native projects locally. Rebuild after changing native
 ## Privacy and connection limits
 
 - Both devices connect outbound to the same relay. Content is encrypted with AES-256-GCM and room/direction-bound authentication. The relay can observe traffic size, timing, room IDs and network addresses. Never share or log the QR.
-- Only the session URL and rotated session key are saved via Expo SecureStore, using device-only, unlocked access on iOS and Android backup exclusion. The iOS Keychain can outlive uninstall; explicitly unlink. Invitations, private codes, messages and drafts are not saved by the app. Use a trusted keyboard and device lock.
-- The app enables native screen-capture protection, covers inactive screens, closes the socket on backgrounding and never posts notifications. Foregrounding requests a fresh snapshot. It polls every four seconds when idle; reconnecting fetches state only. Drafts stay in memory per workspace and chat. On an uncertain send, check history before manually sending again.
+- In native builds, only the session URL and rotated session key are saved via Expo SecureStore, using device-only, unlocked access on iOS and Android backup exclusion. The iOS Keychain can outlive uninstall; explicitly unlink. Invitations, private codes, messages and drafts are not saved by the app. Use a trusted keyboard and device lock.
+- The native app enables screen-capture protection. Both clients cover inactive screens, close the socket on backgrounding and never post notifications. Foregrounding requests a fresh snapshot. It polls every four seconds when idle; reconnecting fetches state only. Drafts stay in memory per workspace and chat. On an uncertain send, check history before manually sending again.
 - Keep both clocks synchronized (60-second tolerance). For failed pairing, check the certificate and relay, create a new invitation and rescan. If the camera was denied, allow it in phone settings. No account, sign-in, push delivery, arbitrary commands, tool approvals or automatic retries of sends.
 
 ## v1 transport for integration tests

@@ -5,6 +5,7 @@ import ArrowDown from 'lucide-react-native/icons/arrow-down';
 import ShieldCheck from 'lucide-react-native/icons/shield-check';
 import Square from 'lucide-react-native/icons/square';
 import { Button, Detail, Heading, Mark, common as c, mono, useColors } from './ui';
+import { draftLabel } from './session.mjs';
 
 function Bubble({ item, large }) {
   const p = useColors();
@@ -25,7 +26,7 @@ export function Chat({ phone, state, options, visit }) {
   const { data: { chat }, draft, action } = state;
   const p = useColors(), list = useRef(null);
   const [scrolled, setScrolled] = useState(false);
-  const canSend = chat.canSend && !chat.busy && !action && !!draft.trim();
+  const canSend = chat.canSend && !chat.busy && !chat.queue && !action && !!draft.trim();
   const latest = () => list.current?.scrollToOffset({ offset: 0, animated: true });
   async function send() { if (await phone.act('send', chat)) latest(); }
   return <View style={[c.flex, s.column]}>
@@ -40,24 +41,25 @@ export function Chat({ phone, state, options, visit }) {
         <Detail style={{ textAlign: 'center' }}>Messages appear here and in the active chat on your computer.</Detail>
       </View>}/>
     {scrolled && <Button compact title="Latest message" icon={ArrowDown} style={{ alignSelf: 'center' }} onPress={latest}/>}
-    {(chat.busy || !chat.canSend || !!action) && <Pressable accessibilityRole="button" accessibilityLabel="View turn details"
+    {(chat.busy || chat.queue > 0 || !chat.canSend || !!action) && <Pressable accessibilityRole="button" accessibilityLabel="View turn details"
       onPress={() => visit('Agents')} style={[c.row, s.activity]}>
       {(action || chat.busy) && <ActivityIndicator size="small" color={p.accent}/>}
-      <Detail style={c.flex}>{action === 'send' ? 'Sending…' : chat.status || 'Check the active chat on your computer.'}</Detail>
+      <Detail style={c.flex}>{action === 'send' ? 'Sending…' : !chat.busy && chat.queue > 0
+        ? 'Finish or remove queued prompts on your computer.' : chat.status || 'Check the active chat on your computer.'}</Detail>
     </Pressable>}
     <View style={[s.compose, { backgroundColor: p.panel, borderColor: p.edge }]}>
       <View style={[c.row, { alignItems: 'flex-end' }]}>
-        <TextInput multiline maxLength={8000} value={draft} accessibilityLabel="Message" placeholder="Message Devtonic" placeholderTextColor={p.dim}
+        <TextInput multiline value={draft} accessibilityLabel="Message" placeholder="Message Devtonic" placeholderTextColor={p.dim}
           editable={!action} onChangeText={value => phone.edit(chat, value)} autoComplete="off" autoCorrect={false}
           importantForAutofill="no" textContentType="none" keyboardAppearance={options.dark ? 'dark' : 'light'}
           style={[c.flex, s.input, { color: p.fg }]}/>
-        {chat.canStop ? <Button title="Stop turn" icon={Square} compact danger disabled={!!action} onPress={() => phone.act('stop', chat)}/> :
-          <Button title="Send message" icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
+        {chat.canStop ? <Button key="stop" title="Stop turn" icon={Square} compact danger disabled={!!action} onPress={() => phone.act('stop', chat)}/> :
+          <Button key="send" title="Send message" icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
       </View>
       <View style={[c.row, { gap: 6, paddingHorizontal: 4, paddingBottom: 3 }]}>
         <ShieldCheck size={15} color={p.accent}/>
         <Text style={{ color: p.ink, fontWeight: '600', fontSize: 13 }}>Chat only</Text>
-        <Text style={[c.flex, { color: p.dim, textAlign: 'right', fontSize: 13 }]} numberOfLines={1}>{draft.length > 7500 ? `${draft.length}/8000` : chat.model}</Text>
+        <Text style={[c.flex, { color: p.dim, textAlign: 'right', fontSize: 13 }]} numberOfLines={1}>{draftLabel(draft, chat.model)}</Text>
       </View>
     </View>
   </View>;

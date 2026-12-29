@@ -66,7 +66,11 @@ Even when the arguments are identical, the underlying scripts and data can chang
 
 ### Link a phone (developer preview)
 
-Use the [mobile app](mobile/README.md) and an operator-run [secure WebSocket relay](relay/README.md). No hosted relay is configured. On the computer open a project and select **Settings → Mobile companion → Link a phone**. Enter the relay origin, scan the temporary QR in the phone app, and compare the code on both devices before approving on the computer. Never share the QR or a screenshot of it.
+Need a relay address? In **Settings → Mobile companion → Create your own relay**, choose [Render, Koyeb or Railway](relay/README.md#deploy-with-a-provider). Sign in on the provider's site and review its pricing. Open the deployed service's public HTTPS URL and choose **Copy relay address**. The root Dockerfile builds the relay and the phone web app, not the desktop.
+
+On iPhone, open **that same URL** in Safari, tap **Open phone app**, then **Share → Add to Home Screen → Add**. Launch it from the new icon before pairing. Only install from a host you control and trust. This is a Home Screen web app, not a TestFlight download. See [native builds and other install options](mobile/README.md).
+
+Open a project on the computer and select **Settings → Mobile companion → Link a phone**. Enter your [secure WebSocket relay](relay/README.md) origin, scan the temporary QR in the companion, and compare all six digits before approving on the computer. No permanent relay is bundled. Never share the QR or a screenshot of it. Full access is not required. If the controls are unavailable, follow the message beside them to finish a turn, queue, review or save first.
 
 The phone can view this window's Suite chat history, switch conversations, start a chat, send a message, see active work and the Mission summary, or stop the current turn. Sending can incur provider charges. Phone prompts are chat only, even with Full access enabled on the desktop. Returning to desktop chat starts a fresh model session so phone instructions cannot carry over to project tools. The visible transcript stays put. The phone has no editor, shell, raw configuration, connected mailbox or permission controls. Leave Suite open and the computer awake. Select **Unlink phone** on the computer to revoke access. Closing the window or switching workspaces ends the link. A new link requires another scan.
 

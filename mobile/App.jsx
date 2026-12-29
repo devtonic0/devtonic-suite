@@ -13,12 +13,20 @@ import { Workspace } from './Workspace';
 
 function Devices() {
   const p = useColors();
-  return <View style={s.devices} accessible={false}>
+  return <View style={s.devices} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     <View style={[s.device, { backgroundColor: p.raised, borderColor: p.edge }]}><Monitor color={p.fg} size={43} strokeWidth={1.4}/></View>
     <View style={[s.wire, { backgroundColor: p.accent }]}/>
     <View style={[s.seal, { backgroundColor: p.tint, borderColor: p.accent }]}><Lock color={p.ink} size={18}/></View>
     <View style={[s.wire, { backgroundColor: p.accent }]}/>
     <View style={[s.device, { backgroundColor: p.raised, borderColor: p.edge }]}><Smartphone color={p.fg} size={39} strokeWidth={1.4}/></View>
+  </View>;
+}
+
+function Step({ number, children }) {
+  const p = useColors();
+  return <View style={c.row}>
+    <View style={[s.step, { backgroundColor: p.tint }]}><Text style={{ color: p.ink, fontWeight: '600' }}>{number}</Text></View>
+    <Detail style={[c.flex, { color: p.fg }]}>{children}</Detail>
   </View>;
 }
 
@@ -63,8 +71,9 @@ function Connect({ phone, state, scanner, setScanner, error, scan }) {
   }, [phone, state.status, scanner, setScanner]);
   useEffect(() => { consumed.current = false; }, [scanner]);
   return <ScrollView contentContainerStyle={s.intro}>
-    <View style={c.row}><Mark/><Text style={[c.heading, { color: p.fg }]}>Devtonic Suite</Text></View>
-    <View style={[c.flex, { justifyContent: 'center', gap: 18, paddingVertical: 26 }]}>
+    <View style={c.row}><Mark size={25}/><Text style={[c.heading, { color: p.fg }]}>Devtonic</Text>
+      <Text style={[c.label, { color: p.dim, marginLeft: 'auto' }]}>Companion</Text></View>
+    <View style={{ flexGrow: 1, justifyContent: 'center', gap: 16, paddingVertical: 24 }}>
       {state.status === 'offline' ? <>
         <WifiOff color={p.amber} size={46}/>
         <Text style={[s.headline, { color: p.fg }]}>Out of reach</Text>
@@ -87,18 +96,21 @@ function Connect({ phone, state, scanner, setScanner, error, scan }) {
         <Button title="Cancel" onPress={() => setScanner(false)}/>
       </> : welcome ? <>
         <Devices/>
-        <Text style={[s.headline, { color: p.fg }]}>Link your computer</Text>
-        <Detail style={c.body}>Continue a chat, check the current turn and see your mission from this phone.</Detail>
+        <View style={{ gap: 8 }}>
+          <Text accessibilityRole="header" style={[s.headline, { color: p.fg }]}>Link your computer</Text>
+          <Detail style={c.body}>Continue your chat and check progress from your phone.</Detail>
+        </View>
         <Card>
-          <Heading>On your computer</Heading>
-          <Detail>In Devtonic Suite, open Settings → Mobile companion → Link a phone. Keep the workspace open and your computer awake.</Detail>
+          <Step number="1">In Suite, open a project and go to Settings → Mobile companion.</Step>
+          <Step number="2">Choose Link a phone and enter your secure relay address.</Step>
+          <Step number="3">Scan the code and compare all six digits before approving on your computer.</Step>
         </Card>
         <Notice message={error || state.notice}/>
         <Button primary title="Scan QR code" icon={ScanQrCode} onPress={scan}/>
         {error && <Button title="Open phone settings" onPress={() => Linking.openSettings().catch(() => {})}/>}
       </> : <Invitation phone={phone} state={state}/>}
     </View>
-    <View style={c.row}><Lock size={16} color={p.dim}/><Detail style={c.flex}>Encrypted link · Keep your QR code private.</Detail></View>
+    <View style={[c.row, { justifyContent: 'center' }]}><Lock size={15} color={p.dim}/><Detail>End-to-end encrypted · Chat only</Detail></View>
   </ScrollView>;
 }
 
@@ -140,8 +152,9 @@ const s = StyleSheet.create({
   intro: { flexGrow: 1, width: '100%', maxWidth: 520, alignSelf: 'center', padding: 24 },
   headline: { fontWeight: '700', fontSize: 33, letterSpacing: -1 },
   code: { textAlign: 'center', fontFamily: mono, fontSize: 42, fontWeight: '600', letterSpacing: 2, paddingVertical: 16 },
-  devices: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginVertical: 18 },
-  device: { width: 84, height: 84, borderRadius: 24, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  devices: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginVertical: 12 },
+  device: { width: 76, height: 76, borderRadius: 21, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  step: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   seal: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   wire: { height: 1, width: '10%' },
   camera: { width: '100%', aspectRatio: 1, borderRadius: 24, borderWidth: 2, overflow: 'hidden' },

@@ -1,0 +1,71 @@
+name: iPhone device build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/iphone.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/iphone.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: mobile
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_DOTENV: '1'
+      COCOAPODS_DISABLE_STATS: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Prepare the native target
+        run: |
+          xcodebuild -version
+          npm ci --ignore-scripts
+          npx --no-install expo prebuild --platform ios --no-install
+          cd ios && pod install
+      - name: Compile Release for a physical iPhone (no signing keys)
+        run: |
+          xcodebuild -quiet -workspace ios/DevtonicSuite.xcworkspace -scheme DevtonicSuite \
+            -configuration Release -destination 'generic/platform=iOS' -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Verify device binary, bundle ID, camera description and embedded JS
+        run: |
+          app="$RUNNER_TEMP/device/Build/Products/Release-iphoneos/DevtonicSuite.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = io.devtonic.suite.mobile
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          test -n "$(plutil -extract NSCameraUsageDescription raw "$app/Info.plist")"
+          test ! -e "$app/embedded.mobileprovision"
+          test -s "$app/main.jsbundle"
+          lipo "$app/DevtonicSuite" -verify_arch arm64
+          cd "$RUNNER_TEMP"
+          ditto -c -k --keepParent "$app" DevtonicSuite-iphoneos-unsigned.zip
+          shasum -a 256 DevtonicSuite-iphoneos-unsigned.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iPhone-unsigned-not-installable
+          path: |
+            ${{ runner.temp }}/DevtonicSuite-iphoneos-unsigned.zip
+            ${{ runner.temp }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

@@ -1,6 +1,80 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { compileFunction } from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { accessLabel, linkLabel, initialAccess, changeAccess, canUnlink } from '../access-state.mjs';
+
+const directory = fileURLToPath(new URL('../', import.meta.url));
+const bundle = buildSync({ stdin: { resolveDir: directory, contents: `
+  export { StudioContext } from './bridge.js';
+  export { AccessSettings } from './AccessSettings.jsx';` },
+  bundle: true, platform: 'node', packages: 'external', loader: { '.css': 'empty' }, write: false });
+const mod = {};
+compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(mod, createRequire(import.meta.url));
+const { AccessSettings, StudioContext } = mod.exports;
+
+function cards({ project = 'demo', chat = {}, review = {}, writing = {}, access = {}, saving = false } = {}) {
+  const state = { project, chat: { pending: [], ...chat }, review };
+  const value = { state, writing, access: { ...initialAccess, ...access } };
+  const html = renderToStaticMarkup(createElement(StudioContext.Provider, { value }, createElement(AccessSettings, { saving })));
+  const card = label => html.split(`aria-label="${label}"`)[1].split('</section>')[0];
+  return { phone: card('Link a phone'), full: card('Danger zone') };
+}
+
+test('both settings explain their own lock and offer the right way back, even far down Settings', () => {
+  for (const [changes, reason, action] of [
+    [{ project: '' }, /Open a project/, /Open folder/],
+    [{ chat: { busy: true } }, /current turn/, /Open chat/],
+    [{ chat: { pending: ['private draft'], paused: true } }, /queued prompt/, /Open chat/],
+    [{ review: { locked: true } }, /file review/, /Open review/],
+    [{ writing: { code: true } }, /save/, null],
+    [{ saving: true }, /save/, null],
+  ]) {
+    for (const card of Object.values(cards(changes))) {
+      assert.match(card, reason);
+      assert.match(card, /<button[^>]*disabled=""/);
+      assert.match(card, /aria-describedby=/);
+      if (action) assert.match(card, action);
+      assert.doesNotMatch(card, /private draft/);
+    }
+  }
+});
+
+test('ready controls are clickable, and removing access or unlinking never waits for an idle chat', () => {
+  const idle = cards();
+  assert.match(idle.full, /role="switch"[^>]*aria-checked="false"/);
+  assert.match(idle.phone, /Link a phone/);
+  for (const card of Object.values(idle)) assert.doesNotMatch(card, /disabled=""/);
+  const revoke = cards({ chat: { busy: true }, access: { full: true, phone: 'linked' } });
+  assert.match(revoke.full, /aria-checked="true"/);
+  assert.match(revoke.phone, /Unlink phone/);
+  for (const card of Object.values(revoke)) assert.doesNotMatch(card, /disabled=""|current turn/);
+  const unavailable = cards({ access: { count: null } });
+  assert.match(unavailable.full, /Check again/);
+  assert.doesNotMatch(unavailable.phone, /disabled=""|Permissions unavailable/);
+});
+
+test('relay setup is available before pairing, never asks for credentials and disappears when linked', () => {
+  for (const phone of [cards().phone, cards({ project: '' }).phone]) {
+    assert.match(phone, /Create your own relay/);
+    assert.match(phone, /Copy relay address/);
+    for (const provider of ['Railway', 'Render', 'Koyeb']) assert.match(phone, new RegExp(provider));
+    assert.match(phone, /Generate Domain/);
+    assert.match(phone, /public HTTPS/);
+    assert.doesNotMatch(phone, /<a\b|href=|<input|<form|<iframe/);
+  }
+  assert.doesNotMatch(cards({ access: { phone: 'linked' } }).phone, /Create your own relay|Railway|Render|Koyeb/);
+});
+
+test('native refusal stays next to its control, not on the unrelated card', () => {
+  const { full, phone } = cards({ access: { failure: { name: 'phone.pair', message: 'Check the relay address.' } } });
+  assert.match(phone, /role="alert"[^>]*>Check the relay address/);
+  assert.doesNotMatch(full, /Check the relay address/);
+});
 
 test('full access never masks chat only, and permission scopes are visible', () => {
   assert.equal(accessLabel(false, { full: true }), 'Chat only');

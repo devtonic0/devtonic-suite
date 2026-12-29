@@ -27,6 +27,10 @@ from .window_chrome import WindowChrome, create_app
 
 
 _SWITCH = ('workspace.open', 'workspace.close', 'project.pick')
+# Explicit allowlist: never ignore an unknown request, project mutation,
+# foreground turn, worker launch or linked-phone action during a native grant.
+_PASSIVE_VIEWS = ('workspace.view', 'workspace.recent', 'files.list', 'files.search', 'git.status', 'git.diff',
+                  'mission.load', 'progress.load', 'history.list', 'setup.catalog', 'config.schema', 'config.read')
 _MODEL_BUSY = 'Finish or stop the local model operation before restarting.'
 
 
@@ -255,6 +259,7 @@ class Desktop(AccessControls):
                                'Devtonic Suite', self.wx.OK | self.wx.ICON_WARNING, self.frame)
             return
         self.pending.discard(reply.get('id'))
+        self._pending_views.discard(reply.get('id'))
         if reply.get('id') == self.signing_in:
             self.signing_in = None
         if 'state' in reply:
@@ -548,6 +553,8 @@ class Desktop(AccessControls):
             self.view.Enable(False)
         if name not in ('usage.prices', 'setup.refresh', 'local.list', 'local.status'):
             self.pending.add(request.id)
+            if name in _PASSIVE_VIEWS:
+                self._pending_views.add(request.id)
         self.worker.jobs.put((request, path))
 
     def _start_restart(self, operation):

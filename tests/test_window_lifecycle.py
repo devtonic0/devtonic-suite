@@ -31,6 +31,60 @@ class LifecycleTests(unittest.TestCase):
         raw = json.dumps(dict(token='ui', id=number, epoch=1, name=name, args=args))
         self.host.message(SimpleNamespace(GetString=lambda: raw))
 
+    def test_settings_prompts_do_not_wait_for_background_views_but_close_still_does(self):
+        h = self.host
+        h.worker.studio.epoch = 1
+        h.worker.studio.project = SimpleNamespace(root=Path('fixture'))
+        h.phone = None
+        h.permissions = Mock()
+        h.permissions.full_access.return_value = False
+        h.permissions.count.return_value = 0
+        h.confirm = Mock(return_value=False)
+        h.pair_phone = Mock()
+        self.send(1, 'workspace.view', drafts={})
+        self.send(2, 'files.list', path='')
+        self.send(3, 'git.status')
+        self.assertEqual(h.pending, {1, 2, 3})
+        self.send(4, 'access.full', enabled=True)
+        self.send(5, 'phone.pair')
+        h.confirm.assert_called_once()
+        h.pair_phone.assert_called_once()
+        h.permissions.set_full_access.assert_not_called()
+        event = Mock(CanVeto=lambda: True)
+        h.close(event)
+        event.Veto.assert_called_once()
+        # One actual mutation amid background acknowledgements must still block
+        # both. Reuse a completed request ID to catch stale exemptions.
+        h.reply(id=1, error='View could not be saved')
+        self.send(1, 'chat.send', id=1, version=0, text='Fixture')
+        self.send(6, 'access.full', enabled=True)
+        self.send(7, 'phone.pair')
+        h.confirm.assert_called_once()
+        h.pair_phone.assert_called_once()
+        self.assertIn('error', h.send.call_args.args[1])
+        self.assertFalse(h._idle())
+        h.reply(id=1)
+        self.assertTrue(h._idle())
+        self.assertEqual(h.pending, {2, 3})
+
+    def test_view_save_arriving_in_native_confirmation_does_not_discard_a_decision(self):
+        h = self.host
+        h.worker.studio.epoch = 1
+        h.worker.studio.project = SimpleNamespace(root=Path('fixture'))
+        h.phone = None
+        h.permissions = Mock()
+        h.permissions.full_access.return_value = True
+        h.permissions.count.return_value = 0
+        h.confirm = lambda _: self.send(12, 'workspace.view', drafts={}) or True
+        self.send(11, 'access.full', enabled=True)
+        h.permissions.set_full_access.assert_called_once_with(h.worker.studio.project, True)
+        self.assertEqual(h.pending, {12})
+        h.reply(id=12)
+        h.permissions.set_full_access.reset_mock()
+        h.confirm = lambda _: self.send(14, 'ui.guard', writing=True, dirty=False) or True
+        self.send(13, 'access.full', enabled=True)
+        h.permissions.set_full_access.assert_not_called()
+
     def test_switch_freezes_input_until_matching_reply_even_on_failure(self):
         h = self.host
         for name, args in [('workspace.open', {'id': 'a'*32}), ('workspace.close', {}), ('project.pick', {})]:

@@ -5,6 +5,19 @@ const publicError = error => ['invitation', 'expired', 'pair', 'storage', 'deskt
   ? error.message : offline;
 const draftKey = data => JSON.stringify([data.slot, data.project, data.chat.id]);
 
+// The link limits Unicode code points, not the UTF-16 units of maxLength.
+const messageLimit = 8000;
+const overflow = `Edit not applied. Messages are limited to ${messageLimit} characters.`;
+function countCodePoints(text) {
+  let count = 0;
+  for (const _ of text) count++;
+  return count;
+}
+export function draftLabel(draft, model) {
+  const count = countCodePoints(draft);
+  return count > messageLimit - 500 ? `${count}/${messageLimit}` : model;
+}
+
 export function createSession(link) {
   let state = { status: 'paused' }, token = 0, invitation, refreshing, warning = '';
   let unlinkNotice = '';
@@ -92,9 +105,14 @@ export function createSession(link) {
   }
   function edit(chat, text) {
     if (state.data?.chat.id !== chat.id || state.action === 'send') return;
+    // Each code point uses at most two units, so large pastes need no scan.
+    if (text.length > messageLimit * 2 || (text.length > messageLimit && countCodePoints(text) > messageLimit)) {
+      show({ ...state, notice: state.notice || overflow });
+      return;
+    }
     const key = draftKey(state.data);
     if (text) drafts.set(key, text); else drafts.delete(key);
-    show({ ...state, draft: text });
+    show({ ...state, draft: text, notice: state.notice === overflow ? '' : state.notice });
   }
   async function act(name, chat, target) {
     if (state.status !== 'online' || state.action) return false;
@@ -114,9 +132,9 @@ export function createSession(link) {
       show({ ...state, action: null, notice: 'The chat changed on your computer. Review it before continuing.' });
       return false;
     }
-    if (name === 'send' && (!args.text || !active.canSend || active.busy)) return false;
+    if (name === 'send' && (!args.text || !active.canSend || active.busy || active.queue > 0)) return false;
     if (name === 'stop' && !active.canStop) return false;
-    if (['new', 'select'].includes(name) && active.busy) return false;
+    if (['new', 'select'].includes(name) && (active.busy || active.queue > 0)) return false;
     const key = draftKey(state.data);
     show({ ...state, action: name, notice: '' });
     try {

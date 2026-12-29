@@ -54,6 +54,37 @@ test('rejects browser origins, credentials in query, extra paths and excess room
   await connect();
 });
 
+test('hosted phone can join a native peer on its own HTTPS domain, not a different site', async t => {
+  const connect = await fixture(t, { hosted: true });
+  const Host = 'my-relay.example.org';
+  const desktop = await connect(undefined, { Host });
+  await assert.rejects(connect(undefined, { Host, Origin: 'https://other.example.org' }), /403/);
+  const phone = await connect(undefined, { Host, Origin: `https://${Host}` });
+  const incoming = once(desktop, 'message');
+  phone.send(frame);
+  assert.equal((await incoming)[0].toString(), frame);
+});
+
+test('web companion is opt-in and only the configured HTTPS origin can join', async t => {
+  const origin = 'https://phone.example.org';
+  const connect = await fixture(t, { webOrigin: origin });
+  for (const Origin of ['null', 'http://phone.example.org', origin + '.other.example', origin + '/', origin + ':9000']) {
+    await assert.rejects(connect(undefined, { Origin }), /403/);
+  }
+  const pc = await connect();
+  const phone = await connect(undefined, { Origin: origin });
+  const incoming = once(pc, 'message');
+  phone.send(frame);
+  assert.equal((await incoming)[0].toString(), frame);
+});
+
+test('reject invalid browser origin configuration rather than falling back to a wildcard', () => {
+  for (const webOrigin of ['*', 'null', 'http://phone.example.org', 'https://user@host', 'https://example.org/path',
+    'https://example.org?x=1', 'https://example.org#help', 'https://example.org/', 'not a URL']) {
+    assert.throws(() => createRelay({ webOrigin }), /HTTPS origin/);
+  }
+});
+
 test('rejects non-envelopes and does not forward unbounded traffic', async t => {
   const connect = await fixture(t, { burst: 2 });
   const pc = await connect();

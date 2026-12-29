@@ -1,18 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen,
-  GitBranch, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Settings2, SquareTerminal, Sun, Waypoints, X } from 'lucide-react';
+  GitBranch, Globe, History, KeyRound, ListChecks, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Target,
+  Settings2, SlidersHorizontal, SquareTerminal, Sun, Waypoints, X } from 'lucide-react';
 import { DragDropDiv } from 'rc-dock';
 import logo from './logo-small.png';
 import { preference } from './bridge.js';
 import { UpdateIndicator } from './AppUpdates.jsx';
 
 const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
+  plan: ListChecks, browser: Globe, config: SlidersHorizontal, secrets: KeyRound,
+  mission: Target, history: History,
   progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
   git: GitBranch, settings: Settings2, help: CircleHelp };
 const groups = {
-  Workspace: ['chat', 'tasks', 'code', 'review'],
-  Project: ['git', 'progress', 'notes', 'map'],
-  Account: ['usage'],
+  Workspace: ['chat', 'history', 'plan', 'tasks', 'code', 'review', 'browser'],
+  Project: ['mission', 'git', 'progress', 'notes', 'map', 'secrets'],
+  Account: ['config', 'usage'],
 };
 
 export function PanelLabel({ id, label }) {
@@ -56,6 +59,9 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
   const items = [
     ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id)]),
     [Settings2, 'Set up a provider or model…', () => window.dispatchEvent(new Event('studio:setup')), 'Codex · API key · Local'],
+    [SlidersHorizontal, 'Automatic model switching', actions.routing, 'Auto routing · tiers'],
+    [Target, 'Project config, phases, architecture and features', () => open('mission'), 'devtonic.config.json'],
+    [History, 'View Electron conversations', () => open('history'), 'Desktop chat history'],
     [FolderOpen, 'Open folder…', actions.pick],
     [FolderOpen, 'Reveal project in file manager', actions.reveal],
     [SquareTerminal, 'Open system terminal', actions.terminal, 'Ctrl `'],

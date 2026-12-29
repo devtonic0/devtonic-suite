@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Database, FolderOpen, Pencil, RefreshCw, Save, Search, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { sharedFile } from './Mission.jsx';
 import './insights.css';
 
 const buckets = { input: 'Fresh input', output: 'Output', cache_read: 'Cache read', cache_write: 'Cache write' };
@@ -239,7 +240,7 @@ function taskView(items, order, hideDone, search) {
 function hasChanges(saved, { items, title, edit }) {
   return !!saved && (!!title || (edit !== null && items[edit.index].title !== edit.title) ||
     items.length !== saved.items.length || items.some((item, i) =>
-      item.title !== saved.items[i].title || item.done !== saved.items[i].done));
+      item.title !== saved.items[i].title || item.done !== saved.items[i].done || item.index !== saved.items[i].index));
 }
 
 export function Progress() {
@@ -276,6 +277,7 @@ const ProgressPanel = React.memo(function ProgressPanel({
   const changed = hasChanges(saved, draft);
   const busy = !!pending;
   const editing = edit !== null;
+  const suite = saved?.hasSuite && saved.source !== sharedFile;
   const { rows, done, percent } = taskView(items, order, hideDone, search);
 
   useEffect(() => {
@@ -285,6 +287,18 @@ const ProgressPanel = React.memo(function ProgressPanel({
     });
     return () => { cancelAnimationFrame(frame); operation.current = null; };
   }, [project]);
+
+  useEffect(() => {
+    if (!project || changed || editing || busy) return;
+    const refresh = () => reload();
+    const shared = () => reload(false);
+    window.addEventListener('studio:shared-config', shared);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('studio:shared-config', shared);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [project, changed, editing, busy, saved]);
 
   function change(patch) {
     const next = { ...draft, ...patch };
@@ -323,8 +337,9 @@ const ProgressPanel = React.memo(function ProgressPanel({
     markDirty('progress', false);
   }
 
-  function reload() {
-    run('progress.load', {}, install, changed && 'Discard unsaved progress and pending titles, then reload from disk?');
+  function reload(standalone = suite) {
+    run('progress.load', standalone ? { source: 'suite' } : {}, install,
+      changed && 'Discard unsaved progress and pending titles, then reload from disk?');
   }
 
   function save() {
@@ -336,7 +351,8 @@ const ProgressPanel = React.memo(function ProgressPanel({
     }
     run('progress.save', { revision: saved.revision, items }, result => {
       install(result);
-      window.dispatchEvent(new CustomEvent('studio:reload-file', { detail: { path: 'devtonic-progress.json' } }));
+      if (result.source === sharedFile) window.dispatchEvent(new Event('studio:backlog-saved'));
+      else window.dispatchEvent(new CustomEvent('studio:reload-file', { detail: { path: result.source } }));
     });
   }
 
@@ -381,10 +397,10 @@ const ProgressPanel = React.memo(function ProgressPanel({
       <div className="prog-head">
         <span role="status">{pending === 'progress.save' ? 'Saving…' : pending === 'progress.load' ? 'Loading tasks…'
           : changed ? 'Unsaved changes' : saved?.exists ? 'Saved' : 'Project progress'}</span>
-        <button className="icon-action" title="Reload progress" aria-label="Reload progress" disabled={busy} onClick={reload}><RefreshCw size={14} /></button>
+        <button className="icon-action" title="Reload progress" aria-label="Reload progress" disabled={busy} onClick={() => reload()}><RefreshCw size={14} /></button>
         <button className="tb-btn" onClick={save} disabled={busy || !changed || !!title || editing || locked}
           title={locked ? 'Finish the current review first' : title || editing
-            ? 'Finish or clear the pending title first' : 'Save devtonic-progress.json'}><Save size={14} />Save</button>
+            ? 'Finish or clear the pending title first' : `Save ${saved?.source || 'progress'}`}><Save size={14} />Save</button>
       </div>
       {error && <div role="alert">{error}</div>}
       {saved && <>
@@ -435,7 +451,11 @@ const ProgressPanel = React.memo(function ProgressPanel({
             placeholder="Add task…" onChange={event => change({ title: event.target.value })} />
           <button className="send-btn" disabled={busy || editing || !title.trim()}>Add</button>
         </form>
-        <div className="prog-file">devtonic-progress.json · Save writes to this project only</div>
+        <div className="prog-file">{saved.source} · Save writes to this project only
+          {saved.hasSuite && <button className="tb-btn" disabled={busy} onClick={() => reload(!suite)}>
+            {suite ? 'Open shared tasks' : 'Open Suite-only tasks'}
+          </button>}
+        </div>
       </>}
     </div>
   </div>;

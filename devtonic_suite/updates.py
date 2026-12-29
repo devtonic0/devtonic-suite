@@ -34,7 +34,17 @@ _MAX_FILE = 512 * 1024 * 1024
 _BLOCK = 256 * 1024
 _INTERVAL = 6 * 60 * 60
 _PENDING = 'pending.json'
-_TRANSIENT = (ConnectionError, TimeoutError, http.client.HTTPException)
+
+
+class _MissingFeed(Exception):
+    """GitHub has no latest signed feed. This is not proof of currency."""
+
+
+class _MissingInstaller(Exception):
+    """A signed offer named an installer that the release no longer serves."""
+
+
+_TRANSIENT = (ConnectionError, TimeoutError, http.client.HTTPException, _MissingFeed)
 
 
 def _target():
@@ -154,6 +164,10 @@ def _get(url, limit, connect, clock, active):
                     if url.startswith('/') and not url.startswith('//'):
                         url = 'https://' + host + url
                     continue
+                if response.status == 404:
+                    if original == _FEED:
+                        raise _MissingFeed
+                    raise _MissingInstaller
                 if response.status >= 500 or response.status == 429:
                     raise ConnectionError
                 length = response.getheader('Content-Length')
@@ -168,8 +182,10 @@ def _get(url, limit, connect, clock, active):
                         raise InterruptedError
                     chunk = response.read1(min(_BLOCK, limit - total + 1))
                     total += len(chunk)
-                    if total > limit or clock() >= deadline:
+                    if total > limit:
                         raise ValueError
+                    if clock() >= deadline:
+                        raise TimeoutError
                     if not chunk:
                         if length is not None and int(length) != total:
                             raise ValueError
@@ -477,8 +493,18 @@ class Updater:
                             self._show('ready', 'Ready to install on quit.', offer.version, 100)
                         elif isinstance(error, _Attempted):
                             self._show('error', 'The last update did not finish. Choose Check now to retry.')
+                        elif isinstance(error, _MissingFeed):
+                            self._show('unpublished', 'No signed Suite update feed is available on GitHub yet.')
+                        elif isinstance(error, _MissingInstaller):
+                            self._show('error', 'GitHub could not find the installer for this platform. Check again later.')
+                        elif isinstance(error, _TRANSIENT):
+                            self._show('error', 'Could not reach GitHub. Check your connection and try again.')
+                        elif isinstance(error, ssl.SSLError):
+                            self._show('error', 'Could not verify the secure connection to GitHub.')
+                        elif isinstance(error, OSError) and not isinstance(error, InterruptedError):
+                            self._show('error', 'Could not access the update cache. Check free space and permissions.')
                         else:
-                            self._show('error', 'Could not check or verify the update. Try again later.')
+                            self._show('error', 'Could not verify the signed Suite release or installer. Nothing was installed.')
                 continue
             with self._lock:
                 self._refresh()
@@ -579,11 +605,20 @@ class Updater:
                 publish()
             else:
                 url = f'{_RELEASES}/download/v{offer.version}/{offer.name}'
-                with closing(_get(url, offer.size, self._connect, self._clock, active)) as chunks:
+                with closing(self._installer(url, offer.size, active)) as chunks:
                     _download(folder, offer, chunks, progress, publish)
         with suppress(Exception):
             _prune(self._cache, self._target, self._current, self._verify, offer)
         return offer
+
+    def _installer(self, url, size, active):
+        # Only transport errors are connection failures, not local file I/O.
+        try:
+            yield from _get(url, size, self._connect, self._clock, active)
+        except (InterruptedError, ssl.SSLError):
+            raise
+        except OSError as error:
+            raise ConnectionError from error
 
     def stop(self):
         with self._lock:

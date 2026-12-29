@@ -1,0 +1,48 @@
+.suite-config { min-height:0; container:config / inline-size; font-size:12px; overflow-wrap:anywhere }
+.suite-config .studio-bar { flex:none }
+.suite-config nav, .suite-config footer { display:flex; gap:5px; flex-wrap:wrap; padding:8px 12px; border-bottom:1px solid var(--border) }
+.suite-config nav button { padding:6px 9px; border:0; border-radius:6px; font-size:12px; color:var(--dim); background:transparent }
+.suite-config nav button:hover { background:var(--hover) }
+.suite-config nav button[aria-pressed=true] { color:var(--ink); background:var(--selected) }
+.suite-config .cfg-content { flex:1; overflow:auto; padding:14px clamp(12px,4cqw,26px) 28px }
+.suite-config :is(h3,h4,p) { margin:0 }
+.suite-config .cfg-content h4 { font-size:10px; letter-spacing:.08em; text-transform:uppercase; margin-top:20px; color:var(--accent) }
+.suite-config h3, .suite-config .tb-btn { display:inline-flex; align-items:center; gap:6px }
+.suite-config .cfg-content :is(small,p) { display:block; color:var(--dim); font-weight:400; line-height:1.5 }
+.suite-config .cfg-content p { margin:6px 0 12px }
+.suite-config .cfg-section { padding:13px 15px; border-radius:10px; background:var(--bg2); border:1px solid var(--border); margin-bottom:14px }
+.suite-config .cfg-section h3 { font-size:14px; font-weight:570; letter-spacing:-.02em }
+.suite-config :is(.cfg-option,.cfg-provider,.cfg-tier,.cfg-add,.cfg-search) { display:flex; align-items:center; justify-content:space-between; gap:10px; border-bottom:1px solid var(--border); padding:10px 0 }
+.suite-config :is(.cfg-tier,.cfg-provider,.cfg-add) { flex-wrap:wrap }
+.suite-config .cfg-option strong { font-weight:500 }
+.suite-config .cfg-option small { font-size:11px; margin-top:2px }
+.suite-config :is(input,select,textarea) { min-width:0; border:1px solid var(--border2); border-radius:7px; background:var(--panel); padding:7px 9px; color:var(--text); font:400 12px/1.5 Inter,sans-serif }
+.suite-config .cfg-option :is(select,input) { width:42%; max-width:224px; flex-shrink:0; text-overflow:ellipsis }
+.suite-config .cfg-option input[type=number] { max-width:95px }
+.suite-config .cfg-search { padding:0; border-radius:8px; gap:5px; border:1px solid var(--border2); padding-left:9px; color:var(--dim) }
+.suite-config .cfg-search input { flex:1; border:0; background:none }
+.suite-config .cfg-switch { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border2); padding:5px 9px; border-radius:14px; min-width:58px; font:500 11px Inter; background:var(--bg); color:var(--dim) }
+.suite-config .cfg-switch span { width:7px; height:7px; border-radius:100%; background:var(--dim) }
+.suite-config .cfg-switch[aria-checked=true] { color:var(--ink); background:var(--selected); border-color:var(--accent) }
+.suite-config .cfg-switch[aria-checked=true] span { background:var(--ok) }
+.suite-config :is(.cfg-tier,.cfg-provider)>:last-child { width:56%; font-family:var(--mono) }
+.suite-config .cfg-tier input[aria-invalid=true] { border-color:var(--red) }
+.suite-config textarea { width:100%; margin:10px 0; resize:vertical; font:12px/1.6 var(--mono) }
+.suite-config .cfg-add { margin-top:12px; border-bottom:none }
+.suite-config .cfg-add input { flex:1 1 140px }
+.suite-config .cfg-sample { display:grid; gap:6px }
+.suite-config output { display:block; margin-top:7px; color:var(--ink) }
+.suite-config .cfg-feedback { padding:6px 14px; color:var(--warn) }
+.suite-config footer { border-top:1px solid var(--border); border-bottom:none }
+.suite-config footer button:first-child { margin-right:auto }
+@container config (max-width:330px) {
+  .suite-config :is(.cfg-tier,.cfg-provider)>:last-child { width:100% }
+  .suite-config .cfg-section { padding:10px }
+  .suite-config .cfg-option { flex-wrap:wrap }
+  .suite-config .cfg-option select { width:100% }
+  .suite-config nav { overflow:auto; flex-wrap:nowrap; white-space:nowrap }
+}
+:root[data-skin=ares] { --press:#b03a42; --accent:#ff9792; --ink:#ffaba6; --selected:#fa62641f }
+:root[data-skin=mono] { --press:#5c606b; --accent:#dcdee3; --ink:#eceef4; --selected:#a8acbd21 }
+:root[data-skin=slate] { --press:#27668c; --accent:#84cef9; --ink:#a1dafa; --selected:#65baff20 }
+:root[data-theme=light]:is([data-skin=ares],[data-skin=mono],[data-skin=slate]) { --accent:var(--press); --ink:var(--press) }

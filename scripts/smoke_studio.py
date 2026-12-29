@@ -48,6 +48,16 @@ def offline_updates(payload):
     return updates.Updater(payload, connect=connect)
 
 
+def _create_history_fixture(home, project):
+    electron = home / '.hermes-mission-control.json'
+    fixture = json.dumps({'chatActiveByProject': {str(project): 'My chat'}, 'chatHistory': {
+        f'{project}::My chat': [{'who': 'user', 'text': 'Old question'}, {'who': 'hermes', 'text': 'Desktop reply'}],
+        f'{home}::My chat': [{'who': 'hermes', 'text': 'Other project'}]}})
+    with electron.open('x', encoding='utf-8') as stream:
+        stream.write(fixture)
+    return electron, fixture
+
+
 def probe(payload):
     home = Path.cwd().resolve()
     profile = home / 'hermes_home'
@@ -68,10 +78,60 @@ def probe(payload):
     project = home / 'sample project'
     project.mkdir()
     (project / 'hello.py').write_text('greeting = "Hello"\n', encoding='utf-8')
+    tracker = project / 'devtonic.config.json'
+    tracker.write_text(json.dumps({'notes': 'Desktop note', 'todos': [], 'untouched': [1, 2],
+        'phases': [{'name': 'Ship', 'id': 'stable', 'status': 'active'}],
+        'architecture': {'layers': [{'name': 'App', 'items': [{'name': 'Entry point',
+            'refs': [{'file': 'hello.py', 'line': 1}]}]}]}, 'features': [{'name': 'Conversation'}]}), encoding='utf-8')
+    electron, fixture = _create_history_fixture(home, project)
+    suite_home._write(suite_home.active_home() / 'electron-history', 'on')
     script = Path(__file__).with_suffix('.js').read_text(encoding='utf-8')
     release = threading.Event()
+    finish_plan = threading.Event()
+    rounds = []
 
     class QueuedTurn(helpers['Loopback']):
+        def do_POST(self):
+            if not self.server.requests:
+                return super().do_POST()
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            index = len(rounds)
+            messages = body['messages']
+            users = [m['content'] for m in messages if m['role'] == 'user']
+            tools = [row['function']['name'] for row in body.get('tools', [])]
+            if (self.path != '/v1/chat/completions' or body['model'] != helpers['OTHER_MODEL']
+                    or users != ['Plan the work.'] or tools != ['todo_list'] or index > 2
+                    or not any(m['role'] == 'system' and 'Give a direct, short answer' in m['content'] for m in messages)):
+                return self.send_error(400, 'Unexpected tool surface, history, personality or model')
+            if index == 1 and not finish_plan.wait(30):
+                return self.send_error(408, 'No live task update')
+            rounds.append(index)
+            if index < 2:
+                row = {'id': 'check', 'content': 'Verify the checklist', 'status': 'completed' if index else 'in_progress'}
+                call = {'id': f'call_{index}', 'type': 'function', 'function': {'name': 'todo_list',
+                        'arguments': json.dumps({'todos': [row], 'merge': bool(index)})}}
+                message = {'role': 'assistant', 'content': '', 'tool_calls': [call]}
+                reason = 'tool_calls'
+            else:
+                message = {'role': 'assistant', 'content': 'Plan ready.\nDEVTONIC_ENV_REQUEST: EXAMPLE_SERVICE_URL'}
+                reason = 'stop'
+            response = {'id': f'chatcmpl-plan{index}', 'model': body['model'], 'created': 1}
+            usage = {'prompt_tokens': 17, 'completion_tokens': 4, 'total_tokens': 21}
+            if body.get('stream'):
+                if index < 2:
+                    call['index'] = 0
+                response['object'] = 'chat.completion.chunk'
+                frames = []
+                for delta, end in [(message, None), ({}, reason)]:
+                    response['choices'] = [{'index': 0, 'delta': delta, 'finish_reason': end}]
+                    frames.append('data: ' + json.dumps(response) + '\n\n')
+                frames.append('data: ' + json.dumps({**response, 'choices': [], 'usage': usage}) + '\n\n')
+                self.reply((''.join(frames) + 'data: [DONE]\n\n').encode(), 'text/event-stream')
+            else:
+                response.update(object='chat.completion', usage=usage,
+                                choices=[{'index': 0, 'message': message, 'finish_reason': reason}])
+                self.reply(json.dumps(response).encode())
+
         def complete(self, index, body):
             if not release.wait(45):
                 self.send_error(408, 'Queue probe not completed')
@@ -101,8 +161,11 @@ def probe(payload):
                 results.append(title)
                 if title == 'probe: Agent reply':
                     release.set()
+                if title == 'probe: finish checklist':
+                    finish_plan.set()
                 if title.startswith(('probe: passed', 'probe: failed')):
                     release.set()
+                    finish_plan.set()
                     wx.CallAfter(window.frame.Close, True)
 
         def start():
@@ -122,8 +185,12 @@ def probe(payload):
             raise RuntimeError(f'Installed webview failed: {results[-3:]} ({len(server.requests)} requests)')
         if updates.action('status')['enabled']:
             raise RuntimeError('Unable to turn off updates from Settings')
-        if 'Check the installed build' not in (project / 'devtonic-progress.json').read_text(encoding='utf-8'):
-            raise RuntimeError('Progress failed to persist')
+        saved = json.loads(tracker.read_text(encoding='utf-8'))
+        if (saved['todos'][0]['text'] != 'Check the installed build' or saved['notes'] != 'Shared note'
+                or saved['phases'] != [{'name': 'Ship', 'id': 'stable', 'status': 'done'}]
+                or saved['untouched'] != [1, 2] or (project / 'devtonic-progress.json').exists()
+                or electron.read_text(encoding='utf-8') != fixture):
+            raise RuntimeError('Project continuity failed')
         from agent.credential_sources import adopt_external_logins_enabled
         from hermes_cli.auth import _global_auth_file_path
         if adopt_external_logins_enabled() or _global_auth_file_path() is not None or any(profile.iterdir()):
@@ -132,9 +199,12 @@ def probe(payload):
             raise RuntimeError('Setup did not persist the selected local model')
         from devtonic_suite.usage import read_usage, usage_path
         totals = read_usage(usage_path()).report(7).total
-        if totals.buckets != (17, 4, 0, 0) or totals.calls != 1:
+        if rounds != [0, 1, 2] or totals.buckets != (68, 16, 0, 0) or totals.calls != 4:
             raise RuntimeError(f'Unexpected installed usage counters: {totals.buckets}, {totals.calls}')
-        print('Installed webview passed: setup, updates, editor, Git, Map, Notes, Usage, Progress, queue and chats.')
+        from devtonic_suite.preferences import Preferences
+        if not Preferences().read()['routes']['custom']['enabled'] or (project / '.env').exists():
+            raise RuntimeError('Unexpected Config or project variable state')
+        print('Installed webview passed: setup, updates, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests.')
 
 
 if __name__ == '__main__':

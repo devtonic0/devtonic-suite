@@ -3,6 +3,7 @@ import { Bold, Code, Columns2, Heading2, Italic, List, MessageSquare, Quote, Tra
 import { useStudio } from './bridge.js';
 import Markdown from './Markdown.jsx';
 import { formatNote } from './map-notes.mjs';
+import { legacyConfig, sharedFile } from './Mission.jsx';
 export { default as MapPanel } from './ProjectMap.jsx';
 
 const formats = [
@@ -11,7 +12,10 @@ const formats = [
 ];
 
 export function Notes() {
-  const { note, setNote, setDraft, draft, open, confirm } = useStudio();
+  const { note, setNote, setDraft, draft, open, confirm, mission, dirty, state } = useStudio();
+  const shared = mission.doc?.source === sharedFile;
+  const readOnly = legacyConfig(mission.doc) || mission.busy;
+  const canSave = shared && dirty.notes && !mission.busy && !state.review.locked && !mission.conflict;
   const [mode, setMode] = useState('edit');
   const editor = useRef(null), selection = useRef(null);
   function apply(format) {
@@ -28,6 +32,12 @@ export function Notes() {
   }, [note]);
   function shortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (canSave && !event.repeat) mission.saveNotes();
+      return;
+    }
+    if (readOnly) return;
     const choice = formats.find(([, , , key]) => key === event.key.toLowerCase());
     if (!choice) return;
     event.preventDefault();
@@ -42,21 +52,32 @@ export function Notes() {
       <button className="tb-btn" aria-label="Add to draft" title="Add to draft" disabled={!note.trim()} onClick={() => {
         setDraft([draft, note].filter(Boolean).join('\n\n')); open('chat');
       }}><MessageSquare size={14} /><span>Add to draft</span></button>
-      <button title="Clear notes" className="icon-action" disabled={!note} onClick={async () => {
+      <button title="Clear notes" className="icon-action" disabled={!note || readOnly} onClick={async () => {
         if (await confirm('Clear these notes?')) setNote('');
       }}><Trash2 /></button>
       {mode !== 'preview' && <div className="note-formats" role="group" aria-label="Markdown formatting">
-        {formats.map(([format, label, Icon, key]) => <button key={format} className="icon-action" aria-label={label}
+        {formats.map(([format, label, Icon, key]) => <button key={format} className="icon-action" aria-label={label} disabled={readOnly}
           title={`${label} (Ctrl/⌘+${key.toUpperCase()})`} onMouseDown={e => e.preventDefault()}
           onClick={() => apply(format)}><Icon /></button>)}
       </div>}
     </header>
     <div className={`note-content ${mode}`}>
-      {mode !== 'preview' && <textarea ref={editor} aria-label="Project scratchpad" value={note}
+      {mode !== 'preview' && <textarea ref={editor} aria-label="Project scratchpad" value={note} readOnly={readOnly}
         placeholder="Write a note in Markdown…" onKeyDown={shortcut} onChange={e => setNote(e.target.value)} />}
       {mode !== 'edit' && <Markdown text={note} className="bubble note-preview" />}
     </div>
-    <small>Local scratchpad · kept until you switch projects or close Suite</small>
+    {(mission.error || mission.conflict) && <div className="note-alerts">
+      {mission.error && <div role="alert">{mission.error}</div>}
+      {mission.conflict && <div role="alert">Notes changed on disk. Copy your draft before reloading.</div>}
+    </div>}
+    <small className="note-toolbar" role="group" aria-label="Note actions">
+      {shared && <button className="tb-btn" disabled={!canSave} onClick={mission.saveNotes}>Save notes</button>}
+      {(shared || mission.error || mission.conflict) && <button className="tb-btn" disabled={mission.busy} onClick={mission.reloadNotes}>Reload</button>}
+      {state.project && <button className="tb-btn" onClick={() => open('mission')}>Mission</button>}
+      {shared && dirty.notes && <span className="note-unsaved" title="Unsaved">Unsaved</span>}
+      {shared ? <span className="note-file">{sharedFile}</span> : <span>{mission.doc?.source
+        ? 'Legacy notes · Copy in Mission to edit' : 'Local scratchpad · kept until you switch projects or close Suite'}</span>}
+    </small>
   </section>;
 }
 
@@ -65,7 +86,7 @@ const shortcuts = [
   ['Ctrl P', 'Quick open'], ['Ctrl Shift F', 'Search project'], ['Ctrl S', 'Save file'], ['Ctrl F', 'Find in file'],
   ['Ctrl G', 'Go to line in the editor'], ['Ctrl Shift O', 'Recent files'], ['Alt Z', 'Toggle word wrap'],
   ['F1', 'Help'], ['F2', 'Code'], ['F4', 'Usage'], ['F5', 'Progress'], ['F6', 'Review'], ['F7', 'Agents'],
-  ['F8', 'Git changes'], ['Ctrl `', 'Open system terminal'],
+  ['F8', 'Git changes'], ['F9', 'Current tasks'], ['F10', 'Browser'], ['Ctrl ,', 'Config'], ['Ctrl `', 'Open system terminal'],
 ];
 export function Help() {
   const { state, open } = useStudio();
@@ -74,11 +95,17 @@ export function Help() {
     <p>Drag a sidebar item or tab to split a pane. Drag the dotted handle to move an entire pane. Use the arrows in the corner to maximize or restore it.</p>
     <p>Choose a project to start a chat. Chat sends your messages, not your folder. Use Review to preview exactly which files and prompt will be sent.</p>
     <h3>Project tools</h3>
+    <p><button onClick={() => open('mission')}>Mission</button> reads devtonic.config.json from the project root. Edit phases here, save tasks in Progress and Markdown in Notes. Open architecture and feature references in Code. Use Add summary to draft to share only the active phase and the next six tasks.</p>
+    <p><button onClick={() => open('history')}>History</button> links Electron chats once per profile. Open the same local folder to see its conversations. History is read-only. Add a message to a draft to continue, then check it before sending.</p>
     <p><button onClick={() => open('git')}>Git</button> compares saved files with the index and HEAD. Refresh to see new changes. Use the command finder to reveal the project folder or open a terminal in it.</p>
     <p>Search or rename open conversations in Chat. Edit or reorder waiting messages before resuming a paused queue. Use / to search the current Map and Escape to go back.</p>
+    <p><button onClick={() => open('plan')}>Tasks</button> shows the current model’s checklist. Move unfinished items into Notes without sending them. Progress is the separate saved backlog.</p>
+    <p><button onClick={() => open('browser')}>Browser</button> opens an isolated preview window. Ordinary links still use the system browser.</p>
+    <p>Enter project variables only in a masked native dialog. <button onClick={() => open('secrets')}>Secrets</button> can reopen a request. The value is not sent back to chat. Resume any paused queue yourself.</p>
     <h3>Profiles and models</h3>
     <p><button onClick={() => window.dispatchEvent(new Event('studio:setup'))}>Set up a connection</button> with ChatGPT / Codex, an API key or a local model. You can edit files without an account.</p>
     <p>Use <button onClick={() => open('settings')}>Settings</button> to change models or open another profile. Each profile has its own sign-ins, defaults and usage under ~/.devtonic. Profiles open in separate windows.</p>
+    <p><button onClick={() => open('config')}>Config</button> controls task planning, personalities and opt-in Auto routing. When Auto changes models, the transcript stays here but the previous exchange is not sent to the new model.</p>
     <h3>Keyboard shortcuts</h3>
     <p>On Mac, use ⌘ instead of Ctrl.</p>
     <dl>{shortcuts.map(([keys, label]) => <div key={keys}><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>)}</dl>

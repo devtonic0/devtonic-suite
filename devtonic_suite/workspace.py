@@ -4,8 +4,9 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
-from . import accounting, connections, home
+from . import accounting, connections, home, preferences
 from .project import ProjectError
+from .turn_plan import TurnPlan
 
 
 def open_session(**kwargs):
@@ -22,6 +23,11 @@ class Workspace:
         self._stop = Event()
         self._asking = Event()
         self._session = None
+        self._session_model = None
+        self.options = {}
+        self.actual_model = self.tier = ''
+        self.plan = TurnPlan()
+        self.turn_stats = None
         self.reviewing = False
         self._review_session = None
         self._key = None
@@ -34,6 +40,11 @@ class Workspace:
     @property
     def pending(self):
         return tuple(self._pending)
+
+    @property
+    def session_model(self):
+        """Public model ID of the retained chat session, never the one-shot review."""
+        return self._session_model or ''
 
     @property
     def stopping(self):
@@ -61,11 +72,15 @@ class Workspace:
 
     def pause_connection(self):
         """Retire credentials but retain unsubmitted prompts for the user."""
+        self._retire_session()
+        self.pause_queue()
+
+    def _retire_session(self):
         if self._session is not None:
             with suppress(Exception):
                 self._session.close()
         self._session = None
-        self.pause_queue()
+        self._session_model = None
 
     def pause_queue(self):
         # No automatic replacement is pending once dispatch has been refused.
@@ -79,6 +94,9 @@ class Workspace:
         self.pause_connection()
         self._key = None
         self._prompt = None
+        self.actual_model = self.tier = ''
+        self.plan = TurnPlan()
+        self.turn_stats = None
         self._pending.clear()
         self.cancel_failed = False
         self.paused = False
@@ -106,14 +124,26 @@ class Workspace:
             self._key = key
         self._start(None, request)
 
-    def _start(self, prompt, request=None):
+    def _start(self, prompt, request=None, *, retry=False):
+        # The queue retains the selected base route. Classify the final text
+        # only when admitted; Retry and confirmed file reviews cannot drift.
+        root, model, provider = self._key
+        if not retry:
+            self.actual_model, self.tier = (model, '') if request is not None else preferences.route(
+                self.options.get('routes', {}), provider, model, prompt)
+        # A review changes the displayed model, not the ordinary chat's history.
+        if request is None and self._session is not None and self.actual_model != self._session_model:
+            self._retire_session()
+        self.plan = TurnPlan()
+        self.turn_stats = None
         self.busy = True
         self.reviewing = request is not None
         self.cancel_failed = False
         self._prompt = prompt
         self._asking.clear()
         self._stop.clear()
-        Thread(target=self._ask, args=(self._key, prompt, request), name='devtonic-turn', daemon=True).start()
+        key = root, self.actual_model, provider
+        Thread(target=self._ask, args=(key, prompt, request), name='devtonic-turn', daemon=True).start()
 
     def retry(self, root, model, provider):
         if not self.can_retry:
@@ -122,7 +152,7 @@ class Workspace:
                 or (Path(root).resolve(), model.strip(), provider.strip()) != self._key):
             raise ValueError('Retry needs the original project, provider and model.')
         # Retrying one turn is not permission to drain a paused queue.
-        self._start(self._prompt)
+        self._start(self._prompt, retry=True)
         return self._prompt
 
     def enqueue(self, prompt, *, interrupt=False):
@@ -193,12 +223,14 @@ class Workspace:
     def _run_turn(self, session, text):
         if self.factory is not open_session:
             return session.ask(text)
-        _, model, provider = self._key
+        _, _, provider = self._key
         before = accounting.sample(session)
         try:
             return session.ask(text)
         finally:
-            accounting.record(provider, model, before, accounting.sample(session))
+            after = accounting.sample(session)
+            accounting.record(provider, self.actual_model, before, after)
+            self.turn_stats = accounting.turn_stats(provider, before, after)
 
     def _review(self, request, provider):
         # A regular session would send these files again in subsequent history.
@@ -244,8 +276,16 @@ class Workspace:
             if request is not None:
                 result = self._review(request, provider)
                 return
+            desktop = self.factory is open_session and bool(self.options)
             if self._session is None:
-                self._session = self.factory(project_root=root, model=model, provider=provider)
+                if desktop:
+                    from .studio_agent import StudioSession
+                    self._session = StudioSession(project_root=root, model=model, provider=provider)
+                else:
+                    self._session = self.factory(project_root=root, model=model, provider=provider)
+                self._session_model = model
+            if desktop:
+                self._session.configure(self.options, self.plan)
             if not self._stop.is_set():
                 self._asking.set()
                 text = self._run_turn(self._session, prompt)

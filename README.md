@@ -16,6 +16,8 @@ The [native installer workflow](https://github.com/devtonic0/devtonic-suite/acti
 
 Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). From preview 5, **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. It downloads a verified newer build and installs it after you save and quit the last window. Debian packages require system authorization. Older previews need one manual upgrade. Classic can finish a pending update but never checks for one. Source installs do not self-update.
 
+If no signed release is published, Check now cannot determine whether you're current. Try again after publication. A missing installer, a connection issue or a failed authenticity check is reported separately. Do not install an unverified download.
+
 Upgrading from a previous preview? Suite now starts with its own profile in `~/.devtonic` (on Windows, `%USERPROFILE%\.devtonic`). **It does not reuse your Hermes sign-in, Codex CLI session or shell API keys.** No migration is required. Choose one of the following on first launch, or reopen the wizard from **Settings → Set up chat**:
 
 - **Connect ChatGPT / Codex** opens the system browser for a separate sign-in. Use a ChatGPT account with Codex access. Allow the return to `localhost:1455` on this machine. Close any other Codex sign-in if that port is busy. This is separate from OpenAI API billing.
@@ -43,7 +45,17 @@ Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge
 
 **Chat** keeps independent drafts and conversations. Search open chats by title or rename one in the header. Use the pencil and arrows to edit and reorder waiting prompts. The original stays queued until you save. If the queue changes first, your edit stays in its chat for copying rather than changing a different prompt. **Agents** shows this turn's route, elapsed time, wait state and queue count. **Progress** is a separate, explicitly saved project checklist.
 
-**Map** starts with the selected folder. Expand a branch, press `/` to search the loaded names, select a node to focus, or press Esc to return. **Open in Code** goes through the usual unsaved-file checks. **Notes** has a Markdown toolbar and split preview. Notes stay in memory, and adding a note to a chat draft doesn't send it. Links in notes and messages ask before opening outside Suite.
+**Tasks** shows the current turn's checklist when the model uses it. It resets on the next turn. Add unfinished items to Notes to keep working on them. **Secrets** lists variable names on request. A model can request a name, never a value. Confirm the project and enter the value only in the native masked dialog. Writes to `.env` or `.env.local` require verified private permissions (Linux only); restart your own server as needed. No value goes back to Chat. Resume a paused queue explicitly.
+
+**Config** controls the current profile's chat settings, personalities, planning and display. **Auto** is off until enabled for a provider. Set tier model IDs you can access; check the preview in Chat. A model change starts a fresh model context, even though earlier messages stay visible. Portable presets are for copying into another client: they don't enable CLI tools, memory, voice or integrations here. **Settings** also controls scale, editor preferences, Git refresh while Chat works, and Map search depth.
+
+**Mission** reads the selected folder's `devtonic.config.json`. Save phases in Mission, tasks in Progress and Markdown in Notes. Explore architecture layers and feature flows; select a file reference to jump to Code. **Add summary to draft** includes just the saved active phase and up to six open tasks. Without a shared file, Notes is a temporary scratchpad. **Create shared config** copies saved Suite tasks; for an older `.hermes/mission.json`, use **Copy legacy config** instead. Originals stay in place. Nothing migrates on open.
+
+**History → Link Electron history** asks once per Suite profile. Open the same local folder to list saved conversations, last active first. Use Refresh to pick up more messages, or Disconnect to stop reading them. This is read-only, not a session transfer. Chats without a matching project path, tool records and detected private data are excluded. Search covers loaded messages. **Add to draft** copies one visible message to Chat for review; nothing is sent automatically. No sign-ins are imported.
+
+**Map** starts with the selected folder. Press `/` to search loaded names, use **Search subfolders** to look deeper, select a node to focus or press Esc to return. **Open in Code** respects unsaved-file checks. **Notes** has a Markdown toolbar and split preview. Links ask before opening outside Suite.
+
+**Browser** opens HTTP(S) sites and running local servers in a separate preview window without access to the workspace bridge. It doesn't start servers. Use the system browser for sign-in and downloads. Preview requires a compatible private webview or a disposable Linux/Windows helper; unavailable backends stay disabled.
 
 **Git** compares HEAD, the index and saved files in a local checkout. Select a staged, unstaged or untracked file to review a snapshot. Use **Refresh Git** after editing. This is not a record of which agent made each change. It requires Git on your system path and a standalone SHA-1 checkout. Large, private, linked and unsupported files may be omitted. Keep using Git itself for commits, pushes, worktrees and full status.
 
@@ -95,6 +107,8 @@ On macOS use **⌘** in place of **Ctrl**. The panel finder lists actions availa
 | F4 / F5 / F6 | Profile usage, project progress, file review. |
 | F7 | Agent activity: bundled revision, current turn, elapsed time, Stop, queue and Resume. |
 | F8 | Open the read-only Git panel (desktop). |
+| F9 / F10 | Current tasks / Browser (desktop). |
+| Ctrl+, | Agent Config (desktop). |
 | Ctrl+backtick | Open the project in the system terminal (desktop). |
 
 The Agent panel reports this chat's work, not other processes. It never lists private drafts or review payloads. A detected adapter does not imply working provider access.
@@ -133,10 +147,10 @@ Choose **Open folder** → **Progress**. This is the project's backlog, not a pl
 
 - Enter a title and press **Enter** to add it. Toggle the checkbox to change completion. Use the pencil to edit the title. **Remove** asks first.
 - Choose **Original order**, **Unfinished first** or **Completed first**. **Hide completed** removes a finished item from view immediately. Neither control changes the file order. The completed count includes hidden items.
-- **Save** (**Ctrl+S** or **⌘+S**) writes `devtonic-progress.json` at the project root. Add, rename or clear a pending title first. There is no autosave. The file is ordinary project text: review it before sharing the project or committing it to version control.
+- **Save** (**Ctrl+S** or **⌘+S**) writes the file shown in Progress. The desktop prefers `todos` in `devtonic.config.json`. When both files exist, **Open Suite-only tasks** switches to the separate `devtonic-progress.json`. Classic and projects without a shared config use the separate file. There is no autosave. Review the file before sharing it.
 - Closing, switching projects or choosing **Reload** prompts before discarding work. If the file was changed, created or deleted elsewhere, Save refuses to overwrite it. Keep a copy of your edits before reloading. Unknown formats cannot be edited from Progress.
 
-Use up to 1,000 single-line titles of 240 characters each, within the editor's 256 KiB file and privacy limits. First save needs a local filesystem with hard-link support. See [file safety](ARCHITECTURE.md#project-progress).
+Use up to 1,000 single-line titles of 240 characters each (4,096 in shared config), within the editor's 256 KiB file and privacy limits. First save needs a local filesystem with hard-link support. See [file safety](ARCHITECTURE.md#project-progress).
 
 ## Profile usage (F4)
 

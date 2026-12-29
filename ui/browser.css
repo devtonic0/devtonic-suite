@@ -1,0 +1,20 @@
+.studio-browser { overflow:auto; padding:14px; container-type:inline-size }
+.studio-browser > * { flex:none }
+.browser-bar, .browser-bar label, .browser-bar button, .studio-browser h3, .browser-targets {
+  display:flex; align-items:center; gap:8px;
+}
+.browser-bar { flex-wrap:wrap }
+.browser-bar label { flex:1 1 145px; min-width:0; padding:0 10px; border:1px solid var(--border2); background:var(--bg); border-radius:8px; color:var(--dim) }
+.browser-bar label:focus-within { border-color:var(--accent) }
+.browser-bar input { min-width:0; flex:1; height:34px; border:0; outline:0; background:none; color:var(--text); font:12px var(--mono) }
+.browser-bar button { min-height:36px; padding:7px 12px; gap:5px }
+.studio-browser p, .studio-browser [role=alert] { margin:8px 0 0; font-size:12px; color:var(--dim); overflow-wrap:anywhere }
+.studio-browser [role=alert] { color:var(--red) }
+.studio-browser h3 { margin:24px 0 0; font-size:13px; font-weight:550; letter-spacing:-.2px; flex-wrap:wrap }
+.studio-browser h3 svg { color:var(--accent) }
+.studio-browser h3 button { margin-left:auto; font-size:12px }
+.browser-targets { flex-wrap:wrap; padding-top:10px }
+.browser-targets button, .browser-recent span { font:12px var(--mono) }
+.browser-recent { justify-content:space-between; min-width:0; padding:8px 6px }
+.browser-recent span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+@container (max-width:240px) { .browser-bar button { flex:1 1 100%; justify-content:center } }

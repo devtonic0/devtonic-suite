@@ -6,11 +6,18 @@ import { StudioContext, useStudio, preference } from './bridge.js';
 import Navigation, { PanelLabel } from './Navigation.jsx';
 import { UpdateProvider } from './AppUpdates.jsx';
 import Setup from './Setup.jsx';
+import Browser from './Browser.jsx';
+import Secrets from './Secrets.jsx';
+import Config from './Config.jsx';
+import Tasks from './Tasks.jsx';
+import { useWorkspaceScale } from './WorkspaceSettings.jsx';
 import Chat, { Agents, ModelSettings } from './Chat.jsx';
 import Code from './Code.jsx';
 import Git from './Git.jsx';
 import Review from './Review.jsx';
 import { Usage, Progress } from './Insights.jsx';
+import Mission, { useMission } from './Mission.jsx';
+import History, { useElectronHistory } from './History.jsx';
 import { Notes, MapPanel, Help } from './Panels.jsx';
 
 const VisibleTabs = React.createContext([]);
@@ -24,24 +31,27 @@ function VisitedPanel({ id, children }) {
   return active || visited ? children : null;
 }
 
-function ProgressLabel() {
-  const { closeProgress, dirty } = useStudio();
-  return <PanelLabel id="progress" label={<>{dirty.progress ? 'Progress •' : 'Progress'}
-    <button className="guard-close" title="Close Progress" onMouseDown={e => e.stopPropagation()}
-      onClick={e => { e.stopPropagation(); closeProgress(); }}><X size={12} /></button></>} />;
+function GuardedLabel({ id, label }) {
+  const { closeGuarded, dirty } = useStudio();
+  return <PanelLabel id={id} label={<>{label}{dirty[id] ? ' •' : ''}
+    <button className="guard-close" title={`Close ${label}`} onMouseDown={e => e.stopPropagation()}
+      onClick={e => { e.stopPropagation(); closeGuarded(id); }}><X size={12} /></button></>} />;
 }
 
 const TABS = {};
 for (const [id, label, Component] of [
   ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
+  ['plan', 'Tasks', Tasks], ['browser', 'Browser', Browser], ['config', 'Config', Config], ['secrets', 'Secrets', Secrets],
+  ['mission', 'Mission', Mission], ['history', 'History', History],
   ['git', 'Git', Git], ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
   ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],
 ]) {
   const permanent = id === 'chat' || id === 'code';
+  const guarded = id === 'progress' || id === 'config' || id === 'mission';
   TABS[id] = {
     id, label, cached: true, group: 'workspace', minWidth: 200, minHeight: 150,
-    title: id === 'progress' ? <ProgressLabel /> : <PanelLabel id={id} label={label} />,
-    closable: !permanent && id !== 'progress',
+    title: guarded ? <GuardedLabel id={id} label={label} /> : <PanelLabel id={id} label={label} />,
+    closable: !permanent && !guarded,
     content: permanent ? <Component /> : <VisitedPanel id={id}><Component /></VisitedPanel>,
   };
 }
@@ -80,7 +90,7 @@ function useGuards(call, notify) {
   return { ...flags, markDirty, markWriting, guards: ref };
 }
 
-const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks', F8: 'git' };
+const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks', F8: 'git', F9: 'plan', F10: 'browser' };
 export default function App({ state, request }) {
   const dockRef = useRef(null);
   const [initialLayout] = useState(() => restoreLayout(preference('layout'), Object.keys(TABS)));
@@ -90,7 +100,9 @@ export default function App({ state, request }) {
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState('');
   const [file, setFile] = useState(null);
-  const [note, editNote] = useState('');
+  const [configPage, setConfigPage] = useState('chat');
+  useLayoutEffect(() => { document.documentElement.dataset.skin = state.config?.['display.skin'] || 'default'; },
+    [state.config?.['display.skin']]);
   const [theme, setTheme] = useState(() => preference('theme') === 'light' ? 'light' : 'dark');
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -108,6 +120,7 @@ export default function App({ state, request }) {
     return () => clearTimeout(timeout);
   }, [undo]);
   const call = useCallback((name, args) => request(state.epoch, name, args), [request, state.epoch]);
+  useWorkspaceScale(call);
   const act = useCallback(async (name, args) => {
     try { return await call(name, args) !== false; }
     catch (error) { setNotice(error.message); return false; }
@@ -115,14 +128,15 @@ export default function App({ state, request }) {
   const confirm = useCallback(message => act('ui.confirm', { message }), [act]);
   const pick = useCallback(() => act('project.pick'), [act]);
   const { dirty, writing, markDirty, markWriting, guards } = useGuards(call, setNotice);
-  const setNote = useCallback(text => { editNote(text); markDirty('notes', !!text); }, [markDirty]);
-  const closeProgress = useCallback(async () => {
-    if (guards.current.writing.progress) return;
-    if (guards.current.dirty.progress && !await confirm('Discard unsaved progress changes?')) return;
+  const mission = useMission(state.project, call, confirm, setNotice, markDirty, markWriting);
+  const history = useElectronHistory(call);
+  const closeGuarded = useCallback(async id => {
+    if (guards.current.writing[id]) return;
+    if (guards.current.dirty[id] && !await confirm(`Discard unsaved ${id} changes?`)) return;
     const dock = dockRef.current;
-    if (!dock || guards.current.writing.progress) return;
-    markDirty('progress', false);
-    dock.dockMove(dock.find('progress'), null, 'remove');
+    if (!dock?.find(id) || guards.current.writing[id]) return;
+    markDirty(id, false);
+    dock.dockMove(dock.find(id), null, 'remove');
   }, [guards, confirm, markDirty]);
 
   const openTab = useCallback(function openTab(key) {
@@ -154,6 +168,7 @@ export default function App({ state, request }) {
       const key = event.key.toLowerCase();
       if (event.ctrlKey || event.metaKey) {
         if (key === 'p' && !event.shiftKey) codeAction('quick-open');
+        else if (key === ',' && !event.shiftKey) openTab('config');
         else if (key === 'f' && event.shiftKey) codeAction('search');
         else if (key === '`' && !event.shiftKey) {
           if (!event.repeat) act('ui.terminal');
@@ -205,10 +220,13 @@ export default function App({ state, request }) {
 
   const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
   return <StudioContext.Provider value={{ state, call, act, confirm, pick, notify: setNotice, open: openTab,
-    draft, setDraft, note, setNote, file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting, closeProgress }}>
+    draft, setDraft, mission, history, note: mission.note, setNote: mission.setNote,
+    file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting,
+    closeGuarded, configPage, setConfigPage, resetLayout, visible: active }}>
     <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
         theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick,
+          routing: () => { setConfigPage('auto'); openTab('config'); },
           terminal: () => act('ui.terminal'), reveal: () => act('ui.reveal'),
           quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
       <main className="workbench"><div className="workspace-host">
@@ -216,7 +234,7 @@ export default function App({ state, request }) {
           <DockLayout ref={dockRef} defaultLayout={initialLayout} groups={groups} loadTab={loadTab}
             onLayoutChange={trackPanels} style={{ position: 'absolute', inset: 0 }} />
         </VisibleTabs.Provider>
-        {undo && !dirty.progress && !writing.progress && <div className="layout-toast" role="status">Layout changed
+        {undo && !['progress', 'config', 'mission'].some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
           <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
         </div>}
         {notice && <div className="layout-toast workspace-notice" role="status">{notice}

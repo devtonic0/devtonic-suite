@@ -24,10 +24,34 @@ const { StudioContext, Chat, Agents } = mod.exports;
 const chat = { id: 2, version: 4, chats: [{ id: 1, name: 'Inactive chat' }, { id: 2, name: 'Release notes' }],
   provider: 'local', model: 'demo', busy: true, turn: 3, status: 'Waiting for reply…', elapsed: 65,
   messages: [], pending: ['private follow-up', 'later prompt'], canStop: true };
-function show(component, changes = {}, locked = false) {
-  const state = { chat: { ...chat, ...changes }, project: 'demo', review: { locked }, setup: { profile: 'fixture' } };
-  return renderToStaticMarkup(createElement(StudioContext.Provider, { value: { state, draft: 'draft' } }, createElement(component)));
+function show(component, changes = {}, { locked = false, draft = 'draft', config = {} } = {}) {
+  const state = { chat: { ...chat, ...changes }, project: 'demo', review: { locked }, setup: { profile: 'fixture' },
+    config: { 'display.tool_progress': true, 'display.show_cost': true, 'suite.show_stats': true, ...config } };
+  return renderToStaticMarkup(createElement(StudioContext.Provider, { value: { state, draft } }, createElement(component)));
 }
+
+test('Auto preview after a review compares the draft with the retained ordinary session', () => {
+  const reviewed = { busy: false, pending: [], status: 'Review ready', actualModel: 'demo', sessionModel: 'reason' };
+  const config = { routes: { local: { enabled: true, top: 'reason' } }, rules: { top: '^explain\\b' } };
+  const label = draft => show(Chat, reviewed, { draft, config }).match(/class="route-prediction"[^>]*>([^<]+)/)?.[1];
+  assert.deepEqual([label('Explain that again'), label('Fix this')],
+    ['Deep reasoning → reason', 'Everyday work → demo · fresh session']);
+});
+
+test('Chat shows the actual tier, task and checked counters, never a guessed dollar cost', () => {
+  const busy = show(Chat, { plan: [{ content: 'Verify the installer', status: 'in_progress' }],
+    actualModel: 'test-fast', tier: 'cheap', received: 23 });
+  assert.match(busy, /Verify the installer/);
+  assert.match(busy, /test-fast/);
+  const finished = show(Chat, { busy: false, pending: [], requests: ['SERVICE_URL'], messages: [
+    { who: 'hermes', text: 'done', tier: 'top', model: 'reason', elapsed: 3, stats: { tokens: 57, cost: 'Included' } },
+  ] });
+  assert.match(finished, /57 tokens/);
+  assert.match(finished, /Included/);
+  assert.match(finished, /reason/);
+  assert.match(finished, /SERVICE_URL/);
+  assert.doesNotMatch(finished, /\$0\.00/);
+});
 
 test('search matches only names and wraps keyboard selection inside filtered results', async () => {
   const { matchingChats, nextChatIndex } = await import('../chat-switcher.mjs');
@@ -84,7 +108,7 @@ test('Chat keeps its native switcher and guards editing, row boundaries and prio
   const priority = show(Chat, { stopping: true });
   assert.match(priority, /aria-label="Edit queued prompt 1"[^>]*disabled/);
   assert.match(priority, /aria-label="Move queued prompt 2 up"[^>]*disabled/);
-  assert.match(show(Chat, {}, true), /aria-label="Edit queued prompt 2"[^>]*disabled/);
+  assert.match(show(Chat, {}, { locked: true }), /aria-label="Edit queued prompt 2"[^>]*disabled/);
   const idle = show(Chat, { busy: false, pending: [] });
   assert.doesNotMatch(idle, /aria-label="(?:Search chats|Rename chat)"[^>]*disabled/);
 });

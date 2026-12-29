@@ -38,6 +38,9 @@ class _Chat:
     status: str = 'Ready'
     started: float = 0
     elapsed: int = 0
+    plan: list = field(default_factory=list)
+    received: int = 0
+    requests: list = field(default_factory=list)
 
     def append(self, who, text):
         self.messages.append({'who': who, 'text': text})
@@ -73,6 +76,8 @@ class ChatController:
         self._serial = 0
         self._number = 0
         self._chats = []
+        self.options = {}
+        self._offer = None
         self.default_route = None
         self.check_connection = None
         self.project: Project | None = None
@@ -109,6 +114,8 @@ class ChatController:
             'id': self.active, 'version': self._version,
             'chats': [{'id': c.id, 'name': c.name} for c in self._chats],
             'provider': self.provider, 'model': self.model, 'missing': self._missing,
+            'actualModel': ws.actual_model or self.model, 'sessionModel': ws.session_model, 'tier': ws.tier,
+            'plan': chat.plan, 'received': chat.received, 'requests': list(chat.requests),
             'turn': self.turn, 'elapsed': chat.elapsed, 'status': chat.status,
             'busy': ws.busy, 'stopping': ws.stopping, 'reviewing': ws.reviewing,
             'paused': ws.paused, 'pending': list(ws.pending),
@@ -121,7 +128,15 @@ class ChatController:
         self._number += 1
         name = f'Chat {self._number} · {strftime("%X")}'
         self._chat = _Chat(self._serial, name, Workspace(self._factory), provider, model)
+        self._chat.workspace.options = self.options
         self._chats.append(self._chat)
+
+    def configure(self, options):
+        self._require_idle()
+        self.options = options
+        for chat in self._chats:
+            chat.workspace.options = options
+        self._version += 1
 
     def _require_idle(self):
         if self._closed or self.blocked:
@@ -132,6 +147,20 @@ class ChatController:
         if (type(chat_id) is not int or chat_id != self.active
                 or type(version) is not int or version != self._version):
             raise ProjectError(_STALE)
+
+    def check_env(self, chat_id, version):
+        # Unlike changing routes, editing a requested variable is allowed
+        # while a waiting queue is paused. Never run or replay a prompt here.
+        if (self._closed or self.workspace.busy or type(chat_id) is not int or chat_id != self.active
+                or type(version) is not int or version != self._version):
+            raise ProjectError(_STALE)
+        self._check_project()
+
+    def take_request(self):
+        offer, self._offer = self._offer, None
+        if offer and offer[:3] == (self.active, self.turn, self._version) and not self._closed:
+            return offer[3:]
+        return None
 
     def forget_connection(self, provider):
         self._require_idle()
@@ -202,7 +231,10 @@ class ChatController:
         if not profile.public_route(provider, model):
             raise ProjectError(_ROUTE)
         if (provider, model) != (self.provider, self.model):
-            self.workspace.discard_retry()
+            self.workspace.reset()
+            self._chat.plan = []
+            self._chat.requests = []
+            self._chat.received = 0
             self._chat.provider, self._chat.model = provider, model
             self._chat.status = 'Ready'
             self._chat.elapsed = 0
@@ -320,8 +352,12 @@ class ChatController:
 
     def _started(self, text):
         self.review_result = None
+        self._offer = None
         chat = self._chat
         chat.turn += 1
+        chat.requests = []
+        chat.plan = []
+        chat.received = 0
         chat.started = monotonic()
         if self.workspace.reviewing:
             chat.append('system', f'Turn {self.turn} · One-time file review requested.')
@@ -336,7 +372,9 @@ class ChatController:
             status = 'Could not cancel. Waiting for exit…' if ws.cancel_failed else 'Stopping…'
         else:
             status = 'Waiting for reply…' if ws.waiting_for_reply else 'Opening session…'
-        changed = (chat.status, chat.elapsed) != (status, elapsed)
+        changed = ((chat.status, chat.elapsed) != (status, elapsed)
+                   or chat.plan != ws.plan.rows or chat.received != ws.plan.received)
+        chat.plan, chat.received = ws.plan.rows, ws.plan.received
         chat.status, chat.elapsed = status, elapsed
         return changed
 
@@ -365,6 +403,7 @@ class ChatController:
         result = ws.receive()
         if result is None:
             return changed
+        chat.plan, chat.received = ws.plan.rows, ws.plan.received
         self._version += 1
         kind, value = result
         self.review_result = None
@@ -378,6 +417,16 @@ class ChatController:
             self.review_result = (self.turn, value)
             value = f'Turn {self.turn} · See Review files. Nothing was applied automatically.'
         chat.append('hermes' if kind == 'answer' else 'system', value)
+        if kind == 'answer' and self.options:
+            from .project_env import requests
+            chat.messages[-1].update(model=ws.actual_model, tier=ws.tier, stats=ws.turn_stats, elapsed=chat.elapsed)
+            chat.requests = requests(value)
+            if chat.requests:
+                ws.pause_queue()
+                # Never stack native dialogs. Other names stay in Secrets.
+                if self.options.get('suite.env_prompts'):
+                    self._offer = (self.active, self.turn, self._version, chat.requests[0],
+                                   self.options.get('suite.env_target', '.env'))
         chat.status = {'answer': 'Reply received', 'review': 'Review ready', 'error': 'Turn failed',
                        'stopped': 'Reply discarded' if ws.cancel_failed else 'Stopped'}[kind]
         if ws.pending:

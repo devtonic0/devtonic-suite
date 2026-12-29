@@ -62,6 +62,17 @@
 .suite-chat .compose-tools :is(.chat-model,.chat-router):enabled:hover { border-color:var(--accent); color:var(--ink) }
 .suite-chat .chat-review { font:500 11px/1.4 Inter,sans-serif; gap:5px; white-space:nowrap }
 .suite-chat .compose-tools .stop-turn { background:var(--red) }
+.suite-chat .turn-details { display:block; color:var(--dim); margin-top:7px; font-size:11px; overflow-wrap:anywhere }
+.suite-chat .env-hint, .suite-chat .plan-link { display:flex; align-items:center; gap:6px; white-space:normal; text-align:left; overflow-wrap:anywhere }
+.suite-chat .plan-link:hover { color:var(--accent); background:var(--hover) }
+.suite-chat .route-prediction { color:var(--ink); font-size:11px; padding:5px 3px; overflow-wrap:anywhere }
+.suite-chat .compose-tools .auto-mode { flex:none; white-space:nowrap }
+.suite-chat .compose-tools .auto-mode.enabled { color:var(--ink); background:var(--selected); border-color:var(--accent) }
+@container (max-width:490px) {
+  .suite-chat .compose-tools { gap:5px; flex-wrap:wrap }
+  .suite-chat .compose-tools .chat-review span { display:none }
+  .suite-chat .compose-tools .chat-model { max-width:45% }
+}
 
 /* Anchor above the tools, inside the dock panel even at short split heights. */
 .suite-chat .chat-route-pop {

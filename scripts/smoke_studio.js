@@ -69,6 +69,21 @@
       && q('.update-ready') && q('.app-updates [role="switch"][aria-checked="true"]:enabled'));
     q('.app-updates [role="switch"]').click();
     await wait('opt out of update', () => q('.app-updates [role="switch"][aria-checked="false"]:enabled'));
+    const scale = q('[aria-label="UI scale"]');
+    input(scale, '110');
+    await wait('workspace scale', () => scale.getAttribute('aria-valuetext') === '110%');
+    input(scale, '100');
+    await wait('restore scale', () => scale.getAttribute('aria-valuetext') === '100%');
+    panel('browser');
+    await wait('browser address bar', () => q('.studio-browser [aria-label="Web address"]'));
+    panel('history');
+    await wait('automatic project history', () => q('[aria-label="Electron conversation"]')?.value === 'My chat'
+      && document.querySelectorAll('.history-text').length === 2 && q('.history-entry:last-child')?.textContent.includes('Desktop reply'));
+    if (document.body.textContent.includes('Other project') || q('.chat-input').value) throw Error('unexpected history');
+    q('.history-entry:last-child button').click();
+    await wait('explicit history draft', () => q('.chat-input').value.includes('Desktop reply'));
+    input(q('.chat-input'), '');
+    await wait('clear history draft', () => !q('.chat-input').value);
     panel('chat');
     panel('code');
     await wait('workspace', () => q('.chat-input')?.offsetWidth && q('.ft-item[data-path="hello.py"]')?.offsetWidth);
@@ -116,7 +131,7 @@
     panel('usage');
     await wait('usage', () => q('.dt-usage .du-find'));
     panel('notes');
-    await wait('notes', () => q('.studio-notes textarea'));
+    await wait('notes', () => q('.studio-notes textarea')?.value === 'Desktop note');
     input(q('.studio-notes textarea'), '**Local note**<img src="x" onerror="window.unsafe=true"> [docs](https://example.org/guide) [bad](file:///private)');
     q('.studio-notes .tb-btn').click();
     await wait('sanitized preview', () => q('.note-preview strong')?.textContent === 'Local note');
@@ -127,11 +142,26 @@
     await wait('edit note', () => q('.studio-notes textarea'));
     q('[aria-label="Split preview"]').click();
     await wait('split note', () => q('.note-preview strong') && q('.studio-notes textarea'));
-    input(q('.studio-notes textarea'), '');
+    input(q('.studio-notes textarea'), 'Shared note');
+    await wait('editable shared note', () => q('.studio-notes small .tb-btn:enabled')?.textContent === 'Save notes');
+    q('.studio-notes small .tb-btn').click();
+    await wait('saved notes', () => !q('.studio-notes small').textContent.includes('Unsaved'));
+    panel('mission');
+    await wait('project overview', () => q('.phase-row select:enabled')?.value === 'active'
+      && q('.project-ref')?.textContent === 'hello.py:1' && q('.project-layer')?.textContent.includes('Entry point'));
+    const phase = q('.phase-row select');
+    phase.value = 'done';
+    phase.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait('phase edit', () => q('.project-phases .tb-btn:nth-child(2):enabled'));
+    q('.project-phases .tb-btn:nth-child(2)').click();
+    await wait('phase saved', () => !q('.project-phases .tb-btn:nth-child(3)') && q('.phase-row select:enabled')?.value === 'done');
+    q('.project-card summary').click();
+    q('.project-ref').click();
+    await wait('linked code reference', () => q('.code-position')?.textContent.includes('Col 1'));
     panel('code');
     await wait('preserved buffer', () => q('.cm-editor')?.offsetWidth && q('.cm-editor').textContent.includes('greeting'));
     panel('progress');
-    await wait('progress', () => q('.todo-add input'));
+    await wait('progress', () => q('.todo-add input') && q('.prog-file').textContent.includes('devtonic.config.json'));
     input(q('.todo-add input'), 'Check the installed build');
     await wait('pending title', () => !q('.todo-add button').disabled);
     q('.todo-add button').click();
@@ -213,6 +243,35 @@
     q('.dt-usage .du-find').click();
     await wait('measured turn', () => q('.du-model')?.textContent.includes('suite-loopback')
       && q('.du-metrics b')?.textContent === '21' && q('.du-find:enabled')?.textContent.includes('Find prices'));
+    panel('config');
+    const cfg = s => q('.suite-config ' + s);
+    await wait('profile Config', () => cfg('[aria-label="Personality"]') && cfg('[aria-label="Prompt for missing variables"]'));
+    const persona = cfg('[aria-label="Personality"]');
+    persona.value = 'Concise';
+    persona.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait('personality changed', () => cfg('[data-action="save-config"]:enabled'));
+    cfg('[aria-label="Prompt for missing variables"]').click();
+    await wait('apply persona without popups', () => cfg('[aria-label="Personality"]').value === 'Concise'
+      && cfg('[aria-label="Prompt for missing variables"][aria-checked="false"]'));
+    cfg('[data-section="auto"]').click();
+    await wait('routing editor', () => cfg('[aria-label="Deep reasoning model"]'));
+    input(cfg('[aria-label="Deep reasoning model"]'), 'suite-loopback-other');
+    await wait('tier edited', () => cfg('[aria-label="Deep reasoning model"]').value === 'suite-loopback-other');
+    cfg('[aria-label="Enable Auto for this provider"]').click();
+    await wait('save tiers', () => cfg('[data-action="save-config"]:enabled'));
+    cfg('[data-action="save-config"]').click();
+    await wait('persist Auto', () => q('.auto-mode.enabled') && cfg('[data-action="save-config"]')?.textContent === 'Saved');
+    input(q('.chat-input'), 'Plan the work.');
+    await wait('preview without sending', () => q('.route-prediction')?.textContent.includes('suite-loopback-other') && q('.composer .send-btn:enabled'));
+    q('.composer .send-btn').click();
+    panel('plan');
+    await wait('live checklist', () => q('.suite-plan [data-live="true"]')?.textContent.includes('Verify the checklist'));
+    await wait('finish checklist', () => q('.suite-plan [data-state="completed"]') && q('.chat-scroll .env-hint')?.textContent.includes('EXAMPLE_SERVICE_URL'));
+    if (q('.suite-plan [data-live="true"]') || q('.suite-plan [role="progressbar"]')?.getAttribute('aria-valuenow') !== '1')
+      throw Error('task did not complete');
+    panel('secrets');
+    await wait('masked entry handoff', () => q('.dock-tab-active') && q('[data-panel="secrets"][aria-pressed="true"]'));
+    if (q('input[type="password"]')) throw Error('secret field in privileged webview');
     document.title = 'probe: passed';
   } catch (error) {
     document.title = `probe: failed ${error.message}`;

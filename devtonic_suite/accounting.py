@@ -8,7 +8,7 @@ from time import time
 
 from .prices import money, normalize_route
 from .runtime import valid_route
-from .usage import _database, usage_path
+from .usage import _database, _usd, usage_path
 
 
 _COUNTERS = ('session_input_tokens', 'session_output_tokens', 'session_cache_read_tokens',
@@ -45,6 +45,16 @@ def sample(session):
 
 def _delta(start, end):
     return end - start if start is not None and end is not None and end >= start else None
+
+
+def turn_stats(provider, before, after):
+    """Display only complete deltas. Do not infer a charge from a subscription estimate."""
+    if not isinstance(before, _Sample) or not isinstance(after, _Sample):
+        return None
+    *buckets, calls = (_delta(a, b) for a, b in zip(before.counts, after.counts))
+    estimate = _delta(before.estimate, after.estimate)
+    cost = 'Included' if provider == 'openai-codex' else '≈' + _usd(estimate) if estimate else 'Unknown'
+    return {'tokens': sum(buckets) if None not in buckets else None, 'calls': calls, 'cost': cost}
 
 
 def _append(path, values):

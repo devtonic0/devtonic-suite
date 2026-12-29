@@ -6,7 +6,7 @@ import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutt
   highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
-import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput,
+import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, indentUnit,
   syntaxHighlighting } from '@codemirror/language';
 import { findNext, findPrevious, highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -21,6 +21,7 @@ import { rust } from '@codemirror/lang-rust';
 import { sql } from '@codemirror/lang-sql';
 import { xml } from '@codemirror/lang-xml';
 import { useStudio } from './bridge.js';
+import { useWorkspaceSettings, workspace } from './workspace-settings.mjs';
 import { breadcrumbs, cursorPosition, lineAnchor, rememberFile } from './editor-tools.mjs';
 import './code.css';
 
@@ -44,8 +45,11 @@ function language(path) {
 
 const palette = new Compartment();
 const access = new Compartment();
-const wrapping = new Compartment();
-const wrapLines = enabled => enabled ? EditorView.lineWrapping : [];
+const preferences = new Compartment();
+export function editorOptions({ tabSize, indentSize, wrap, lineNumbers: numbers }) {
+  return [EditorState.tabSize.of(tabSize), indentUnit.of(' '.repeat(indentSize)),
+    wrap ? EditorView.lineWrapping : [], numbers ? lineNumbers() : []];
+}
 const colors = theme => theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle);
 const permissions = locked => [EditorState.readOnly.of(locked), EditorView.editable.of(!locked)];
 
@@ -67,13 +71,12 @@ function syncDirty(buffer, doc) {
 function display(buffer, parent, data, needle) {
   const { path, text, line } = data;
   const state = EditorState.create({ doc: text, extensions: [
-    lineNumbers(), highlightSpecialChars(), history(), foldGutter(), drawSelection(),
+    preferences.of(buffer.options), highlightSpecialChars(), history(), foldGutter(), drawSelection(),
     highlightActiveLine(), highlightActiveLineGutter(), highlightSelectionMatches(),
     indentOnInput(), bracketMatching(), closeBrackets(), autocompletion(), language(path),
     keymap.of([indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap,
       ...historyKeymap, ...foldKeymap, ...completionKeymap]),
     palette.of(colors(buffer.studio.theme)), access.of(permissions(!!buffer.studio.state.review.locked)),
-    wrapping.of(wrapLines(buffer.wrapped)),
     EditorView.contentAttributes.of({ 'aria-label': path, tabindex: '0' }),
     EditorState.changeFilter.of(tr => !tr.startState.readOnly),
     EditorView.updateListener.of(update => {
@@ -354,7 +357,8 @@ export default function Code() {
   const buffer = useRef({ dirty: false, operation: '', cursor }).current;
   // App is keyed by the project epoch, even for two folders with the same name.
   const [recent, setRecent] = useState([]);
-  const [wrapped, setWrapped] = useState(false);
+  const { fontSize, tabSize, indentSize, wrap, lineNumbers } = useWorkspaceSettings();
+  const toggleWrap = () => workspace.update({ wrap: !wrap });
   const [file, setInfo] = useState(null);
   const [treeOpen, setTreeOpen] = useState(true);
   const [busy, setBusy] = useState('');
@@ -375,9 +379,10 @@ export default function Code() {
     if (blocked) recentDialog.current?.close();
   }, [blocked]);
   useLayoutEffect(() => {
-    buffer.wrapped = wrapped;
-    buffer.view?.dispatch({ effects: wrapping.reconfigure(wrapLines(wrapped)) });
-  }, [wrapped]);
+    buffer.options = editorOptions({ tabSize, indentSize, wrap, lineNumbers });
+    buffer.view?.dispatch({ effects: preferences.reconfigure(buffer.options) });
+  }, [buffer, tabSize, indentSize, wrap, lineNumbers]);
+  useLayoutEffect(() => { buffer.view?.requestMeasure(); }, [buffer, fontSize]);
 
   const operation = useCallback(value => {
     buffer.operation = value;
@@ -392,12 +397,22 @@ export default function Code() {
     syncDirty(buffer, buffer.view.state.doc);
   }, [buffer]);
 
-  const load = useCallback(async (args, { force = false, background = false, needle = '' } = {}) => {
+  const load = useCallback(async (args, { force = false, background = false, needle = '', line } = {}) => {
     const { call, confirm, notify, state } = buffer.studio;
     if (!state.project) return notify('Open a project folder first.');
     if (state.review.locked) return notify('Finish the review before opening a file.');
     if (buffer.operation) return notify('Wait for the current file operation to finish.');
-    if (!force && args.path && buffer.file?.path === args.path) return buffer.view.focus();
+    function jump() {
+      if (!Number.isSafeInteger(line) || line < 1) return;
+      const view = buffer.view;
+      if (line > view.state.doc.lines) return notify('This line is no longer in the file.');
+      const anchor = view.state.doc.line(line).from;
+      view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+    }
+    if (!force && args.path && buffer.file?.path === args.path) {
+      jump();
+      return buffer.view.focus();
+    }
     if (background && buffer.dirty) return;
     const previous = buffer.view?.state.doc;
     const focused = document.activeElement;
@@ -415,6 +430,7 @@ export default function Code() {
       if (!host.current) return;
       const doc = display(buffer, host.current, data, needle);
       publish(data, doc, false);
+      jump();
       if (!background) setRecent(paths => rememberFile(paths, data.path));
       if (!background) requestAnimationFrame(() => {
         if (buffer.file?.revision !== data.revision || !host.current?.getClientRects().length) return;
@@ -460,19 +476,26 @@ export default function Code() {
   useEffect(() => {
     const quick = () => showSearch(true);
     const search = () => showSearch(false);
+    const clearRecent = () => {
+      recentDialog.current?.close();
+      setRecent([]);
+      buffer.studio.notify('Recent files cleared.');
+    };
     const open = event => {
       const path = event.detail?.path;
-      if (typeof path === 'string' && path) load({ path });
+      if (typeof path === 'string' && path) load({ path }, { line: event.detail.line });
     };
     const refresh = event => {
       if (buffer.file && event.detail?.path === buffer.file.path && !buffer.dirty) setReload(buffer.file);
     };
     window.addEventListener('studio:quick-open', quick);
+    window.addEventListener('studio:clear-recent-files', clearRecent);
     window.addEventListener('studio:search', search);
     window.addEventListener('studio:open-file', open);
     window.addEventListener('studio:reload-file', refresh);
     return () => {
       window.removeEventListener('studio:quick-open', quick);
+      window.removeEventListener('studio:clear-recent-files', clearRecent);
       window.removeEventListener('studio:search', search);
       window.removeEventListener('studio:open-file', open);
       window.removeEventListener('studio:reload-file', refresh);
@@ -497,7 +520,7 @@ export default function Code() {
     const key = event.key.toLowerCase();
     if (mod && key === 'g' && !event.shiftKey && file) cursor.current.show();
     else if (event.altKey && !mod && !event.shiftKey && (key === 'z' || event.code === 'KeyZ') && file) {
-      if (!event.repeat) setWrapped(value => !value);
+      if (!event.repeat) toggleWrap();
     } else if (event.altKey) return;
     else if (mod && key === 'o' && event.shiftKey && file) showRecent();
     else if (mod && key === 's' && !event.shiftKey) save();
@@ -566,7 +589,7 @@ export default function Code() {
       <Explorer ref={explorer} visible={treeOpen} selected={file?.path} blocked={blocked} opening={busy === 'open'}
         call={studio.call} notify={studio.notify} onOpen={load} />
       <div className="code-view editable">
-        <div className="cm-host" hidden={!file} ref={host} />
+        <div className="cm-host" hidden={!file} ref={host} style={{ '--editor-font-size': `${fontSize}px` }} />
         {!file && <div className="editor-start">
           <FileCode2 size={30} strokeWidth={1.4} />
           <h2>Open a file</h2>
@@ -583,8 +606,8 @@ export default function Code() {
         : dirty.code ? 'Unsaved changes' : file.justSaved ? 'Saved' : 'Opened'}</span>
       {file && <>
         <LineControl key={file.path} ref={cursor} view={buffer.view} opening={busy === 'open'} />
-        <button className="code-line-wrap" aria-pressed={wrapped} aria-label="Wrap lines" title="Wrap lines (Alt+Z)"
-          aria-keyshortcuts="Alt+z" onClick={() => setWrapped(value => !value)}><WrapText size={14} /><span>Wrap</span></button>
+        <button className="code-line-wrap" aria-pressed={wrap} aria-label="Wrap lines" title="Wrap lines (Alt+Z)"
+          aria-keyshortcuts="Alt+z" onClick={toggleWrap}><WrapText size={14} /><span>Wrap</span></button>
         <span className="code-encoding">{file.encoding === 'utf-8-sig' ? 'UTF-8 with BOM' : 'UTF-8'} · {{ '\n': 'LF', '\r': 'CR', '\r\n': 'CRLF' }[file.newline]}</span>
       </>}
     </div>}

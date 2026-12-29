@@ -1,5 +1,6 @@
 """Native workspace state uses disposable profiles and real project directories only."""
 from contextlib import contextmanager
+import errno
 import json
 import multiprocessing
 import os
@@ -16,7 +17,19 @@ from devtonic_suite.studio import Studio
 
 def _child(user, root, pipe):
     # Spawn even on POSIX: no inherited lease descriptors or in-memory state.
-    with pipe, patch.object(Path, 'home', return_value=user):
+    open_fd = workspace_store._open_fd
+
+    def checked_open(folder, name, *, writable, new):
+        try:
+            return open_fd(folder, name, writable=writable, new=new)
+        except FileExistsError:
+            raise  # A competing creator is expected; the store checks the winner.
+        except OSError as error:
+            # Identify native failures before the public boundary strips them.
+            raise AssertionError(f'workspace open: new={new}, errno={error.errno}, '
+                                 f'winerror={getattr(error, "winerror", None)}') from None
+
+    with pipe, patch.object(Path, 'home', return_value=user), patch.object(workspace_store, '_open_fd', checked_open):
         home.initialize()
         store = workspace_store.WorkspaceStore()
         pipe.send('ready')
@@ -535,6 +548,48 @@ class WorkspaceStoreTests(unittest.TestCase):
             self.assertEqual(child.exitcode, 0)
         self.assertCountEqual([e['name'] for e in self.store().recent()], ['First', 'Second'])
 
+    @unittest.skipUnless(os.name == 'posix', 'Requires descriptor-relative open')
+    def test_first_catalog_open_uses_the_winning_lock_on_darwin_create_race(self):
+        real_open = os.open
+        winner = []
+
+        def competing_open(name, flags, mode=0o777, *, dir_fd=None):
+            if name == 'recent.lock' and flags & os.O_CREAT and not winner:
+                fd = real_open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dir_fd)
+                with os.fdopen(fd, 'r+b'):
+                    winner.append(os.fstat(fd))
+                # Darwin openat can return ENOENT here instead of opening the winner.
+                if not flags & os.O_EXCL:
+                    raise FileNotFoundError(errno.ENOENT, 'concurrent create')
+            return real_open(name, flags, mode, dir_fd=dir_fd)
+
+        store = self.store()
+        with patch.object(os, 'open', competing_open):
+            self.assertEqual(store.open(self.project), {})
+        self.assertTrue(os.path.samestat(winner[0], (self.folder / 'recent.lock').stat()))
+        self.assertEqual(self.store().open(self.project), {})
+        self.assertEqual(store.recent()[0]['slots'], [1, 2])
+
+    @unittest.skipUnless(os.name == 'posix', 'Requires flock')
+    def test_unexpected_flock_error_is_not_a_busy_slot_or_public_diagnostic(self):
+        import fcntl
+        store = self.store()
+        held = self.store()
+        held.open(self.project)
+        flock = fcntl.flock
+        gate = (self.folder / 'recent.lock').stat()
+
+        def fail_slot(fd, flags):
+            if os.path.samestat(gate, os.fstat(fd)):
+                return flock(fd, flags)
+            raise OSError(errno.EIO, 'private diagnostic')
+
+        with patch.object(fcntl, 'flock', fail_slot), self.assertRaises(ProjectError) as error:
+            store.open(self.project)
+        self.assertEqual(str(error.exception), workspace_store._BAD)
+        self.assertIsNone(error.exception.__context__)
+        self.assertEqual(held.recent()[0]['slots'], [1])
+
     def saved(self):
         store = self.store()
         store.open(self.project)
@@ -629,17 +684,38 @@ class WorkspaceStoreTests(unittest.TestCase):
             directory.chmod(0o700)
 
     def test_failed_save_preserves_previous_bytes_and_exposes_no_diagnostics(self):
+        import traceback
         store, saved = self.saved()
         before = saved.read_bytes()
         for call in ('fsync', 'replace'):
             with patch.object(os, call, side_effect=OSError('private diagnostic')), self.assertRaises(ProjectError) as err:
                 store.save({'chat': {'draft': 'new'}})
             self.assertNotIn('private', str(err.exception))
+            self.assertNotIn('private diagnostic', ''.join(traceback.format_exception(err.exception)))
             self.assertEqual(saved.read_bytes(), before)
             self.assertEqual(list(self.folder.glob('.suite-*')), [])
         store.save({'view': {'done': True}})
         store.close()
         self.assertEqual(store.open(self.project), {'view': {'done': True}})
+
+    def test_competing_stage_is_never_opened_for_writing_or_removed(self):
+        store, saved = self.saved()
+        before = saved.read_bytes()
+        open_fd = workspace_store._open_fd
+        stages = []
+
+        def collide(folder, name, *, writable, new):
+            if name.startswith('.suite-') and new:
+                with os.fdopen(open_fd(folder, name, writable=True, new=True), 'wb') as stream:
+                    stream.write(b'competing stage')
+                stages.append(self.folder / name)
+            return open_fd(folder, name, writable=writable, new=new)
+
+        with patch.object(workspace_store, '_open_fd', collide), self.assertRaises(ProjectError):
+            store.save({'view': {'new': True}})
+        self.assertEqual([path.read_bytes() for path in stages], [b'competing stage'])
+        self.assertEqual(saved.read_bytes(), before)
+        store.save(self.snapshot)
 
     def test_failed_catalog_commit_during_forget_does_not_destroy_conversations(self):
         store, saved = self.saved()
@@ -796,8 +872,30 @@ class WorkspaceStoreTests(unittest.TestCase):
         for invalid in ('', 'D:NO_ACCESS_CONTROL', f'O:{owner}D:', f'O:{owner}D:NO_ACCESS_CONTROL'):
             self.assertFalse(workspace_store._private_dacl(invalid))
 
+    @unittest.skipUnless(os.name == 'nt', 'Requires Windows security descriptors')
+    def test_windows_created_files_have_protected_owner_acl_and_never_repair_existing_grants(self):
+        import re
+        import subprocess
+        icacls = Path(os.environ['SYSTEMROOT']) / 'System32' / 'icacls.exe'
+        self.folder.mkdir(mode=0o700)
+        # Deliberately give this disposable parent an inheritable Everyone grant.
+        subprocess.run([icacls, self.folder, '/grant', '*S-1-1-0:(OI)(CI)R'], check=True, capture_output=True)
+        with patch.object(workspace_store, '_private_dacl', wraps=workspace_store._private_dacl) as check:
+            store, saved = self.saved()
+            store.close()
+            self.assertEqual(store.open(self.project), self.snapshot)
+            self.assertTrue(check.called)
+            for call in check.call_args_list:
+                self.assertTrue(re.fullmatch(r'O:([^()]+)D:P[AIR]*\(A;;FA;;;\1\)', call.args[0]))
+        store.close()
+        before = saved.read_bytes()
+        subprocess.run([icacls, saved, '/grant', '*S-1-1-0:R'], check=True, capture_output=True)
+        for _ in range(2):
+            with self.assertRaises(ProjectError):
+                store.open(self.project)
+        self.assertEqual(saved.read_bytes(), before)
+
     def test_mac_permissions_refuse_extended_acls_and_unknown_errors(self):
-        import errno
         with patch.object(sys, 'platform', 'darwin'), patch('ctypes.CDLL') as library, \
                 patch('ctypes.get_errno', return_value=errno.ENOENT) as error:
             api = library.return_value

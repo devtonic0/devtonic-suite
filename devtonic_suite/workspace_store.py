@@ -72,22 +72,62 @@ def _private_dacl(text):
                              r'(?:\(A;[A-Z]*;[a-zA-Z0-9]+;;;(?:(?P=owner)|OW|SY|BA)\))+', text))
 
 
-def _windows_acl(fd):
-    import msvcrt
-    from ctypes import byref, c_uint32, c_void_p, c_wchar_p, create_string_buffer, windll
+def _windows_user():
+    from ctypes import byref, c_uint32, c_void_p, create_string_buffer, windll
 
-    api = windll.advapi32
     token = create_string_buffer(256)  # TOKEN_USER begins with the user's SID pointer.
     # GetCurrentProcessToken() pseudo-handle, TokenUser.
-    if not api.GetTokenInformation(c_void_p(-4), 1, token, len(token), byref(c_uint32())):
+    if not windll.advapi32.GetTokenInformation(c_void_p(-4), 1, token, len(token), byref(c_uint32())):
         raise ProjectError(_BAD)
+    return c_void_p.from_buffer(token)  # Keeps the token buffer alive.
+
+
+@contextmanager
+def _windows_security(*, directory=False):
+    """Set both owner and protected DACL at creation, even for elevated tokens."""
+    import ctypes as ct
+
+    class SecurityAttributes(ct.Structure):
+        _fields_ = [('length', ct.c_uint32), ('descriptor', ct.c_void_p), ('inherit_handle', ct.c_int)]
+
+    api = ct.windll.advapi32
+    sid, descriptor = ct.c_wchar_p(), ct.c_void_p()
+    if not api.ConvertSidToStringSidW(_windows_user(), ct.byref(sid)):
+        raise ProjectError(_BAD)
+    try:
+        # A token's default owner can be Administrators rather than TokenUser.
+        flags = 'OICI' if directory else ''
+        sddl = f'O:{sid.value}D:P(A;{flags};FA;;;{sid.value})'
+        if not api.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ct.byref(descriptor), None):
+            raise ProjectError(_BAD)
+        yield SecurityAttributes(ct.sizeof(SecurityAttributes), descriptor, False)
+    finally:
+        if descriptor:
+            ct.windll.kernel32.LocalFree(descriptor)
+        ct.windll.kernel32.LocalFree(sid)
+
+
+def _windows_mkdir(path):
+    import ctypes as ct
+    kernel = ct.WinDLL('kernel32', use_last_error=True)
+    with _windows_security(directory=True) as attributes:
+        if not kernel.CreateDirectoryW(str(path), ct.byref(attributes)):
+            raise ct.WinError(ct.get_last_error())
+
+
+def _windows_acl(fd):
+    import msvcrt
+    from ctypes import byref, c_void_p, c_wchar_p, windll
+
+    api = windll.advapi32
+    user = _windows_user()
     owner, dacl, descriptor, text = c_void_p(), c_void_p(), c_void_p(), c_wchar_p()
     handle = c_void_p(msvcrt.get_osfhandle(fd))
     # SE_FILE_OBJECT; read just OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
     if api.GetSecurityInfo(handle, 1, 5, byref(owner), None, byref(dacl), None, byref(descriptor)):
         raise ProjectError(_BAD)
     try:
-        if (not owner or not dacl or not api.EqualSid(owner, c_void_p.from_buffer(token))
+        if (not owner or not dacl or not api.EqualSid(owner, user)
                 or not api.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 5, byref(text), None)
                 or not _private_dacl(text.value)):
             raise ProjectError(_BAD)
@@ -129,15 +169,53 @@ def _cleanup(folder, name, created):
             os.unlink(folder.child(name), dir_fd=folder.fd)
 
 
+def _open_fd(folder, name, *, writable, new):
+    path = folder.child(name)
+    flags = os.O_RDWR if writable else os.O_RDONLY
+    if os.name != 'nt':
+        if new:
+            flags |= os.O_CREAT | os.O_EXCL
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=folder.fd)
+
+    import _winapi
+    import ctypes as ct
+    import msvcrt
+    access = _winapi.GENERIC_READ | (_winapi.GENERIC_WRITE if writable else 0)
+    # Share read/write for competing lockers, never delete/rename. Open the
+    # reparse point itself so the handle checks cannot be redirected.
+    share, no_follow = 3, 0x00200000
+    if new:
+        with _windows_security() as attributes:
+            handle = _winapi.CreateFile(str(path), access, share, ct.addressof(attributes),
+                                        1, no_follow, _winapi.NULL)  # CREATE_NEW
+    else:
+        handle = _winapi.CreateFile(str(path), access, share, _winapi.NULL,
+                                    _winapi.OPEN_EXISTING, no_follow, _winapi.NULL)
+    try:
+        return msvcrt.open_osfhandle(handle, flags | os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+
+
 def _file(folder, name, *, create=False, exclusive=False):
     """Check the actual handle before reading, writing even one byte, or locking."""
     before = _revision(folder, name)
-    flags = os.O_RDWR | os.O_CREAT if create else os.O_RDONLY
-    if exclusive:
-        flags |= os.O_EXCL
-    flags |= getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    if exclusive and before is not None:
+        raise ProjectError(_CHANGED)
+    # Concurrent openat(O_CREAT) can spuriously fail with ENOENT on Darwin.
+    # Create exclusively; only a shared lock may reopen a competing winner.
+    new = create and before is None
+    try:
+        fd = _open_fd(folder, name, writable=create, new=new)
+    except FileExistsError:
+        if not new or exclusive:
+            raise
+        before = _revision(folder, name)
+        if before is None:
+            raise ProjectError(_CHANGED) from None
+        fd = _open_fd(folder, name, writable=True, new=False)
     opened = None
-    fd = os.open(folder.child(name), flags, 0o600, dir_fd=folder.fd)
     try:
         opened = os.fstat(fd)
         _private(opened)
@@ -185,14 +263,15 @@ def _lock(folder, name, *, wait=False):
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return lock
             except OSError as error:
-                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                    raise
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK):
+                    break
                 if not wait:
                     lock.close()
                     return None
                 if monotonic() >= deadline:
                     raise ProjectError(_BUSY) from None
                 sleep(.01)
+        raise ProjectError(_BAD)
     except BaseException:
         lock.close()
         raise
@@ -360,7 +439,10 @@ class WorkspaceStore:
                         raise ProjectError(_CHANGED)
                 if self._scope is None:
                     with suppress(FileExistsError):
-                        os.mkdir(self._path.name if fd is not None else self._path, 0o700, dir_fd=fd)
+                        if os.name == 'nt':
+                            _windows_mkdir(self._path)
+                        else:
+                            os.mkdir(self._path.name, 0o700, dir_fd=fd)
                 if fd is not None:
                     new = os.open(self._path.name, flags, dir_fd=fd)
                     os.close(fd)
@@ -383,7 +465,9 @@ class WorkspaceStore:
             finally:
                 if fd is not None:
                     os.close(fd)
-            raise ProjectError(_BAD)
+            # contextmanager can restore the exception thrown into yield.
+            # Keep filesystem diagnostics out of even a formatted traceback.
+            raise ProjectError(_BAD) from None
 
     def _publish(self, folder, name, value, revision, limit, window=None):
         raw = _encode(value, limit)

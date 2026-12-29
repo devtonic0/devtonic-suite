@@ -286,7 +286,12 @@ class NativeWindowsTests(_Fixture):
         import _winapi
         nested = self.root / 'nested'
         nested.mkdir()
-        (nested / 'test_run.py').write_text("print('pinned fixture')\n")
+        (nested / 'test_run.py').write_text(
+            "import unittest\nfrom pathlib import Path\n"
+            "class Pinned(unittest.TestCase):\n"
+            "    def test_cwd(self):\n"
+            "        self.assertEqual(Path.cwd().name, 'nested')\n"
+            "        print('pinned fixture')\n")
         self.tools = ProjectTools(Project(nested), self.approve, self.stopped)
         create = _winapi.CreateProcess
 
@@ -304,8 +309,14 @@ class NativeWindowsTests(_Fixture):
         self.root.rename(self.home / 'released')
 
     def test_approved_fixture_uses_exact_argv_and_isolated_environment(self):
-        self.script.write_text("import os, sys\nassert sys.stdin.read() == ''\nassert 'NODE_OPTIONS' not in os.environ\n"
-                               "assert os.environ['USERPROFILE'] == os.environ['TEMP']\nprint('fixture passed')\n")
+        self.script.write_text(
+            "import os, sys, unittest\n"
+            "class Isolated(unittest.TestCase):\n"
+            "    def test_environment(self):\n"
+            "        self.assertEqual(sys.stdin.read(), '')\n"
+            "        self.assertNotIn('NODE_OPTIONS', os.environ)\n"
+            "        self.assertEqual(os.environ['USERPROFILE'], os.environ['TEMP'])\n"
+            "        print('fixture passed')\n")
         with patch.dict(os.environ, {'NODE_OPTIONS': 'fixture'}):
             result = self.run_command()
         self.assertTrue(result['ok'], result)

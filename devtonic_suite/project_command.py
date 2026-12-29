@@ -1,5 +1,6 @@
 """Explicitly approved developer commands, not a shell or a sandbox."""
-from contextlib import closing, contextmanager, nullcontext, suppress
+from contextlib import closing, contextmanager, nullcontext
+import errno
 import json
 import os
 from pathlib import Path
@@ -176,6 +177,27 @@ def _posix_cwd(fd):
             raise ProjectError(_DIRECTORY)
 
 
+def _darwin_lone_zombie(pid):
+    # XNU's killpg1 skips zombies and returns EPERM if it finds nobody
+    # signalable. getpgid excludes zombies, but proc_listpgrppids includes
+    # them until reap. Require both checks: a real denial must not be hidden.
+    try:
+        os.getpgid(pid)
+    except ProcessLookupError:
+        pass
+    else:
+        return False
+    import ctypes
+    try:
+        list_group = ctypes.CDLL('/usr/lib/libSystem.B.dylib').proc_listpgrppids
+    except (AttributeError, OSError):
+        return False
+    list_group.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+    list_group.restype = ctypes.c_int
+    members = (ctypes.c_int * 2)()  # A second member (or more) rules out a lone leader.
+    return list_group(pid, members, ctypes.sizeof(members)) == 1 and members[0] == pid
+
+
 def _posix(argv, fd, env, stopped):
     process = None
     try:
@@ -187,10 +209,16 @@ def _posix(argv, fd, env, stopped):
         # Includes inherited pipes and same-group grandchildren, even on a
         # successful exit. This cannot contain a deliberately detached job.
         if process is not None:
-            with suppress(ProcessLookupError):
+            try:
                 os.killpg(process.pid, signal.SIGKILL)
-            process.stdout.close()
-            process.wait(timeout=2)
+            except ProcessLookupError:
+                pass
+            except PermissionError as error:
+                if sys.platform != 'darwin' or error.errno != errno.EPERM or not _darwin_lone_zombie(process.pid):
+                    raise
+            finally:
+                process.stdout.close()
+                process.wait(timeout=2)
     return process.returncode, raw
 
 

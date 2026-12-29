@@ -1,12 +1,15 @@
 """Real short-lived processes in disposable projects. No account or build commands."""
+import errno
 import json
 import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from textwrap import indent
 from threading import Event, Thread
 import time
 import unittest
@@ -47,6 +50,11 @@ class ProjectCommandTests(unittest.TestCase):
     def run_command(self, command='python -m unittest'):
         return self.tools.call('terminal', {'command': command})
 
+    def write_case(self, body):
+        # Empty discovery exits with status 5 on newer Python versions.
+        self.script.write_text('import unittest\nclass Fixture(unittest.TestCase):\n    def test_run(self):\n'
+                               + indent(body, '        '), encoding='utf-8')
+
     def test_no_nonreaping_wait_support_fails_before_consent(self):
         with patch.object(os, 'waitid', None, create=True), patch.object(select, 'kqueue', None, create=True):
             self.assertIn('wait', self.run_command()['error'])
@@ -65,11 +73,66 @@ class ProjectCommandTests(unittest.TestCase):
             select.kevent.assert_called_once_with(1234, filter=-5, flags=1, fflags=2)
             queue.close.assert_called_once()
 
+    def test_only_darwin_lone_zombie_allows_killpg_eperm_and_always_reaps(self):
+        for platform, error, leader, members, allowed in (
+                ('darwin', errno.EPERM, ProcessLookupError, [1234], True),
+                ('darwin', errno.EPERM, 1234, [1234], False),
+                ('darwin', errno.EPERM, ProcessLookupError, [5678, 1234], False),
+                ('darwin', errno.EPERM, ProcessLookupError, [5678], False),
+                ('darwin', errno.EPERM, ProcessLookupError, [], False),
+                ('darwin', errno.EACCES, ProcessLookupError, [1234], False),
+                ('linux', errno.EPERM, ProcessLookupError, [1234], False)):
+            process = Mock(pid=1234, returncode=2)
+
+            def deny(pgid, sig):
+                process.wait.assert_not_called()
+                process.poll.assert_not_called()
+                raise PermissionError(error, 'group signal denied')
+
+            def list_group(pgid, buffer, size):
+                self.assertEqual(pgid, process.pid)
+                self.assertGreaterEqual(size, 8)  # Room to distinguish a second member.
+                buffer[:len(members)] = members
+                return len(members)
+
+            with (
+                self.subTest(platform=platform, error=error, leader=leader, members=members),
+                patch.object(sys, 'platform', platform), patch.object(project_command, '_posix_cwd'),
+                patch('subprocess.Popen', return_value=process), patch.object(project_command, '_collect', return_value=b'out'),
+                patch.object(os, 'killpg', side_effect=deny) as kill, patch.object(os, 'getpgid', side_effect=[leader]),
+                patch('ctypes.CDLL') as library,
+            ):
+                library.return_value.proc_listpgrppids.side_effect = list_group
+                if allowed:
+                    self.assertEqual(project_command._posix([], 3, {}, self.stopped), (2, b'out'))
+                else:
+                    with self.assertRaises(PermissionError):
+                        project_command._posix([], 3, {}, self.stopped)
+                kill.assert_called_once_with(process.pid, signal.SIGKILL)
+                process.stdout.close.assert_called_once()
+                process.wait.assert_called_once_with(timeout=2)
+
     @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS EVFILT_PROC')
     def test_darwin_native_exit_notification_without_waitid(self):
-        self.script.write_text("print('darwin fixture')\n", encoding='utf-8')
-        with patch.object(os, 'waitid', None, create=True):
+        self.write_case("print('darwin fixture')\n")
+        # Project._folder deliberately hides OS errors. Keep only the failing
+        # function, line and errno for the native test, never paths or output.
+        posix = project_command._posix
+        failures = []
+
+        def diagnose(*args):
+            try:
+                return posix(*args)
+            except OSError as error:
+                tb = error.__traceback__
+                while tb.tb_next:
+                    tb = tb.tb_next
+                failures.append((tb.tb_frame.f_code.co_name, tb.tb_lineno, error.errno))
+                raise
+
+        with patch.object(os, 'waitid', None, create=True), patch.object(project_command, '_posix', diagnose):
             result = self.run_command()
+        self.assertFalse(failures, failures)
         self.assertTrue(result['ok'], result)
         self.assertIn('darwin fixture', result['output'])
 
@@ -179,7 +242,7 @@ class TestFixture(unittest.TestCase):
             start.assert_not_called()
 
     def test_every_command_and_every_output_has_a_fresh_decision(self):
-        self.script.write_text("from pathlib import Path\nPath('ran').touch()\nprint('unshared fixture')\n", encoding='utf-8')
+        self.write_case("from pathlib import Path\nPath('ran').touch()\nprint('unshared fixture')\n")
         marker = self.root / 'ran'
         self.decide = lambda kind: False
         self.assertIn('error', self.run_command())
@@ -251,7 +314,7 @@ class TestFixture(unittest.TestCase):
             start.assert_not_called()
 
     def test_stop_during_output_does_not_share_the_result(self):
-        self.script.write_text("print('unshared fixture')\n", encoding='utf-8')
+        self.write_case("print('unshared fixture')\n")
         self.decide = lambda kind: kind == 'terminal' or not self.stopped.set()
         result = self.run_command()
         self.assertEqual(self.kinds, ['terminal', 'output'])

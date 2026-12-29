@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
-import { breadcrumbs, cursorPosition, lineAnchor, rememberFile } from '../editor-tools.mjs';
+import { breadcrumbs, cursorPosition, editorSnapshot, lineAnchor, rememberFile, restoreOffset } from '../editor-tools.mjs';
+
+test('restore records paths and a cursor only, and tolerates a shortened or changed document', () => {
+  const file = { path: 'a.js', text: 'do not save this buffer', revision: 'old' };
+  const { doc } = EditorState.create({ doc: 'a💡b' });
+  assert.deepEqual(editorSnapshot(file, 3, ['a.js']), { path: 'a.js', cursor: 3, recent: ['a.js'] });
+  assert.equal(restoreOffset(doc, 3), 3);
+  assert.equal(restoreOffset(doc, 2), 1);
+  assert.equal(restoreOffset(doc, 500), doc.length);
+  assert.equal(restoreOffset(doc, -1), 0);
+});
 
 test('recent paths are most-recent-first, exact, bounded and local to the supplied list', () => {
   const opened = Object.freeze(['lib/util.js', 'src/util.js', 'src/Util.js']);

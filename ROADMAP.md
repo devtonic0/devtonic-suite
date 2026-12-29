@@ -17,7 +17,11 @@ The first milestone is an installable developer preview. A working chat window a
 
 - [x] Show running and queued work with meaningful, accessible progress, explicit wait states and a separate final reply.
   - F7 shows live activity, elapsed time, route and queue. The installed probe holds a turn, edits and moves waiting messages, removes them, checks the reply and restores drafts by chat. No remote worker or tool-event stream yet.
-- [x] Add keyboard panel navigation, a collapsible sidebar, a resizable chat/editor split and independent in-memory chats with separate routes, drafts and sessions.
+- [x] Add keyboard panel navigation, a collapsible sidebar, a resizable chat/editor split and independent chats with separate routes, drafts and sessions.
+- [x] Restore remembered projects in independent desktop windows without resuming work or replaying prompts automatically.
+- [x] Offer project tools with native prompts for reads, changes, commands and sharing command output. Keep Chat only and one-shot review available.
+- [x] Add Gmail and Google Calendar panels with a separate profile sign-in and native action confirmations.
+- [ ] Verify Google sign-in and read/write flows with an authorized live test account.
 - [x] Add a project-scoped file browser, text editor and safe save/reload with external-change detection.
   - One UTF-8 file at a time, explicit save and discard guards. The desktop editor also has project-scoped recent files, reveal-by-path, go to line and word wrap.
 - [x] Support explicit file sharing, review, rejection, cancellation and verified per-file saves in Suite without granting the agent tools.

@@ -20,22 +20,39 @@ from .profile import agent_revision
 from .project import ProjectError
 from .setup import Setup
 from .studio import Studio, decode, local_page, public_error
+from .studio_chat import ChatController
 from .updates import Updater
+from .window_chrome import WindowChrome
+
+
+_SWITCH = ('workspace.open', 'workspace.close', 'project.pick')
+_MODEL_BUSY = 'Finish or stop the local model operation before restarting.'
 
 
 class Worker:
     """Serialize project/session actions away from the GUI. Never block it on model I/O."""
-    def __init__(self, studio, deliver, updates, confirm=None, ask_env=None):
+    def __init__(self, studio, deliver, updates, confirm=None, ask_env=None, *, google=None, launch_window=None):
         self.studio = studio
         self.deliver = deliver
         self.updates = updates
         self.library = Library()
         self.confirm = confirm
         self.ask_env = ask_env
+        self.google = google
+        self.launch_window = launch_window
         self.lookups = {}
         self.jobs = Queue()
         self.thread = Thread(target=self.run, name='workspace', daemon=True)
         self.thread.start()
+
+    def close(self):
+        # The GUI has stopped accepting requests and approval prompts. Hold
+        # on to this turn even if the dispatcher retires its session first.
+        tools = self.studio.chat.workspace.plan.project_tools
+        self.jobs.put(None)
+        self.thread.join(timeout=1)
+        if tools is not None:
+            tools.finish_commands()
 
     def background(self, request, function, *args):
         # Only this worker creates jobs. Network reads must not hold up chat,
@@ -43,7 +60,7 @@ class Worker:
         key = request.name, request.args.get('source')
         previous = self.lookups.get(key)
         if request.name != 'usage.prices' and previous and previous.is_alive():
-            raise ProjectError('A model lookup is already running. Please try again shortly.')
+            raise ProjectError('This action is already running. Please try again shortly.')
 
         def lookup():
             try:
@@ -65,15 +82,31 @@ class Worker:
                 job = ()
             if job is None:
                 self.library.cancel()
-                studio.chat.close()
+                if self.google:
+                    self.google.cancel()
+                studio.close()
                 return
+            if callable(job):
+                # Only the native frame can enqueue a final save + update handoff.
+                job()
+                continue
             if job:
                 request, path = job
                 reply = {'id': request.id}
+                warning = studio.warning if request.name == 'workspace.view' else None
                 try:
                     studio.check_epoch(request.epoch)
                     if request.name == 'project.pick':
-                        studio.choose(path)
+                        studio.pick(path)
+                    elif request.name == 'workspace.new':
+                        self.background(request, self.launch_window, studio.window_key())
+                        continue
+                    elif request.name == 'google.cancel':
+                        self.google.cancel()
+                        reply['data'] = True
+                    elif request.name.startswith('google.'):
+                        self.background(request, self.google.handle, request.name, request.args)
+                        continue
                     elif request.name == 'env.prompt':
                         args = request.args
                         studio.chat.check_env(args['id'], args['version'])
@@ -103,7 +136,9 @@ class Worker:
                         reply['data'] = studio.handle(request.epoch, request.name, request.args)
                 except Exception as error:
                     reply['error'] = public_error(error)
-                if request.name.startswith(('chat.', 'review.', 'project.', 'setup.')) or request.name == 'config.save':
+                if (request.name.startswith(('chat.', 'review.', 'project.', 'setup.'))
+                        or request.name in ('config.save', 'workspace.open', 'workspace.close')
+                        or warning is not None and studio.warning != warning):
                     reply['state'] = studio.state()
                 self.deliver(**reply)
             if studio.chat.workspace.busy and studio.tick():
@@ -119,32 +154,40 @@ class Worker:
 
 
 class Desktop:
-    def __init__(self, root, *, project=None, updates=None):
+    def __init__(self, root, *, project=None, updates=None, lease=None):
         import wx
         import wx.html2 as html
+        from .google_workspace import GoogleWorkspace
+        from .workspace_store import WorkspaceStore
 
         self.wx = wx
         self.root = root
         self.updates = updates or Updater()
+        self.lease, self.restarting = lease, False
         self.normal_close = False
         self.entry = root / 'ui' / 'index.html'
         self.token = secrets.token_urlsafe(32)
         self.ready = self.closed = self.modal = False
-        self.dirty = self.writing = False
+        self.dirty = self.writing = self.code_dirty = False
         self.pending = set()
+        self.switching = None
         self.signing_in = None
         self.setup = Setup(self.ask_key, self.open_browser, self.launch_profile)
-        studio = Studio(agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
-                        confirm_history=self.confirm_model)
+        studio = Studio(ChatController(approve=self.approve_project),
+                        agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
+                        confirm_history=self.confirm_model, store=WorkspaceStore())
+        resume = os.environ.pop('DEVTONIC_SUITE_WORKSPACE', '')
         if project is not None:
             studio.choose(project)
+        elif resume != 'blank' and not self.setup.state()['firstRun']:
+            studio.reopen(resume)
         self.state = studio.state()
         backend = html.WebViewBackendEdge if sys.platform == 'win32' else html.WebViewBackendWebKit
         if not self.entry.is_file() or not html.WebView.IsBackendAvailable(backend):
             raise RuntimeError('System webview unavailable')
-        frame = self.frame = wx.Frame(None, title=f'Devtonic Suite · {current_profile()}')
+        frame = self.frame = wx.Frame(None, title=self.window_title())
         self.browser = Browser(frame)
-        frame.SetBackgroundColour('#101116')
+        self.chrome = WindowChrome(frame)
         frame.SetMinSize(frame.FromDIP((800, 560)))
         area = wx.GetClientDisplayRect()
         wanted = frame.FromDIP((1440, 900))
@@ -165,7 +208,10 @@ class Desktop:
         if not view.AddScriptMessageHandler('suite'):
             frame.Destroy()
             raise RuntimeError('Native messaging unavailable')
-        self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model, self.ask_env)
+        google = GoogleWorkspace(pick_client=self.pick_google_client, open_browser=self.open_google,
+                                 confirm=self.confirm_google)
+        self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model, self.ask_env,
+                             google=google, launch_window=self.new_window)
         frame.Bind(wx.EVT_CLOSE, self.close)
         frame.Show()
         view.LoadURL(self.entry.as_uri())
@@ -173,6 +219,12 @@ class Desktop:
     def navigating(self, event):
         if self.ready or not (event.GetURL() == 'about:blank' or local_page(event.GetURL(), self.entry)):
             event.Veto()
+
+    def window_title(self):
+        project = self.state.get('project', '')
+        slot = self.state.get('workspace', {}).get('slot')
+        suffix = f' · Window {slot}' if slot else ''
+        return f'{project}{suffix}' if project else ' '
 
     def loaded(self, event):
         if not self.ready and local_page(event.GetURL(), self.entry):
@@ -202,11 +254,17 @@ class Desktop:
         if reply.get('id') == self.signing_in:
             self.signing_in = None
         if 'state' in reply:
-            if reply['state']['epoch'] != self.state['epoch']:
+            switched = reply['state']['epoch'] != self.state['epoch']
+            if switched:
                 self.browser.close()
-                self.dirty = self.writing = False
+                self.dirty = self.writing = self.code_dirty = False
             self.state = reply['state']
+            if switched:
+                self.frame.SetTitle(self.window_title())
         self.send('receiveStudio', reply)
+        if 'id' in reply and reply['id'] == getattr(self, 'switching', None):
+            self.switching = None
+            self.view.Enable(True)
 
     def confirm(self, text):
         wx = self.wx
@@ -215,7 +273,7 @@ class Desktop:
             return dialog.ShowModal() == wx.ID_YES
 
     def _native(self, action):
-        # Invoked only by the serialized worker. No secret or authorization URL
+        # Invoked only by host workers. No secret or authorization URL
         # is part of a Request, a job queue entry or a message to the renderer.
         result = Future()
 
@@ -230,14 +288,85 @@ class Desktop:
         self.wx.CallAfter(run)
         return result.result()
 
-    def confirm_model(self, text):
+    def decision(self, title, description, allow):
+        """A native, deny-by-default decision. No renderer method can grant it."""
+        wx = self.wx
+        if '\x00' in description or not description:
+            return False
+        with wx.Dialog(self.frame, title='Devtonic Suite · ' + title,
+                       style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER) as dialog:
+            area = wx.GetClientDisplayRect()
+            size = dialog.FromDIP((740, 510))
+            dialog.SetSize(min(size.width, area.width), min(size.height, area.height))
+            body = wx.BoxSizer(wx.VERTICAL)
+            body.Add(wx.StaticText(dialog, label=title), 0, wx.ALL, 14)
+            preview = wx.TextCtrl(dialog, value=description, style=wx.TE_MULTILINE | wx.TE_READONLY)
+            preview.SetInsertionPoint(0)
+            preview.ShowPosition(0)
+            body.Add(preview, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 14)
+            buttons = wx.BoxSizer(wx.HORIZONTAL)
+            deny = wx.Button(dialog, wx.ID_CANCEL, 'Decline')
+            accept = wx.Button(dialog, wx.ID_OK, allow)
+            buttons.Add(deny, 0, wx.RIGHT, 10)
+            buttons.Add(accept)
+            body.Add(buttons, 0, wx.ALIGN_RIGHT | wx.ALL, 14)
+            dialog.SetSizer(body)
+            dialog.SetEscapeId(wx.ID_CANCEL)
+            deny.SetDefault()
+            deny.SetFocus()
+            dialog.CentreOnParent()
+            return dialog.ShowModal() == wx.ID_OK
+
+    def _exclusive(self, action):
         def prompt():
+            if self.closed or self.modal or self.signing_in is not None:
+                return False
             self.modal = True
             try:
-                return self.confirm(text)
+                return action()
             finally:
                 self.modal = False
         return self._native(prompt)
+
+    def approve_project(self, project, chat, provider, model, kind, summary, detail):
+        title, label = {
+            'read': ('Share project files for this turn?', 'Allow reads this turn'),
+            'edit': ('Apply this change to disk?', 'Apply this change'),
+            'terminal': ('Run this command on your computer?', 'Run once'),
+            'output': ('Send this output to the model?', 'Share this output'),
+            'context': ('Continue with these saved messages?', 'Use this context'),
+        }[kind]
+        text = (f'Profile: {current_profile()}  ·  Chat: {chat}\nFolder: {project.root}\n'
+                f'Destination: {provider} · {model}\n\n{summary}\n\n{detail}')
+
+        def show():
+            if self.writing or kind in ('edit', 'terminal') and getattr(self, 'code_dirty', False):
+                raise ProjectError('Save your open edits before running a command or making a change.')
+            return self.decision(title, text, label)
+        return self._exclusive(show)
+
+    def confirm_model(self, text):
+        return self._exclusive(lambda: self.confirm(text))
+
+    def confirm_google(self, text):
+        return self._exclusive(lambda: self.decision('Confirm Google action', text, 'Confirm'))
+
+    def pick_google_client(self):
+        def pick():
+            wx = self.wx
+            with wx.FileDialog(self.frame, 'Select Google OAuth Desktop client JSON',
+                               wildcard='Desktop client JSON (*.json)|*.json',
+                               style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as dialog:
+                if dialog.ShowModal() == wx.ID_OK:
+                    return Path(dialog.GetPath())
+        return self._exclusive(pick) or None
+
+    def open_google(self, url):
+        parsed = urlsplit(url)
+        if ((parsed.scheme, parsed.netloc, parsed.path) != ('https', 'accounts.google.com', '/o/oauth2/v2/auth')
+                or not parsed.query or parsed.fragment or not url.isprintable()):
+            return False
+        return bool(self._exclusive(lambda: self.wx.LaunchDefaultBrowser(url)))
 
     def ask_env(self, project, key, target, *, automatic=False):
         def prompt():
@@ -274,12 +403,19 @@ class Desktop:
             return False
         return bool(self._native(lambda: self.wx.LaunchDefaultBrowser(url)))
 
-    def launch_profile(self, name):
+    def new_window(self, workspace):
+        if not self.launch_profile(current_profile(), workspace):
+            raise ProjectError('The other window did not finish opening. Check before trying again.')
+        return True
+
+    def launch_profile(self, name, workspace=''):
         # Always start the adjacent isolated launcher, never a project executable.
         env = os.environ.copy()
         for key in ('DEVTONIC_SUITE_MODEL', 'DEVTONIC_SUITE_PROVIDER', 'HERMES_HOME', 'WEBVIEW2_USER_DATA_FOLDER'):
             env.pop(key, None)
         env['DEVTONIC_SUITE_PROFILE'] = name
+        if workspace:
+            env['DEVTONIC_SUITE_WORKSPACE'] = workspace
         with startup_signal() as (signal, ready):
             env['DEVTONIC_SUITE_WINDOW'] = signal
             child = subprocess.Popen([sys.executable, '-I', '-B', self.root / 'launch.py'],
@@ -312,8 +448,17 @@ class Desktop:
         if request is None or request.id in self.pending:
             return
         name, args = request.name, request.args
-        if request.epoch != self.state['epoch'] or self.modal:
+        locked = self.modal or getattr(self, 'switching', None) is not None
+        if (request.epoch != self.state['epoch'] or getattr(self, 'restarting', False)
+                or locked and name not in ('ui.guard', 'workspace.view', 'ui.theme')):
             self.reply(id=request.id, error='The workspace changed. Please try again.')
+            return
+        if name == 'ui.theme':
+            self.chrome.apply(args['theme'])
+            self.reply(id=request.id, data=True)
+            return
+        if name == 'app.restart':
+            self._restart(request.id, args['version'])
             return
         if name == 'app.updates' and args['action'] == 'status':
             self.reply(id=request.id, data=self.updates.action('status'))
@@ -331,8 +476,10 @@ class Desktop:
                 self.reply(id=request.id, error=public_error(error))
             return
         if name == 'ui.guard':
-            if args.keys() == {'dirty', 'writing'} and all(type(x) is bool for x in args.values()):
+            if (args.keys() in ({'dirty', 'writing'}, {'dirty', 'writing', 'codeDirty'})
+                    and all(type(x) is bool for x in args.values())):
                 self.dirty, self.writing = args['dirty'], args['writing']
+                self.code_dirty = args.get('codeDirty', self.dirty)
             self.reply(id=request.id)
             return
         if name == 'setup.cancel':
@@ -340,7 +487,7 @@ class Desktop:
                 self.setup.cancel.set()
             self.reply(id=request.id, data=self.signing_in is not None)
             return
-        if self.signing_in is not None or (self.writing and (
+        if (self.signing_in is not None and name != 'workspace.view') or (self.writing and (
                 name.startswith('setup.') and name not in ('setup.catalog', 'setup.refresh')
                 or name in ('local.start', 'local.pull', 'local.run', 'env.prompt'))):
             self.reply(id=request.id, error='Finish the current action first.')
@@ -361,6 +508,18 @@ class Desktop:
         if name == 'setup.codex':
             self.setup.cancel.clear()
             self.signing_in = request.id
+        if name in ('workspace.open', 'workspace.close'):
+            if self.writing or self.pending:
+                self.reply(id=request.id, error='Finish the current action before changing workspaces.')
+                return
+            if self.dirty:
+                self.modal = True
+                try:
+                    if not self.confirm('Discard unsaved changes and switch workspaces?'):
+                        self.reply(id=request.id, data=False)
+                        return
+                finally:
+                    self.modal = False
         path = None
         if name in ('project.pick', 'ui.confirm'):
             self.modal = True
@@ -384,23 +543,79 @@ class Desktop:
                     path = Path(picker.GetPath())
             finally:
                 self.modal = False
+        if name in _SWITCH:
+            # Keep the old workspace read-only until this exact request either
+            # fails or publishes its replacement. Catalog locks can take time.
+            self.switching = request.id
+            self.view.Enable(False)
         if name not in ('usage.prices', 'setup.refresh', 'local.list', 'local.status'):
             self.pending.add(request.id)
         self.worker.jobs.put((request, path))
+
+    def _start_restart(self, operation):
+        self.worker.jobs.put(operation)
+
+    def _restart(self, request_id, version):
+        chat = self.state['chat']
+        if self.worker.library.status()['busy']:
+            self.reply(id=request_id, error=_MODEL_BUSY)
+            return
+        if (self.dirty or self.writing or self.pending or self.signing_in is not None or chat['busy']
+                or chat['pending'] or self.state['review']['locked'] or self.state['workspace']['warning']):
+            self.reply(id=request_id, error='Save changes and finish pending work before restarting.')
+            return
+        status = self.updates.action('status')
+        if (not self.lease or not status.get('enabled') or status.get('phase') != 'ready'
+                or status.get('version') != version):
+            self.reply(id=request_id, error='That update is no longer ready. Check again in Settings.')
+            return
+
+        def done(error):
+            if self.closed:
+                return
+            if error:
+                self.restarting = False
+                self.view.Enable(True)
+                self.reply(id=request_id, error=error)
+                return
+            # The helper is already waiting for this PID. Do not run a second
+            # ordinary-quit handoff or allow new work after the final save.
+            self.frame.Close(True)
+
+        def prepare():
+            error = ''
+            try:
+                self.worker.studio.flush()
+                if self.worker.library.status()['busy']:
+                    raise ProjectError(_MODEL_BUSY)
+                if self.updates.prepare_restart(self.lease, version) is not True:
+                    error = 'Update not started. Close other Suite windows and check again.'
+            except Exception as exc:
+                error = public_error(exc) or 'Update not started. Check again in Settings.'
+            self.wx.CallAfter(done, error)
+
+        self.restarting = True
+        self.view.Enable(False)
+        self._start_restart(prepare)
 
     def close(self, event):
         if self.signing_in is not None:
             self.setup.cancel.set()
         ordinary = event.CanVeto()
         if ordinary:
-            if self.modal or self.writing or self.pending:
+            if self.modal or self.writing or self.pending or getattr(self, 'restarting', False):
                 event.Veto()
                 return
             chat = self.state['chat']
-            if self.dirty or chat['busy'] or chat['pending'] or self.state['review']['locked']:
+            model_busy = self.worker.library.status()['busy']
+            if (self.dirty or chat['busy'] or chat['pending'] or self.state['review']['locked']
+                    or self.state.get('workspace', {}).get('warning') or model_busy):
                 self.modal = True
                 try:
-                    if not self.confirm('Close Suite? Unsaved changes, drafts and any active work will be lost.'):
+                    message = 'Close Suite? Unsaved changes and active or queued work will be lost. Completed changes are not undone.'
+                    if model_busy:
+                        message += '\n\nThis will interrupt the local model download or startup.'
+                    if not self.confirm(message):
                         event.Veto()
                         return
                 finally:
@@ -408,8 +623,7 @@ class Desktop:
         self.normal_close = ordinary
         self.closed = True
         self.browser.close()
-        self.worker.jobs.put(None)
-        self.worker.thread.join(timeout=1)
+        self.worker.close()
         self.frame.Destroy()
 
 
@@ -428,7 +642,7 @@ def launch(root):
     updates = None
     try:
         updates = Updater(root)
-        window = Desktop(root, updates=updates)
+        window = Desktop(root, updates=updates, lease=lease)
         app.SetTopWindow(window.frame)
         updates.start()
         app.MainLoop()

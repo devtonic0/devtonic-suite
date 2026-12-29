@@ -94,6 +94,8 @@ def probe(payload):
     release = threading.Event()
     finish_plan = threading.Event()
     rounds = []
+    access_rounds = []
+    decisions = []
 
     class QueuedTurn(helpers['Loopback']):
         def do_POST(self):
@@ -104,6 +106,8 @@ def probe(payload):
             messages = body['messages']
             users = [m['content'] for m in messages if m['role'] == 'user']
             tools = [row['function']['name'] for row in body.get('tools', [])]
+            if users and users[0] == 'Update the greeting.':
+                return self.project_request(body, users, tools)
             if (self.path != '/v1/chat/completions' or body['model'] != helpers['OTHER_MODEL']
                     or users != ['Plan the work.'] or tools != ['todo_list'] or index > 2
                     or not any(m['role'] == 'system' and 'Give a direct, short answer' in m['content'] for m in messages)):
@@ -120,11 +124,38 @@ def probe(payload):
             else:
                 message = {'role': 'assistant', 'content': 'Plan ready.\nDEVTONIC_ENV_REQUEST: EXAMPLE_SERVICE_URL'}
                 reason = 'stop'
-            response = {'id': f'chatcmpl-plan{index}', 'model': body['model'], 'created': 1}
+            self.respond(body, message, reason, f'plan{index}')
+
+        def project_request(self, body, users, tools):
+            index = len(access_rounds)
+            followup = index >= 3
+            expected = ['Update the greeting.'] + (['Read again.'] if followup else [])
+            if (users != expected or body['model'] != helpers['MODEL'] or index > 4 or set(tools) != {
+                    'list_files', 'search_files', 'read_file', 'edit_file', 'write_file', 'terminal'}):
+                return self.send_error(400, 'Wrong project tools, conversation or model')
+            results = [json.loads(m['content']) for m in body['messages'] if m['role'] == 'tool']
+            if (len(results) != (index - 3 if followup else index)
+                    or index == 1 and results[-1].get('content') != 'greeting = "Hello"\n'
+                    or index == 2 and not results[-1].get('ok')
+                    or index == 4 and 'denied' not in results[-1].get('error', '').lower()):
+                return self.send_error(400, 'Wrong tool result, denial or history')
+            access_rounds.append(index)
+            if index in (2, 4):
+                text = 'Greeting updated.' if index == 2 else 'Read declined.'
+                return self.respond(body, {'role': 'assistant', 'content': text}, 'stop', f'access{index}')
+            args = {'path': 'hello.py'}
+            if index == 1:
+                args.update(old_string='Hello', new_string='Welcome')
+            call = {'id': f'file_{index}', 'type': 'function', 'function': {
+                'name': 'edit_file' if index == 1 else 'read_file', 'arguments': json.dumps(args)}}
+            self.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': [call]}, 'tool_calls', f'access{index}')
+
+        def respond(self, body, message, reason, identifier):
+            response = {'id': 'chatcmpl-' + identifier, 'model': body['model'], 'created': 1}
             usage = {'prompt_tokens': 17, 'completion_tokens': 4, 'total_tokens': 21}
             if body.get('stream'):
-                if index < 2:
-                    call['index'] = 0
+                if reason == 'tool_calls':
+                    message['tool_calls'][0]['index'] = 0
                 response['object'] = 'chat.completion.chunk'
                 frames = []
                 for delta, end in [(message, None), ({}, reason)]:
@@ -155,9 +186,26 @@ def probe(payload):
         updates = offline_updates(payload)
         updates.start()
         window = Desktop(payload, project=project, updates=updates)
+        def decide(title, description, label):
+            index = len(decisions)
+            if (str(project) not in description or helpers['MODEL'] not in description
+                    or index > 2 or label != ('Apply this change' if index == 1 else 'Allow reads this turn')
+                    or index == 1 and ('-greeting = "Hello"' not in description
+                                       or '+greeting = "Welcome"' not in description)):
+                return False
+            decisions.append(label)
+            return index < 2
+        window.decision = decide  # Only for this isolated fixture, never the installed launcher.
         if not window.state['agent']:
             raise RuntimeError('Missing installed Agent provenance')
         results = []
+
+        def close_saved(retries=60):
+            if not window.closed:
+                if (window.pending or window.dirty) and retries:
+                    wx.CallLater(60, close_saved, retries - 1)
+                else:
+                    window.frame.Close(True)
 
         def on_title(event):
             title = event.GetString()
@@ -171,7 +219,10 @@ def probe(payload):
                 if title.startswith(('probe: passed', 'probe: failed')):
                     release.set()
                     finish_plan.set()
-                    wx.CallAfter(window.frame.Close, True)
+                    if title == 'probe: passed':
+                        wx.CallLater(500, close_saved)
+                    else:
+                        wx.CallAfter(window.frame.Close, True)
 
         def start():
             if window.ready:
@@ -204,12 +255,35 @@ def probe(payload):
             raise RuntimeError('Setup did not persist the selected local model')
         from devtonic_suite.usage import read_usage, usage_path
         totals = read_usage(usage_path()).report(7).total
-        if rounds != [0, 1, 2] or totals.buckets != (68, 16, 0, 0) or totals.calls != 4:
+        if access_rounds != list(range(5)) or len(decisions) != 3 or 'Welcome' not in (project / 'hello.py').read_text():
+            raise RuntimeError('Project tools/turn consent failed')
+        calls = 1 + len(rounds) + len(access_rounds)
+        if rounds != [0, 1, 2] or totals.buckets != (17 * calls, 4 * calls, 0, 0) or totals.calls != calls:
             raise RuntimeError(f'Unexpected installed usage counters: {totals.buckets}, {totals.calls}')
+        if window.dirty or window.worker.thread.is_alive():
+            raise RuntimeError('Workspace could not save before close')
+        from devtonic_suite.workspace_store import WorkspaceStore
+        from devtonic_suite.studio import Studio
+        from devtonic_suite.studio_chat import ChatController
+        restored = Studio(ChatController(approve=decide), store=WorkspaceStore())
+        try:
+            restored.reopen()
+            state = restored.state()
+            view = state['workspace']['view']
+            if (state['project'] != project.name or len(state['chat']['chats']) != 2
+                    or state['chat']['chats'][0]['name'] != 'Colour notes'
+                    or not any(m['text'] == 'Cobalt.' for m in state['chat']['messages'])
+                    or view['drafts'].get(str(state['chat']['id'])) != 'Reopen this draft'
+                    or view['editor']['path'] != 'hello.py' or 'code' not in view['layout']
+                    or state['chat']['busy'] or state['chat']['pending']):
+                raise RuntimeError('Workspace not restored correctly')
+        finally:
+            restored.close()
+        print('Restored installed workspace, both chats, draft, layout and file without dispatch.')
         from devtonic_suite.preferences import Preferences
         if not Preferences().read()['routes']['custom']['enabled'] or (project / '.env').exists():
             raise RuntimeError('Unexpected Config or project variable state')
-        print('Installed webview passed: setup, updates, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests.')
+        print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, approved edit, declined read, Google setup.')
 
 
 if __name__ == '__main__':

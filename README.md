@@ -14,7 +14,7 @@ The [native installer workflow](https://github.com/devtonic0/devtonic-suite/acti
 
 ## First launch and profiles
 
-Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). From preview 5, **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. It downloads a verified newer build and installs it after you save and quit the last window. Debian packages require system authorization. Older previews need one manual upgrade. Classic can finish a pending update but never checks for one. Source installs do not self-update.
+Install from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases/latest). **Settings → App updates** shows your version, **Check now** and the automatic update switch. The installed desktop checks at launch and every six hours. Once a verified download is ready, choose **Restart** to install and reopen, or **Later** to dismiss the notice for that version in this window. Save changes, finish active work and close other Suite windows first. Restart remains available in Settings. Automatic updates still install on normal exit from the last window. Debian packages require system authorization. Older previews may need one manual upgrade. Classic can finish a pending update but never checks for one. Source installs do not self-update.
 
 If no signed release is published, Check now cannot determine whether you're current. Try again after publication. A missing installer, a connection issue or a failed authenticity check is reported separately. Do not install an unverified download.
 
@@ -41,7 +41,17 @@ Click the profile name in Chat or open **Settings → New profile**. Use a lower
 
 ## Desktop workspace
 
-Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes. Only visual preferences are stored when the system webview allows it.
+Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes.
+
+**Workspaces** remembers a folder only after you agree. The desktop reopens the last saved workspace on startup: layout, open file and cursor, recent paths, chat titles, selected models, recent messages and drafts. These are local copies in the Suite profile, not in the project or browser storage. Choose **No** at the prompt for a temporary workspace. Save file edits yourself. Close the folder in every window before using **Forget** to remove its saved state.
+
+Use **New window** (**Ctrl+Shift+N**) for another active session. Even for the same folder, windows have separate chat histories, drafts, approvals and layouts. Choose a numbered window under **Recent workspaces** to return to its saved session. Windows share the files on disk. If another window changes your file, reload or reconcile your work instead of overwriting it. Stopped or queued work does not restart. **Review saved context** lets you choose whether to include recent complete exchanges with your next prompt to the same model. Reopening alone never sends them.
+
+**Ask first** is the default in project chats. Ask a tool-capable model to implement and test a change. Suite shows native prompts as it works; you do not need to upload a ZIP. Check the folder and model before sharing readable project files for this turn. Review individual changes and commands before they run, and command output before sharing it. Project tests or builds run local code with your OS permissions, not in a sandbox. Only approve commands in trusted projects. Use **Chat only** to turn off project tools in that chat. Classic and one-time file reviews do not get these tools.
+
+Supported commands include `python -m unittest`, `pytest`, `node --test`, `npm test`, `npm run build`, `git status` and `git diff`. They run at the project root with a temporary home, not with your shell startup files, aliases or Suite's embedded Python. Install the tools separately in a supported system location. Suite limits commands to two minutes and withholds incomplete, sensitive or oversized output (32 KiB). Use a separate terminal for interactive commands and custom arguments.
+
+**Gmail** and **Google Calendar** share a separate Google sign-in for the current Suite profile. See [Google setup and permissions](docs/google-workspace.md). Sending an email or creating an event requires native confirmation. Neither panel makes your account available to the model.
 
 **Chat** keeps independent drafts and conversations. Search open chats by title or rename one in the header. Use the pencil and arrows to edit and reorder waiting prompts. The original stays queued until you save. If the queue changes first, your edit stays in its chat for copying rather than changing a different prompt. **Agents** shows this turn's route, elapsed time, wait state and queue count. **Progress** is a separate, explicitly saved project checklist.
 
@@ -123,7 +133,7 @@ The Agent panel reports this chat's work, not other processes. It never lists pr
 
 Use **Search** or **Quick Open**, enter a query and press Enter. Open a result to jump to the matching line. Searches are local and on demand: no index, no unsaved changes and no network traffic. They skip generated folders and stop at 200 results, 2,000 files, 200 folders, 12 levels or 32 MiB of normalized text. Partial results are labeled. Changing or clearing the query retires old results.
 
-In the desktop editor, click a breadcrumb to reveal that folder or file in the tree. **Recent files** remembers up to ten opened paths in memory only, not their contents. Switching projects clears the list. Reopening still checks for unsaved changes and review locks.
+In the desktop editor, click a breadcrumb to reveal that folder or file in the tree. **Recent files** remembers up to ten paths per workspace, not file contents. Reopening still checks for unsaved changes and review locks.
 
 This preview edits one existing UTF-8 text file at a time, up to **256 KiB** including the optional BOM. It preserves a consistent LF, CRLF or CR convention and does not add a final newline. It refuses binary data, mixed endings and other encodings. Use a dedicated editor for files with special permissions or metadata.
 
@@ -131,7 +141,7 @@ Suite refuses home and system roots, links, hidden entries, common secret, key a
 
 ## Review files (F6)
 
-Ordinary chat stays text-only. A file review is a **separate, one-time message**, not permission to browse, run commands or apply changes. Use a trusted project and a provider you trust with the entire selection. The provider may retain the message.
+A file review is a **separate, one-time message**, not permission to browse, run commands or apply changes. Use a trusted project and a provider you trust with the entire selection. The provider may retain the message.
 
 1. Finish chat and clear the queue. Set the provider and model, then write a draft in chat **without pressing Enter**. Open a saved text file in **Code** (F2). Press **F6** from chat or the editor and choose **Add open file**. Repeat for other files, or select one and choose **Remove**. Browsing and opening files never add them automatically.
 2. Choose **Preview prompt**. Check the provider and model, instructions, your draft, every relative path and the full file text. This is the message Suite gives Agent, not a preview of the provider's internal request. Agent controls the endpoint. If anything is sensitive or unexpected, **Cancel**. Otherwise check **I checked the full contents and destination**, then **Send once**. Suite checks the saved versions again. A changed file needs a fresh review. File reviews can't be queued or retried with **Retry**.
@@ -167,8 +177,8 @@ Use up to 1,000 single-line titles of 240 characters each (4,096 in shared confi
 - **Interrupt & send** (**Ctrl+Enter**, or **⌘+Enter** on Mac) stops the current turn and puts your new prompt ahead of earlier follow-ups. It waits for the current turn to end. It cannot undo actions already taken.
 - **Stop** or **Esc** waits for the turn to exit and discards its late reply. Stop and errors leave follow-ups paused. Use **Resume queue** to continue. Queued prompts stay in memory. The project, provider and model stay locked while running or queued. Closing discards unsent prompts.
 - **Retry** sends the same ordinary chat prompt again after an error or ordinary stop. It can incur another charge. It leaves your draft and any paused follow-ups alone. Starting another prompt, editing the route or resetting the conversation clears the retry. If cancellation itself fails, Suite waits for the turn to finish, discards its reply and does not offer a one-click retry.
-- **New chat** opens a separate conversation. Keep up to eight chats per project in memory. Each retains its own draft, route, transcript, retry, last review answer (F6) and verified saves. Finish a turn, clear the queue and resolve any review before switching. **Close chat** discards just that chat. Switching projects or quitting asks before discarding unsent drafts. Neither action erases provider or runtime records.
-- **Open folder** clears all chats to avoid carrying context between projects. Changing a provider or model starts a new Agent session on the next turn. Suite blocks common credential patterns in the composer before queueing, interrupting or sending; never rely on this to identify every secret.
+- **New chat** opens a separate conversation. Keep up to eight chats per workspace. Retries, review answers (F6) and verified saves stay in memory only. Finish a turn, clear the queue and resolve any review before switching. **Close chat** discards just that chat. It does not erase provider or runtime records.
+- **Open folder** switches to the other project's own chats. Changing a provider or model starts a new Agent session on the next turn. Suite blocks common credential patterns in the composer before queueing, interrupting or sending; never rely on this to identify every secret.
 
 ## Design and roadmap
 

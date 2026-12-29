@@ -83,6 +83,7 @@ export function Notes() {
 
 const shortcuts = [
   ['Ctrl K', 'Find a panel or action'], ['Ctrl B', 'Collapse or expand sidebar'], ['Ctrl T', 'New chat'],
+  ['Ctrl Shift N', 'Open a separate Suite window'],
   ['Ctrl P', 'Quick open'], ['Ctrl Shift F', 'Search project'], ['Ctrl S', 'Save file'], ['Ctrl F', 'Find in file'],
   ['Ctrl G', 'Go to line in the editor'], ['Ctrl Shift O', 'Recent files'], ['Alt Z', 'Toggle word wrap'],
   ['F1', 'Help'], ['F2', 'Code'], ['F4', 'Usage'], ['F5', 'Progress'], ['F6', 'Review'], ['F7', 'Agents'],
@@ -93,8 +94,11 @@ export function Help() {
   return <div className="panel-body"><div className="studio-help">
     <h2>Workspace</h2>
     <p>Drag a sidebar item or tab to split a pane. Drag the dotted handle to move an entire pane. Use the arrows in the corner to maximize or restore it.</p>
-    <p>Choose a project to start a chat. Chat sends your messages, not your folder. Use Review to preview exactly which files and prompt will be sent.</p>
+    <p>When you open a folder, choose whether to remember it. <button onClick={() => open('workspaces')}>Workspaces</button> restores saved chats, drafts, layout and editor position. Open a new window to run another session while this one works. Review saved context before sharing it again.</p>
+    <p>Connect <button onClick={() => open('gmail')}>Gmail</button> and <button onClick={() => open('calendar')}>Google Calendar</button> from either panel. Mail and events are separate from Chat. Review the native confirmation before sending a message or creating an event.</p>
     <h3>Project tools</h3>
+    <p>In Chat, <strong>Ask first</strong> lets a tool-capable model request access to the selected folder. Approve reads for one turn, then review each edit and command. A command runs with your user privileges, not in a sandbox. Review its output before sharing it. Decline anything unexpected. Stop cannot undo completed work.</p>
+    <p>Choose <strong>Chat only</strong> to turn project tools off. Use Review for a separate, one-time file selection and prompt preview.</p>
     <p><button onClick={() => open('mission')}>Mission</button> reads devtonic.config.json from the project root. Edit phases here, save tasks in Progress and Markdown in Notes. Open architecture and feature references in Code. Use Add summary to draft to share only the active phase and the next six tasks.</p>
     <p><button onClick={() => open('history')}>History</button> links Electron chats once per profile. Open the same local folder to see its conversations. History is read-only. Add a message to a draft to continue, then check it before sending.</p>
     <p><button onClick={() => open('git')}>Git</button> compares saved files with the index and HEAD. Refresh to see new changes. Use the command finder to reveal the project folder or open a terminal in it.</p>

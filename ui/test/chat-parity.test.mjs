@@ -78,6 +78,22 @@ test('Agents separates the live turn, elapsed timer and selected route from priv
   assert.doesNotMatch(html, /Inactive chat|private question|private follow-up|later prompt|Edit queued/);
 });
 
+test('project access is visible, defaults to asking and stays locked during a turn', () => {
+  const running = show(Chat, { projectTools: true, activity: ['Read a file · Done'] });
+  assert.match(running, /aria-label="Project tools"[^>]*aria-pressed="true"[^>]*disabled/);
+  assert.match(running, /Read a file · Done/);
+  const idle = show(Chat, { busy: false, pending: [], projectTools: false });
+  assert.match(idle, /Chat only/);
+  assert.doesNotMatch(idle, /aria-label="Project tools"[^>]*disabled/);
+});
+
+test('restored conversations require an explicit choice before including old messages', () => {
+  const restored = show(Chat, { busy: false, pending: [], contextPairs: 2 });
+  assert.match(restored, /Review saved context/);
+  assert.match(restored, /not sent/i);
+  assert.doesNotMatch(show(Chat, { contextPairs: 0 }), /Review saved context/);
+});
+
 test('Agents distinguishes interrupt, stop, review, paused retry and finished turns without duplicating replies', () => {
   const interrupt = show(Agents, { stopping: true, status: 'Stopping…' });
   assert.match(interrupt, /Replacement next/);

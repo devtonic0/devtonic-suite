@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep, strftime
 
-from . import profile, review
+from . import profile, review, workspace_state
 from .project import Project, ProjectError, check_private_text
 from .runtime import agent_missing, route_defaults
 from .workspace import Workspace, open_session
@@ -18,7 +18,7 @@ _FOLDER = 'Project folder changed or unavailable. Restore it or remove queued pr
 _DESTINATION = {'provider', 'model'}
 _FIELDS = {
     'chat.new': set(), 'chat.close': set(), 'chat.select': {'target'},
-    'chat.rename': {'name'},
+    'chat.rename': {'name'}, 'chat.access': {'enabled'}, 'chat.context': set(),
     'chat.profile': set(), 'chat.route': _DESTINATION,
     'chat.send': _DESTINATION | {'text'}, 'chat.stop': set(),
     'chat.retry': _DESTINATION, 'chat.resume': _DESTINATION, 'chat.remove': {'index'},
@@ -41,6 +41,8 @@ class _Chat:
     plan: list = field(default_factory=list)
     received: int = 0
     requests: list = field(default_factory=list)
+    activity: list = field(default_factory=list)
+    restored: list = field(default_factory=list)
 
     def append(self, who, text):
         self.messages.append({'who': who, 'text': text})
@@ -68,11 +70,13 @@ def _retire(workspace):
 
 
 class ChatController:
-    def __init__(self, factory=open_session):
+    def __init__(self, factory=open_session, *, approve=None):
         self._factory = factory
+        self.approve = approve
         self._missing = factory is open_session and agent_missing()
         self._closed = False
         self._version = 0
+        self._files_version = 0
         self._serial = 0
         self._number = 0
         self._chats = []
@@ -116,6 +120,8 @@ class ChatController:
             'provider': self.provider, 'model': self.model, 'missing': self._missing,
             'actualModel': ws.actual_model or self.model, 'sessionModel': ws.session_model, 'tier': ws.tier,
             'plan': chat.plan, 'received': chat.received, 'requests': list(chat.requests),
+            'projectTools': ws.project_access, 'activity': chat.activity, 'filesVersion': self._files_version,
+            'contextPairs': len(chat.restored) // 2, 'contextReady': bool(ws.resume_history),
             'turn': self.turn, 'elapsed': chat.elapsed, 'status': chat.status,
             'busy': ws.busy, 'stopping': ws.stopping, 'reviewing': ws.reviewing,
             'paused': ws.paused, 'pending': list(ws.pending),
@@ -123,13 +129,73 @@ class ChatController:
             'messages': [message.copy() for message in chat.messages],
         }
 
+    def snapshot(self):
+        return {'active': self.active, 'items': [
+            {'id': c.id, 'name': c.name, 'provider': c.provider, 'model': c.model,
+             'turn': c.turn, 'ask': c.workspace.project_access,
+             'messages': workspace_state.messages_for_disk(c.messages)} for c in self._chats]}
+
+    def restore(self, saved):
+        # Called only after reset_project and validation of a profile-local snapshot.
+        if not saved:
+            return
+        self._chats.clear()
+        self._number = 0
+        for row in saved['items']:
+            self._new(row['provider'], row['model'])
+            chat = self._chat
+            chat.id, chat.name, chat.turn = row['id'], row['name'], row['turn']
+            self._serial = max(self._serial, chat.id)
+            chat.workspace.project_access &= row['ask']
+            chat.messages = row['messages']
+            if self.approve:
+                chat.restored = workspace_state.context_for(chat)
+        self._chat = next(c for c in self._chats if c.id == saved['active'])
+
+    def _resume_context(self):
+        self._require_idle()
+        self._check_project()
+        chat = self._chat
+        if not chat.restored or not self.approve or self.workspace.session_model:
+            raise ProjectError('No saved context for this destination.')
+        if self.check_connection:
+            self.check_connection(self.provider)
+        preview = '\n\n'.join(f'{role.title()}:\n{text}' for role, text in chat.restored)
+        if self.approve(self.project, chat.name, self.provider, self.model, 'context',
+                        'Include these messages with your next prompt on this model. Nothing is sent now.',
+                        preview) is not True:
+            return
+        self._check_project()
+        if self.check_connection:
+            self.check_connection(self.provider)
+        self.workspace.resume_history, chat.restored = chat.restored, []
+
     def _new(self, provider, model):
         self._serial += 1
         self._number += 1
         name = f'Chat {self._number} · {strftime("%X")}'
         self._chat = _Chat(self._serial, name, Workspace(self._factory), provider, model)
         self._chat.workspace.options = self.options
+        if self.project and self.approve:
+            self._chat.workspace.project = self.project
+            self._chat.workspace.approve = self._approve
+            self._chat.workspace.project_access = True
         self._chats.append(self._chat)
+
+    def _approve(self, plan, kind, summary, detail):
+        chat, ws = self._chat, self.workspace
+
+        def current():
+            if (self._closed or self._chat is not chat or not ws.project_access or ws.plan is not plan
+                    or not ws.busy or ws.stopping or ws.project is not self.project or ws.reviewing):
+                return False
+            self._check_project()
+            if self.check_connection:
+                self.check_connection(self.provider)
+            return True
+
+        return current() and self.approve(self.project, chat.name, self.provider, ws.actual_model,
+                                          kind, summary, detail) is True and current()
 
     def configure(self, options):
         self._require_idle()
@@ -165,6 +231,9 @@ class ChatController:
     def forget_connection(self, provider):
         self._require_idle()
         for chat in self._chats:
+            if chat.provider == provider:
+                chat.restored = []
+                chat.workspace.resume_history = []
             chat.workspace.forget_connection(provider)
 
     def reset_project(self, project):
@@ -232,6 +301,7 @@ class ChatController:
             raise ProjectError(_ROUTE)
         if (provider, model) != (self.provider, self.model):
             self.workspace.reset()
+            self._chat.restored = []
             self._chat.plan = []
             self._chat.requests = []
             self._chat.received = 0
@@ -274,12 +344,19 @@ class ChatController:
         if fields != _FIELDS.get(name):
             raise ProjectError('Invalid chat action. Check the current chat and try again.')
         # Rows shift as soon as a turn finishes. Never apply an old index to a new snapshot.
-        if 'version' in args or name in ('chat.rename', 'chat.remove', 'chat.edit', 'chat.move'):
+        if 'version' in args or name in ('chat.rename', 'chat.remove', 'chat.edit', 'chat.move', 'chat.access', 'chat.context'):
             if type(args.get('version')) is not int or args['version'] != self._version:
                 raise ProjectError(_STALE)
         ws = self.workspace
         if name in ('chat.new', 'chat.close', 'chat.select', 'chat.rename'):
             self._conversation(name, args)
+        elif name == 'chat.access':
+            self._require_idle()
+            if not self.project or not self.approve or type(args['enabled']) is not bool:
+                raise ProjectError('Project tools unavailable. Open a trusted project first.')
+            ws.project_access = args['enabled']
+        elif name == 'chat.context':
+            self._resume_context()
         elif name in ('chat.route', 'chat.profile'):
             self._require_idle()
             if name == 'chat.profile':
@@ -357,11 +434,13 @@ class ChatController:
         chat.turn += 1
         chat.requests = []
         chat.plan = []
+        chat.activity = []
         chat.received = 0
         chat.started = monotonic()
         if self.workspace.reviewing:
             chat.append('system', f'Turn {self.turn} · One-time file review requested.')
         else:
+            chat.restored = []
             chat.append('user', text)
         self._progress()
 
@@ -371,9 +450,10 @@ class ChatController:
         if ws.stopping:
             status = 'Could not cancel. Waiting for exit…' if ws.cancel_failed else 'Stopping…'
         else:
-            status = 'Waiting for reply…' if ws.waiting_for_reply else 'Opening session…'
+            status = ws.plan.phase or ('Waiting for reply…' if ws.waiting_for_reply else 'Opening session…')
         changed = ((chat.status, chat.elapsed) != (status, elapsed)
-                   or chat.plan != ws.plan.rows or chat.received != ws.plan.received)
+                   or chat.plan != ws.plan.rows or chat.received != ws.plan.received or chat.activity != ws.plan.activity)
+        chat.activity = ws.plan.activity
         chat.plan, chat.received = ws.plan.rows, ws.plan.received
         chat.status, chat.elapsed = status, elapsed
         return changed
@@ -405,6 +485,12 @@ class ChatController:
             return changed
         chat.plan, chat.received = ws.plan.rows, ws.plan.received
         self._version += 1
+        chat.activity = ws.plan.activity
+        if ws.plan.may_have_written:
+            self._files_version += 1
+        if chat.activity:
+            chat.append('system', '  ·  '.join(chat.activity))
+            chat.messages[-1]['activity'] = True
         kind, value = result
         self.review_result = None
         if kind == 'answer':
@@ -419,7 +505,8 @@ class ChatController:
         chat.append('hermes' if kind == 'answer' else 'system', value)
         if kind == 'answer' and self.options:
             from .project_env import requests
-            chat.messages[-1].update(model=ws.actual_model, tier=ws.tier, stats=ws.turn_stats, elapsed=chat.elapsed)
+            chat.messages[-1].update(provider=self.provider, model=ws.actual_model, tier=ws.tier,
+                                     stats=ws.turn_stats, elapsed=chat.elapsed)
             chat.requests = requests(value)
             if chat.requests:
                 ws.pause_queue()

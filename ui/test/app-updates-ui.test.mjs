@@ -13,11 +13,35 @@ const bundle = buildSync({ entryPoints: [entry], bundle: true, platform: 'node',
   loader: { '.css': 'empty' }, write: false, logLevel: 'silent' });
 const mod = {};
 compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(mod, createRequire(entry));
-const { createUpdateMonitor, UpdateContext, UpdateSettings, UpdateIndicator } = mod.exports;
+const { createUpdateMonitor, UpdateContext, UpdateSettings, UpdateIndicator, UpdateNotice } = mod.exports;
 const installed = { current: '3.1.4', enabled: true, phase: 'idle', version: '', progress: 0, message: '' };
 const ready = { ...installed, phase: 'ready', version: '3.2.0' };
 const show = (Component, status) => renderToStaticMarkup(createElement(UpdateContext.Provider,
   { value: { status } }, createElement(Component)));
+
+test('a verified download offers Restart and Later, with a persistent Settings action', () => {
+  const notice = show(UpdateNotice, ready);
+  assert.match(notice, /Update downloaded/);
+  assert.match(notice, /3\.2\.0/);
+  assert.match(notice, /Restart/);
+  assert.match(notice, /Later/);
+  assert.match(show(UpdateSettings, ready), /Restart/);
+  for (const status of [{ ...ready, enabled: false }, { ...ready, version: '' }, installed,
+    ...['checking','downloading','error','unpublished'].map(phase => ({ ...ready, phase }))]) {
+    assert.equal(show(UpdateNotice, status), '');
+    assert.doesNotMatch(show(UpdateSettings, status), /Restart/);
+  }
+});
+
+test('Later suppresses the one download only, and blocked restarts explain why', () => {
+  const render = options => renderToStaticMarkup(createElement(UpdateContext.Provider,
+    { value: { status: ready, ...options } }, createElement(UpdateNotice)));
+  assert.equal(render({ dismissed: ready.version }), '');
+  assert.match(render({ dismissed: '3.1.5' }), /Restart/);
+  const busy = render({ blocker: 'Finish the active chat first.' });
+  assert.match(busy, /Finish the active chat first/);
+  assert.match(busy, /disabled=""/);
+});
 
 test('Settings keeps the installed version, progress, errors and opt-out visible; only ready reaches the rail', () => {
   for (const phase of ['idle', 'current', 'checking', 'downloading', 'error', 'unsupported']) {

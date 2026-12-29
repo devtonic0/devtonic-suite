@@ -22,7 +22,11 @@ Starting with preview 5, the installed desktop checks this repository's public `
 
 In **Settings → App updates**, use **Check now** or switch automatic updates off. A manual check while off can download the installer but won't apply it. A verified update is shared between your profile windows. Classic does not start checks or downloads, but it can finish a pending update if it's the last window you close normally. Source installs do not self-update.
 
-Save work, quit all windows and let installation finish before reopening. Linux uses the system authorization prompt. macOS requires a writable Applications folder. Another account using a shared Linux or Mac installation can delay the update. Windows runs the per-user installer. If an installation was cancelled, select **Check now** to retry. If the OS blocks the upgrade, use the manual instructions above.
+When **Update downloaded** appears, save edits, finish or stop active work (including local model downloads), and close other Suite windows. **Restart** installs the update and reopens the same profile after the new version is verified. **Later** hides the notice for this version in this window. You can still restart from Settings or quit normally to install without reopening. If your older preview has no Restart button, use the normal quit path.
+
+![Linux title bar before and after, with the Restart and Later notice and the same action in Settings. Versions shown are test fixtures.](images/updates.png)
+
+Linux uses the system authorization prompt. macOS requires a writable Applications folder. Another account using a shared Linux or Mac installation can delay the update. Windows runs the per-user installer. If installation was cancelled, reopen Suite and select **Check now** to retry. If the OS blocks the upgrade, use the manual instructions above.
 
 ## Build locally
 

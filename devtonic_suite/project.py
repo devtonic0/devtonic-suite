@@ -146,6 +146,30 @@ def _lock_save(fd):
     raise ProjectError('Cannot lock this destination. Check for another window and try again.')
 
 
+@contextmanager
+def _write_guard(folder):
+    if folder.fd is not None:
+        _lock_save(folder.fd)  # Released with the pinned folder descriptor.
+        yield
+        return
+    # No directory fd on Windows. Use the existence of a session-local kernel
+    # object as a nonblocking lease. It vanishes on close, including crashes.
+    import ctypes as c
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateMutexW.argtypes = [c.c_void_p, c.c_int, c.c_wchar_p]
+    kernel.CreateMutexW.restype = c.c_void_p
+    kernel.CloseHandle.argtypes = [c.c_void_p]
+    volume, index = _identity(folder.stat('.'))
+    handle = kernel.CreateMutexW(None, False, f'Local\\DevtonicSuite.Save.{volume:x}.{index:x}')
+    try:
+        if not handle or c.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            raise ProjectError('Another window may be saving here. Check the file and try again.')
+        yield
+    finally:
+        if handle:
+            kernel.CloseHandle(handle)
+
+
 @dataclass(frozen=True)
 class Document:
     path: Path
@@ -210,8 +234,9 @@ class _Folder:
                 if reviewed:
                     _plain_file(fd)
                     actual = os.fstat(fd)
+                    expected = original if original is not None else created
                     if (actual.st_uid, actual.st_gid, actual.st_mode) != (
-                            original.st_uid, original.st_gid, original.st_mode):
+                            expected.st_uid, expected.st_gid, expected.st_mode):
                         raise ProjectError('Could not preserve file permissions.')
                     file.seek(0)
                     if file.read(len(raw) + 1) != raw:
@@ -359,15 +384,15 @@ class Project:
             pass  # A missing, replaced or newly unsafe file is a conflict too.
         raise ProjectError(_CHANGED)
 
-    def save(self, document, text, *, reviewed=False):
+    def save(self, document, text, *, reviewed=False, stopped=None):
         """Replace only a previously loaded, still-matching regular file."""
         _relative(document.path)
         if reviewed and not review_writes_supported():
             raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         with self._writes:
-            return self._save(document, text, reviewed=reviewed)
+            return self._save(document, text, reviewed=reviewed, stopped=stopped)
 
-    def _save(self, document, text, *, reviewed):
+    def _save(self, document, text, *, reviewed, stopped=None):
         if len(text) > MAX_BYTES:
             raise ProjectError(_LIMIT)
         if '\r' in text:
@@ -382,7 +407,7 @@ class Project:
         if text == document.text:
             return document
         path = document.path
-        with self._folder(path.parent) as folder:
+        with self._folder(path.parent) as folder, _write_guard(folder):
             info = folder.stat(path.name)
             if _version(info) != document.version:
                 raise ProjectError(_CHANGED)
@@ -408,12 +433,14 @@ class Project:
                         or (reviewed and _version(staged) != _version(written))
                         or _version(folder.stat(path.name)) != document.version):
                     raise ProjectError(_CHANGED)
+                if stopped is not None and stopped.is_set():
+                    raise ProjectError('Turn stopped.')
                 os.replace(folder.child(tmp), folder.child(path.name),
                            src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
-        saved = self.read_mission() if path == Path(MISSION_FILE) else self.read(path)
-        if not saved or saved.text != text or saved.version[:2] != _identity(written):
-            raise ProjectError(_CHANGED)
-        return saved
+            saved = self.read_mission() if path == Path(MISSION_FILE) else self.read(path)
+            if not saved or saved.text != text or saved.version[:2] != _identity(written):
+                raise ProjectError(_CHANGED)
+            return saved
 
     def save_mission(self, document, text):
         if document is None:
@@ -427,27 +454,42 @@ class Project:
         """Publish a complete new backlog without ever replacing an existing path."""
         return self._create(PROGRESS_FILE, text)
 
-    def _create(self, name, text):
-        if self._in_profile(self.root / name):
+    def create(self, name, text, *, parent, reviewed=False, stopped=None):
+        """Create one file in an existing, previously checked directory. Never overwrite."""
+        path = _relative(name)
+        if not path.name or parent is None:
+            raise ProjectError(_UNSAFE)
+        if reviewed and not review_writes_supported():
+            raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
+        return self._create(path, text, parent=parent, reviewed=reviewed, stopped=stopped)
+
+    def _create(self, name, text, *, parent=None, reviewed=False, stopped=None):
+        path = Path(name)
+        if self._in_profile(self.root / path):
             raise ProjectError(_UNSAFE)
         raw = text.encode('utf-8')
         if _decode(raw)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
-        with self._writes:
-            with self._folder(Path()) as folder, folder.stage(raw, None) as (tmp, written):
-                with self._folder(Path()) as current:
+        with self._writes, self._folder(path.parent) as folder:
+            if parent is not None and not os.path.samestat(parent, folder.stat('.')):
+                raise ProjectError(_CHANGED)
+            with folder.stage(raw, None, reviewed=reviewed, private=reviewed) as (tmp, written):
+                with self._folder(path.parent) as current:
                     staged = current.stat(tmp)
                     if (not os.path.samestat(written, staged) or staged.st_nlink != 1
+                            or (reviewed and _version(staged) != _version(written))
                             or staged.st_size != len(raw)):
                         raise ProjectError(_CHANGED)
+                    if stopped is not None and stopped.is_set():
+                        raise ProjectError('Turn stopped.')
                     try:
-                        os.link(current.child(tmp), current.child(name),
-                                src_dir_fd=current.fd, dst_dir_fd=current.fd)
+                        os.link(current.child(tmp), current.child(path.name),
+                                src_dir_fd=current.fd, dst_dir_fd=current.fd, follow_symlinks=False)
                     except FileExistsError:
                         raise ProjectError(_CHANGED) from None
                     except (OSError, NotImplementedError):
                         raise ProjectError('Cannot create project file. Check permissions and hard-link support.') from None
-            saved = self.read_mission() if name == MISSION_FILE else self.read(name)
+            saved = self.read_mission() if path == Path(MISSION_FILE) else self.read(path)
             if not saved or saved.text != text or saved.version[:2] != _identity(written):
                 raise ProjectError(_CHANGED)
             return saved

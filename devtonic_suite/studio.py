@@ -1,11 +1,12 @@
 """Small, versioned message boundary shared by the native frame and offline UI."""
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
-from . import browser, electron_history, mission, preferences, project_env
+from . import browser, electron_history, mission, preferences, project_env, workspace_state
 from .desktop_actions import valid_action
 from .local_models import valid_request as local_request
 from .profile import _unique
@@ -16,6 +17,7 @@ from .studio_files import FilesController
 from .studio_git import GitController
 from .studio_insights import InsightsController
 from .studio_review import ReviewController
+from .workspace_store import WorkspaceStore
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,13 @@ def _invalid(_):
     raise ValueError('Invalid JSON number')
 
 
+def _google_request(name, args):
+    if not name.startswith('google.'):
+        return False
+    from .google_workspace import valid_request as valid_google
+    return valid_google(name, args)
+
+
 def decode(raw, token):
     if not token or not isinstance(raw, str) or len(raw) > 4_000_000:
         return None
@@ -50,6 +59,8 @@ def decode(raw, token):
                 or not all(type(data[k]) is int and 0 <= data[k] < 2**53 for k in ('id', 'epoch'))
                 or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
                 or not (valid_request(data['name'], data['args'])
+                        or _google_request(data['name'], data['args'])
+                        or workspace_state.valid_request(data['name'], data['args'])
                         or preferences.valid_request(data['name'], data['args'])
                         or browser.valid_request(data['name'], data['args'])
                         or electron_history.valid_request(data['name'], data['args'])
@@ -58,6 +69,11 @@ def decode(raw, token):
                         or local_request(data['name'], data['args'])
                         or valid_action(data['name'], data['args'])
                         or data['name'] in ('git.status', 'git.diff')
+                        or (data['name'] == 'ui.theme' and data['args'].keys() == {'theme'}
+                            and data['args']['theme'] in ('dark', 'light'))
+                        or (data['name'] == 'app.restart' and data['args'].keys() == {'version'}
+                            and isinstance(data['args']['version'], str) and len(raw) <= 512
+                            and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:a[0-9]+)?', data['args']['version']))
                         or (data['name'] == 'app.updates' and len(raw) <= 512
                             and data['args'].keys() == {'action'}
                             and data['args']['action'] in ('status', 'check', 'enable', 'disable'))
@@ -76,8 +92,12 @@ def public_error(exc):
 
 class Studio:
     """One owner, one queue. Project roots are only supplied by the native picker."""
-    def __init__(self, chat=None, *, agent='', setup=None, confirm_history=None):
+    def __init__(self, chat=None, *, agent='', setup=None, confirm_history=None, store=None):
         self.chat = chat or ChatController()
+        self.store = store
+        self.saving = False
+        self.warning = ''
+        self.view = {}
         self.confirm_history = confirm_history
         self.setup = setup
         self.config = preferences.Preferences() if setup else None
@@ -99,6 +119,8 @@ class Studio:
 
     def state(self):
         return {'project': self.project.root.name if self.project else '', 'epoch': self.epoch,
+                'workspace': {'slot': self.store.slot if self.saving else 0, 'warning': self.warning,
+                              'view': self.view.copy()},
                 'setup': self.setup.state() if self.setup else None,
                 'config': self.config.state() if self.config else None,
                 'agent': self.agent, 'chat': self.chat.state(), 'review': self.review.state(self.chat)}
@@ -107,13 +129,168 @@ class Studio:
         self.setup.require(provider)
         self.config.check()
 
-    def choose(self, path):
-        if self.chat.blocked or self.review.state(self.chat)['locked']:
-            raise ProjectError('Finish the current chat or review before switching folders.')
-        project = Project(path) if path is not None else None
+    def window_key(self):
+        return self.store.window_key() if self.saving else 'blank'
+
+    def pick(self, path):
+        project = Project(path)
+        remember = self._remember(project)
+        # Keep the picker's original identity across the native prompt.
+        with project._folder(Path()):
+            self.choose(project, remember=remember)
+
+    def _remember(self, project):
+        if not self.store:
+            return False
+        try:
+            for row in self.store.recent():
+                if row['path'] == str(project.root) and self.store.resolve(row['id']).root == project.root:
+                    return True
+        except (OSError, ValueError):
+            # A new directory at a remembered path needs fresh consent.
+            pass
+        return bool(self.confirm_history and self.confirm_history(
+            f'Remember this workspace on this device?\n\n{project.root}\n\n'
+            'Save the folder path, layout, recent file paths, visible chats and drafts in this profile. '
+            'These local copies may contain project information. Do not include secrets. '
+            'Nothing is sent to a model on restore. Choose No for a temporary session.'))
+
+    def reopen(self, key=None):
+        """Never trust a path from the renderer or a former directory at this location."""
+        if not self.store:
+            return
+        try:
+            candidate = WorkspaceStore() if self.saving else self.store
+            opened = candidate.reopen(key)
+            if opened is None:
+                return
+            project, snapshot = opened
+            try:
+                saved, view = workspace_state.restore(snapshot)
+                self._before_switch()
+            except Exception:
+                candidate.close()
+                raise
+            self._adopt(candidate, project, saved, view)
+        except (OSError, ValueError):
+            self.warning = 'Last workspace unavailable. Open a trusted folder or use Workspaces.'
+
+    def _adopt(self, candidate, project, saved, view):
+        if candidate is not self.store:
+            self.store.close()
+        self.store, self.saving, self.view = candidate, True, view
+        self.warning = ''
         self.chat.reset_project(project)
+        self.chat.restore(saved)
         self._bind(project)
         self.epoch += 1
+
+    def _before_switch(self):
+        if self.chat.blocked or self.review.state(self.chat)['locked']:
+            raise ProjectError('Finish the current chat or review before switching folders.')
+        # A failed restore has a warning but no outgoing lease to save.
+        if self.saving:
+            self._save()
+            if self.warning:
+                raise ProjectError(self.warning)
+
+    def choose(self, path, *, remember=True, resume=False):
+        project = path if path is None or isinstance(path, Project) else Project(path)
+        self._before_switch()
+        if self.saving:
+            self.store.close()
+        self.saving = False
+        self.warning = ''
+        saved, self.view = None, {}
+        if self.store and project and remember:
+            try:
+                saved, self.view = workspace_state.restore(self.store.open(project, resume=resume))
+                self.saving = True
+            except (ValueError, OSError):
+                # Never overwrite a snapshot we couldn't validate or acquire.
+                self.store.close()
+                self.warning = 'Opened temporarily. Could not load or lock the saved workspace.'
+        self.chat.reset_project(project)
+        if saved:
+            self.chat.restore(saved)
+        self._bind(project)
+        self.epoch += 1
+
+    def _save(self):
+        if not self.saving:
+            return
+        try:
+            chat = self.chat.snapshot()
+            if 'drafts' in self.view:
+                ids = {str(c['id']) for c in chat['items']}
+                self.view['drafts'] = {k: v for k, v in self.view['drafts'].items() if k in ids}
+            self.store.save({'chat': chat, 'view': self.view})
+            self.warning = ''
+        except (ValueError, OSError):
+            # Do not make a successfully dispatched turn appear safe to replay.
+            self.warning = 'Workspace not saved. Check profile permissions and free space before closing.'
+
+    def flush(self):
+        if self.chat.blocked or self.review.state(self.chat)['locked']:
+            raise ProjectError('Finish the active chat or review before restarting.')
+        self._save()
+        if self.warning:
+            raise ProjectError(self.warning)
+
+    def close(self):
+        self._save()
+        if self.store:
+            self.store.close()
+        self.saving = False
+        self.chat.close()
+
+    def _workspace(self, name, args):
+        if name == 'workspace.recent':
+            return self.store.recent()
+        if name == 'workspace.open':
+            project = self.store.resolve(args['id'])
+            slot = args.get('slot')
+            if not slot:
+                self.choose(project)
+                return True
+            if not any(row['id'] == args['id'] and slot in row['slots'] for row in self.store.recent()):
+                raise ProjectError('Choose a saved window from the current list.')
+            if (self.saving and self.store.slot == slot and self.project.root == project.root
+                    and self.window_key() == args['id']):
+                return True
+            # Acquire and validate first. A window that's still in use must
+            # not drop this window's live chat or release the wrong lease.
+            self._before_switch()
+            candidate = WorkspaceStore()
+            try:
+                saved, view = workspace_state.restore(candidate.open(project, slot=slot))
+            except Exception:
+                candidate.close()
+                raise
+            self._adopt(candidate, project, saved, view)
+            return True
+        if name == 'workspace.close':
+            self.choose(None)
+            return True
+        if name == 'workspace.forget':
+            item = next((row for row in self.store.recent() if row['id'] == args['id']), None)
+            if not item:
+                raise ProjectError('Workspace list changed. Refresh it and try again.')
+            if self.confirm_history and self.confirm_history(
+                    f'Forget the saved workspace for this folder?\n\n{item["path"]}\n\n'
+                    'This removes chats and drafts from all saved windows. No project files will be deleted.'):
+                self.store.forget(args['id'])
+                return True
+            return False
+        if name == 'workspace.view' and self.saving:
+            update = workspace_state.view_data(args, [c['id'] for c in self.chat.state()['chats']])
+            if any(self.view.get(key) != value for key, value in update.items()) or self.warning:
+                self.view.update(update)
+                self._save()
+                if self.warning:
+                    raise ProjectError(self.warning)
+            return True
+        raise ProjectError('Open a saved workspace first.')
 
     def check_epoch(self, epoch):
         if epoch != self.epoch:
@@ -121,6 +298,8 @@ class Studio:
 
     def handle(self, epoch, name, args):
         self.check_epoch(epoch)
+        if self.store and workspace_state.valid_request(name, args):
+            return self._workspace(name, args)
         locked = self.review.state(self.chat)['locked']
         if name == 'env.list' and project_env.valid_request(name, args):
             if not self.project:
@@ -138,7 +317,10 @@ class Studio:
             self.chat.configure(self.config.runtime())
             return saved
         if self.setup and name.startswith('setup.'):
-            return self.setup.handle(name, args, self.chat, locked)
+            result = self.setup.handle(name, args, self.chat, locked)
+            if name == 'setup.save':
+                self._save()
+            return result
         if locked and (
                 name in ('files.save', 'files.open', 'progress.save', 'mission.create', 'mission.notes', 'mission.phases')
                 or name.startswith('chat.') and name != 'chat.stop'):
@@ -155,7 +337,15 @@ class Studio:
             elif name == 'review.send':
                 self.setup.require(self.chat.provider)
         if name.startswith('chat.'):
-            return self.chat.handle(name, args)
+            result = self.chat.handle(name, args)
+            if name == 'chat.send':
+                # Admission (including enqueue) and draft removal share one save.
+                key = str(args['id'])
+                drafts = self.view.get('drafts', {})
+                if drafts.get(key, '').strip() == args['text'].strip():
+                    self.view['drafts'] = {k: v for k, v in drafts.items() if k != key}
+            self._save()
+            return result
         if name.startswith('files.'):
             return self.files.handle(name, args)
         if name in ('git.status', 'git.diff'):
@@ -167,7 +357,11 @@ class Studio:
         raise ProjectError('Unknown workspace action.')
 
     def tick(self):
+        was_busy = self.chat.workspace.busy
+        turn = self.chat.turn
         changed = self.chat.tick()
+        if was_busy and (not self.chat.workspace.busy or turn != self.chat.turn):
+            self._save()
         if self.chat.review_result is not None:
             turn, reply = self.chat.review_result
             self.chat.review_result = None

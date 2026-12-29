@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, Boxes, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen,
+import { AppWindow, Bot, Boxes, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen, Folders, Mail,
   GitBranch, Globe, History, KeyRound, ListChecks, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Target,
   Settings2, SlidersHorizontal, SquareTerminal, Sun, Waypoints, X } from 'lucide-react';
 import { DragDropDiv } from 'rc-dock';
@@ -9,11 +9,12 @@ import { UpdateIndicator } from './AppUpdates.jsx';
 
 const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
   plan: ListChecks, browser: Globe, config: SlidersHorizontal, secrets: KeyRound,
-  mission: Target, history: History,
+  mission: Target, history: History, workspaces: Folders, gmail: Mail, calendar: CalendarDays,
   progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
   git: GitBranch, settings: Settings2, help: CircleHelp };
 const groups = {
-  Workspace: ['chat', 'history', 'plan', 'tasks', 'code', 'review', 'browser'],
+  Workspace: ['chat', 'workspaces', 'history', 'plan', 'tasks', 'code', 'review', 'browser'],
+  Google: ['gmail', 'calendar'],
   Project: ['mission', 'git', 'progress', 'notes', 'map', 'secrets'],
   Account: ['config', 'usage'],
 };
@@ -63,6 +64,7 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
     [Target, 'Project config, phases, architecture and features', () => open('mission'), 'devtonic.config.json'],
     [History, 'View Electron conversations', () => open('history'), 'Desktop chat history'],
     [FolderOpen, 'Open folder…', actions.pick],
+    [AppWindow, 'New window', actions.newWindow, 'Ctrl Shift N · Parallel session'],
     [FolderOpen, 'Reveal project in file manager', actions.reveal],
     [SquareTerminal, 'Open system terminal', actions.terminal, 'Ctrl `'],
     [FileCode2, 'Quick open file', actions.quick],

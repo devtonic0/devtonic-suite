@@ -16,3 +16,17 @@
 .rail footer .update-ready:hover { color:white; background:var(--press) }
 .update-ready small { display:block; font-size:11px; font-weight:400 }
 .rail.compact .update-ready span { display:none }
+.update-notice { position:fixed; z-index:1200; right:18px; bottom:18px; width:min(310px,calc(100vw - 36px));
+  display:grid; grid-template-columns:18px minmax(0,1fr); gap:10px 11px; padding:15px;
+  border:1px solid var(--border2); border-radius:12px; background:var(--panel); color:var(--text); box-shadow:0 8px 28px #0003 }
+.update-notice > svg { color:var(--accent); margin-top:1px }
+.update-notice strong { font-weight:600 }
+.update-notice p { margin:2px 0 0; font-size:12px; color:var(--dim); overflow-wrap:anywhere }
+.update-notice .update-reason { color:var(--ink); margin-top:6px }
+.update-buttons { grid-column:1 / -1; display:flex; justify-content:flex-end; gap:6px }
+.update-later, .update-restart { display:inline-flex; align-items:center; gap:6px; font:550 12px Inter, sans-serif; padding:8px 12px; border-radius:7px; border:0 }
+.update-later { color:var(--dim); background:transparent }
+.update-later:hover { background:var(--hover); color:var(--text) }
+.update-restart { color:white; background:var(--press) }
+.update-restart:enabled:hover { filter:brightness(1.1) }
+.update-restart:focus-visible { outline-color:currentColor }

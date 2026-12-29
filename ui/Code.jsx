@@ -22,7 +22,7 @@ import { sql } from '@codemirror/lang-sql';
 import { xml } from '@codemirror/lang-xml';
 import { useStudio } from './bridge.js';
 import { useWorkspaceSettings, workspace } from './workspace-settings.mjs';
-import { breadcrumbs, cursorPosition, lineAnchor, rememberFile } from './editor-tools.mjs';
+import { breadcrumbs, cursorPosition, editorSnapshot, lineAnchor, rememberFile, restoreOffset } from './editor-tools.mjs';
 import './code.css';
 
 function language(path) {
@@ -66,6 +66,13 @@ function syncDirty(buffer, doc) {
   buffer.studio.markDirty('code', dirty);
 }
 
+function rememberEditor(buffer) {
+  clearTimeout(buffer.cursorTimer);
+  if (!buffer.file || !buffer.studio.state.workspace.slot || !buffer.view) return;
+  const cursor = buffer.view.state.selection.main.head;
+  buffer.studio.saveView({ editor: editorSnapshot(buffer.file, cursor, buffer.recent) });
+}
+
 // Replacing the entire state resets undo history between files. A theme change,
 // a verified save or a dock switch must never replace the editor's live text.
 function display(buffer, parent, data, needle) {
@@ -81,7 +88,11 @@ function display(buffer, parent, data, needle) {
     EditorState.changeFilter.of(tr => !tr.startState.readOnly),
     EditorView.updateListener.of(update => {
       if (update.docChanged) syncDirty(buffer, update.state.doc);
-      if (update.selectionSet || update.docChanged) buffer.cursor.current?.update(update.state);
+      if (update.selectionSet || update.docChanged) {
+        buffer.cursor.current?.update(update.state);
+        clearTimeout(buffer.cursorTimer);
+        buffer.cursorTimer = setTimeout(() => rememberEditor(buffer), 350);
+      }
     }),
   ] });
   if (buffer.view) buffer.view.setState(state);
@@ -193,7 +204,7 @@ const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }
     if (mode !== names) change('', mode);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
   }
-  useImperativeHandle(ref, () => ({ focus, reveal(path) {
+  useImperativeHandle(ref, () => ({ focus, refresh: () => setRefresh(n => n + 1), reveal(path) {
     if (opening) return;
     if (query) change('');
     setReveal({ path, source: document.activeElement, done: () => setReveal(null) });
@@ -356,7 +367,9 @@ export default function Code() {
   const recentDialog = useRef(null);
   const buffer = useRef({ dirty: false, operation: '', cursor }).current;
   // App is keyed by the project epoch, even for two folders with the same name.
-  const [recent, setRecent] = useState([]);
+  const initial = useRef(state.workspace.view.editor);
+  const revision = useRef(state.chat.filesVersion);
+  const [recent, setRecent] = useState(() => initial.current?.recent || []);
   const { fontSize, tabSize, indentSize, wrap, lineNumbers } = useWorkspaceSettings();
   const toggleWrap = () => workspace.update({ wrap: !wrap });
   const [file, setInfo] = useState(null);
@@ -369,8 +382,12 @@ export default function Code() {
   useLayoutEffect(() => { buffer.studio = studio; });
   useLayoutEffect(() => {
     buffer.studio.setFile(null);
-    return () => { buffer.view?.destroy(); buffer.view = null; };
+    return () => { clearTimeout(buffer.cursorTimer); buffer.view?.destroy(); buffer.view = null; };
   }, []);
+  useEffect(() => {
+    buffer.recent = recent;
+    if (file) rememberEditor(buffer);
+  }, [buffer, file, recent]);
   useLayoutEffect(() => {
     buffer.view?.dispatch({ effects: palette.reconfigure(colors(theme)) });
   }, [theme]);
@@ -397,7 +414,7 @@ export default function Code() {
     syncDirty(buffer, buffer.view.state.doc);
   }, [buffer]);
 
-  const load = useCallback(async (args, { force = false, background = false, needle = '', line } = {}) => {
+  const load = useCallback(async (args, { force = false, background = false, needle = '', line, offset } = {}) => {
     const { call, confirm, notify, state } = buffer.studio;
     if (!state.project) return notify('Open a project folder first.');
     if (state.review.locked) return notify('Finish the review before opening a file.');
@@ -428,8 +445,13 @@ export default function Code() {
       lock(buffer.view, true);
       const data = await call('files.open', args);
       if (!host.current) return;
+      if (background && buffer.file?.path === data.path && buffer.file.revision === data.revision) return;
       const doc = display(buffer, host.current, data, needle);
       publish(data, doc, false);
+      if (Number.isSafeInteger(offset)) {
+        const anchor = restoreOffset(doc, offset);
+        buffer.view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+      }
       jump();
       if (!background) setRecent(paths => rememberFile(paths, data.path));
       if (!background) requestAnimationFrame(() => {
@@ -445,6 +467,18 @@ export default function Code() {
       }
     }
   }, [buffer, operation, publish]);
+
+  useEffect(() => {
+    const saved = initial.current;
+    if (saved) load({ path: saved.path }, { background: true, offset: saved.cursor });
+  }, [load]);
+
+  useEffect(() => {
+    if (revision.current === state.chat.filesVersion) return;
+    revision.current = state.chat.filesVersion;
+    explorer.current?.refresh();
+    if (buffer.file && !buffer.dirty) setReload(buffer.file);
+  }, [buffer, state.chat.filesVersion]);
 
   async function save() {
     const { call, markWriting, notify, state } = buffer.studio;
@@ -505,7 +539,9 @@ export default function Code() {
   useEffect(() => {
     if (!reload || blocked) return;
     setReload(null);
-    if (buffer.file === reload && !buffer.dirty) load({ path: reload.path }, { force: true, background: true });
+    if (buffer.file === reload && !buffer.dirty) load({ path: reload.path }, {
+      force: true, background: true, offset: buffer.view.state.selection.main.head,
+    });
   }, [reload, blocked, buffer, load]);
 
   function showRecent() {

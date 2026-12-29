@@ -14,12 +14,11 @@ import stat
 import sys
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from . import home
 from .profile import _linked, _read, _unique, agent_revision
-from .project import _Folder, _version
+from .project import ProjectError, _Folder, _version
 
 
 _KEY = 'MCowBQYDK2VwAyEAKuPlsod3xA885ZyL4qqbo/N6+Vaq7Keiv2N7VtpJQUo='
@@ -384,6 +383,7 @@ class Updater:
         self._connect, self._verify, self._clock = connect, verify, clock
         self._lock, self._wake = Lock(), Event()
         self._job = self._setting = None
+        self._restarting = False
         self._stopped = self.supported = self._enabled = False
         self._current = ''
         self._show('unsupported', 'Updates require an installed build of Devtonic Suite.')
@@ -642,37 +642,85 @@ class Updater:
             if _release(offer.version) > _release(self._current) and _cached(folder, offer):
                 return offer
 
+    def _candidate(self):
+        offer = self._pending()
+        if not offer or not agent_revision(self.root / 'launch.py'):
+            return None
+        build = json.loads(_read(self.root / 'build.json', 4096)[0], object_pairs_hook=_unique)
+        if build['suite'] == self._current and build['target'] == self._target == _target():
+            return offer
+
+    def _claim(self, offer, *, attempt=True, restart=False):
+        with _state(self._cache, wait=False) as folder:
+            enabled, setting = self._preference()
+            if not enabled or (restart and setting != self._setting):
+                return False
+            if _record(folder) != dict(phase='ready', preference=setting, feed=offer.feed):
+                return False
+            if _file_info(folder, offer.name).st_size != offer.size:
+                return False
+            if attempt:
+                _save(folder, 'attempted', setting, offer)
+            return True
+
+    def prepare_restart(self, lease, version):
+        """Called off the GUI thread. Only a successful handoff authorizes close."""
+        from .update_install import handoff
+
+        changed = 'This update is no longer ready. Choose Check now to retry.'
+        with self._lock:
+            status = self._status
+            if (self._stopped or not self.supported or not self._enabled or self._job is not None
+                    or status['phase'] != 'ready' or not status['enabled']
+                    or type(version) is not str or version != status['version']):
+                raise ProjectError(changed)
+
+        # Hash outside the control lock. A local check or preference change
+        # replaces the snapshot, even if the version looks the same afterward.
+        try:
+            offer = self._candidate()
+        except Exception:
+            offer = None
+        with self._lock:
+            if self._stopped or self._status is not status:
+                raise ProjectError(changed)
+            if not offer or offer.version != version:
+                self._show('error', changed)
+                raise ProjectError(changed)
+            try:
+                started = handoff(self.root, self._cache / offer.name, offer.sha256, offer.version, lease,
+                                  self._current, offer.feed, restart=True,
+                                  claim=lambda: self._claim(offer, restart=True))
+                if started is True:
+                    self._restarting = self._stopped = True
+                    self._wake.set()
+                    return True
+            except ProjectError:
+                raise  # Another window: leave this offer ready and the updater running.
+            except Exception:
+                pass  # Never expose a private path or OS diagnostic to the UI.
+            message = 'Could not start the update. Choose Check now to retry.'
+            self._show('error', message)
+            raise ProjectError(message)
+
     def finish(self, lease, handoff=None):
         """Only after an ordinary MainLoop return. Never wait for a download."""
         self.stop()
-        if lease is None or not self.supported:
+        if self._restarting or lease is None or not self.supported:
             return
         try:
-            offer = self._pending()
+            offer = self._candidate()
             if not offer:
                 return
-            build = json.loads(_read(self.root / 'build.json', 4096)[0], object_pairs_hook=_unique)
-            if build['suite'] != self._current or build['target'] != self._target or self._target != _target():
-                return
-
-            def claim(attempt):
-                with _state(self._cache, wait=False) as folder:
-                    enabled, setting = self._preference()
-                    if not enabled or _record(folder) != dict(phase='ready', preference=setting, feed=offer.feed):
-                        return False
-                    if attempt:
-                        _save(folder, 'attempted', setting, offer)
-                    return True
 
             # The OS handoff owns the single lease upgrade. Record the attempt
             # only once it succeeds, before even a failed helper spawn can retry.
             if handoff is None:
                 from .update_install import handoff
-                final = SimpleNamespace(file=lease.file, last=lambda: lease.last() and claim(True))
-                handoff(self.root, self._cache / offer.name, offer.sha256, offer.version, final,
-                        self._current, offer.feed)
-            elif claim(False) and handoff(self.root, self._cache / offer.name, offer.sha256, offer.version,
-                                          lease, self._current, offer.feed) is True:
-                claim(True)
+                handoff(self.root, self._cache / offer.name, offer.sha256, offer.version, lease,
+                        self._current, offer.feed, claim=lambda: self._claim(offer))
+            elif self._claim(offer, attempt=False) and handoff(self.root, self._cache / offer.name, offer.sha256,
+                                                             offer.version, lease, self._current, offer.feed) is True:
+                self._claim(offer)
         except Exception:
             pass  # Neither cache failures nor OS handoff failures may prevent exit.

@@ -1,0 +1,380 @@
+"""Real short-lived processes in disposable projects. No account or build commands."""
+import errno
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from textwrap import indent
+from threading import Event, Thread
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from devtonic_suite import project_command
+from devtonic_suite.project import Project
+from devtonic_suite.project_tools import ProjectTools
+
+
+_NPM = os.name == 'posix' and all(shutil.which(tool, path=project_command._PATH) for tool in ('npm', 'node'))
+
+
+@unittest.skipUnless(os.name == 'posix' and (sys.platform == 'darwin' or hasattr(os, 'waitid')
+                                             and hasattr(os, 'WNOWAIT')), 'requires POSIX process groups')
+class ProjectCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=self.home))
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.home), 'HERMES_HOME': str(self.home / '.suite'),
+                                                'TMPDIR': str(self.home)}))
+        self.root = self.home / 'repo'
+        self.root.mkdir()
+        self.script = self.root / 'test_run.py'
+        self.stopped = Event()
+        self.requests = []
+        self.decide = lambda kind: True
+        self.tools = ProjectTools(Project(self.root), self.approve, self.stopped)
+
+    def approve(self, kind, summary, detail):
+        self.requests.append((kind, summary, detail))
+        return self.decide(kind)
+
+    @property
+    def kinds(self):
+        return [kind for kind, _, _ in self.requests]
+
+    def run_command(self, command='python -m unittest'):
+        return self.tools.call('terminal', {'command': command})
+
+    def write_case(self, body):
+        # Empty discovery exits with status 5 on newer Python versions.
+        self.script.write_text('import unittest\nclass Fixture(unittest.TestCase):\n    def test_run(self):\n'
+                               + indent(body, '        '), encoding='utf-8')
+
+    def test_no_nonreaping_wait_support_fails_before_consent(self):
+        with patch.object(os, 'waitid', None, create=True), patch.object(select, 'kqueue', None, create=True):
+            self.assertIn('wait', self.run_command()['error'])
+        self.assertFalse(self.requests)
+
+    def test_darwin_kqueue_fallback_keeps_leader_waitable_until_cleanup(self):
+        queue = Mock()
+        queue.control.side_effect = [[], [], [object()]]
+        with patch.object(sys, 'platform', 'darwin'), patch.object(os, 'waitid', None, create=True), \
+                patch.multiple(select, create=True, kqueue=Mock(return_value=queue), kevent=Mock(),
+                               KQ_FILTER_PROC=-5, KQ_EV_ADD=1, KQ_NOTE_EXIT=2):
+            with project_command._exit_probe(1234) as exited:
+                self.assertFalse(exited())
+                self.assertTrue(exited())
+                self.assertTrue(exited())  # Drain all buffered output after a one-shot notification.
+            select.kevent.assert_called_once_with(1234, filter=-5, flags=1, fflags=2)
+            queue.close.assert_called_once()
+
+    def test_only_darwin_lone_zombie_allows_killpg_eperm_and_always_reaps(self):
+        for platform, error, leader, members, allowed in (
+                ('darwin', errno.EPERM, ProcessLookupError, [1234], True),
+                ('darwin', errno.EPERM, 1234, [1234], False),
+                ('darwin', errno.EPERM, ProcessLookupError, [5678, 1234], False),
+                ('darwin', errno.EPERM, ProcessLookupError, [5678], False),
+                ('darwin', errno.EPERM, ProcessLookupError, [], False),
+                ('darwin', errno.EACCES, ProcessLookupError, [1234], False),
+                ('linux', errno.EPERM, ProcessLookupError, [1234], False)):
+            process = Mock(pid=1234, returncode=2)
+
+            def deny(pgid, sig):
+                process.wait.assert_not_called()
+                process.poll.assert_not_called()
+                raise PermissionError(error, 'group signal denied')
+
+            def list_group(pgid, buffer, size):
+                self.assertEqual(pgid, process.pid)
+                self.assertGreaterEqual(size, 8)  # Room to distinguish a second member.
+                buffer[:len(members)] = members
+                return len(members)
+
+            with (
+                self.subTest(platform=platform, error=error, leader=leader, members=members),
+                patch.object(sys, 'platform', platform), patch.object(project_command, '_posix_cwd'),
+                patch('subprocess.Popen', return_value=process), patch.object(project_command, '_collect', return_value=b'out'),
+                patch.object(os, 'killpg', side_effect=deny) as kill, patch.object(os, 'getpgid', side_effect=[leader]),
+                patch('ctypes.CDLL') as library,
+            ):
+                library.return_value.proc_listpgrppids.side_effect = list_group
+                if allowed:
+                    self.assertEqual(project_command._posix([], 3, {}, self.stopped), (2, b'out'))
+                else:
+                    with self.assertRaises(PermissionError):
+                        project_command._posix([], 3, {}, self.stopped)
+                kill.assert_called_once_with(process.pid, signal.SIGKILL)
+                process.stdout.close.assert_called_once()
+                process.wait.assert_called_once_with(timeout=2)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS EVFILT_PROC')
+    def test_darwin_native_exit_notification_without_waitid(self):
+        self.write_case("print('darwin fixture')\n")
+        # Project._folder deliberately hides OS errors. Keep only the failing
+        # function, line and errno for the native test, never paths or output.
+        posix = project_command._posix
+        failures = []
+
+        def diagnose(*args):
+            try:
+                return posix(*args)
+            except OSError as error:
+                tb = error.__traceback__
+                while tb.tb_next:
+                    tb = tb.tb_next
+                failures.append((tb.tb_frame.f_code.co_name, tb.tb_lineno, error.errno))
+                raise
+
+        with patch.object(os, 'waitid', None, create=True), patch.object(project_command, '_posix', diagnose):
+            result = self.run_command()
+        self.assertFalse(failures, failures)
+        self.assertTrue(result['ok'], result)
+        self.assertIn('darwin fixture', result['output'])
+
+    def test_darwin_unverified_thread_directory_is_cleared_without_launching(self):
+        change = Mock(return_value=0)  # Reports success but '.' is not the approved directory.
+        with patch.object(sys, 'platform', 'darwin'), patch('ctypes.CDLL') as library, \
+                patch('subprocess.Popen', side_effect=OSError) as start:
+            library.return_value.pthread_fchdir_np = change
+            setattr(library.return_value, '__pthread_fchdir', change)
+            result = self.run_command()
+        self.assertIn('error', result)
+        start.assert_not_called()
+        self.assertEqual(len(change.call_args_list), 2)
+        self.assertGreaterEqual(change.call_args_list[0].args[0], 0)
+        change.assert_called_with(-1)
+
+    def test_darwin_missing_native_directory_binding_never_falls_back_to_path(self):
+        with patch.object(sys, 'platform', 'darwin'), patch('ctypes.CDLL', side_effect=OSError), \
+                patch('subprocess.Popen', side_effect=OSError) as start:
+            self.assertIn('error', self.run_command())
+        start.assert_not_called()
+
+    def test_renaming_project_at_spawn_cannot_redirect_the_child(self):
+        before = Path.cwd()
+        old = self.home / 'old'
+        marker = "from pathlib import Path\nPath('ran').touch()\n"
+        self.script.write_text(marker, encoding='utf-8')
+        launch = subprocess.Popen
+
+        def swap(*args, **options):
+            self.root.rename(old)
+            self.root.mkdir()
+            self.script.write_text(marker, encoding='utf-8')
+            return launch(*args, **options)
+
+        with patch('subprocess.Popen', side_effect=swap) as start:
+            result = self.run_command()
+        self.assertFalse((self.root / 'ran').exists())
+        self.assertTrue((old / 'ran').exists(), result)
+        self.assertNotIn('preexec_fn', start.call_args.kwargs)
+        self.assertEqual(Path.cwd(), before)
+        self.assertEqual(self.kinds, ['terminal'])  # No output after the root changed.
+
+    def test_edit_then_test_with_clean_environment_exact_argv_and_separate_output(self):
+        source = '''import os, sys, unittest
+from pathlib import Path
+class TestFixture(unittest.TestCase):
+    def test_environment(self):
+        self.assertTrue(Path('test_run.py').is_file())
+        self.assertEqual(sys.stdin.read(), '')
+        for name in ('OPENAI_API_KEY', 'HERMES_HOME', 'NODE_OPTIONS', 'PYTHONPATH', 'LD_LIBRARY_PATH', 'SSH_AUTH_SOCK'):
+            self.assertNotIn(name, os.environ)
+        self.assertFalse((Path.home() / 'private').exists())
+        print('fixture succeeded')
+'''
+        self.script.write_text(source.replace('succeeded', 'pending'), encoding='utf-8')
+        (self.home / 'private').touch()
+        self.tools.call('read_file', {'path': self.script.name})
+        result = self.tools.call('edit_file', {'path': self.script.name, 'old_string': 'pending', 'new_string': 'succeeded'})
+        self.assertTrue(result['ok'], result)
+        before = Path.cwd()
+        with patch.dict(os.environ, {'PATH': str(self.root), 'OPENAI_API_KEY': 'fake-test-value',
+                                    'NODE_OPTIONS': 'fixture', 'PYTHONPATH': 'fixture', 'SSH_AUTH_SOCK': 'fixture',
+                                    'LD_LIBRARY_PATH': 'fixture'}), patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+            result = self.run_command()
+            self.assertEqual(os.environ['PATH'], str(self.root))
+        self.assertEqual(Path.cwd(), before)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['exit_code'], 0)
+        self.assertIn('fixture succeeded', result['output'])
+        self.assertEqual(self.kinds, ['read', 'edit', 'terminal', 'output'])
+        self.assertEqual(result['output'], self.requests[-1][2])
+        argv = json.loads(self.requests[-2][2])
+        self.assertEqual(argv, list(start.call_args.args[0]))
+        self.assertTrue(Path(argv[0]).is_absolute())
+        self.assertEqual(argv[1:], ['-m', 'unittest'])
+        self.assertNotIn('fake-test-value', str((self.requests, result)))
+        self.assertNotIn(str(self.home), start.call_args.kwargs['env']['PATH'])
+        self.assertEqual(start.call_args.kwargs['stdin'], subprocess.DEVNULL)
+        self.assertFalse(start.call_args.kwargs.get('shell'))
+        self.assertTrue(start.call_args.kwargs['start_new_session'])
+        for warning in ('privileges', 'project scripts', 'other files', 'not a sandbox'):
+            self.assertIn(warning, self.requests[-2][1].lower())
+
+    def test_exact_command_set_never_approves_a_shell_or_injection(self):
+        self.decide = lambda kind: False
+        with patch('subprocess.Popen', side_effect=AssertionError) as start:
+            for command in ('git status', 'git diff --stat', 'git diff', 'pytest -q', 'python -m unittest',
+                            'python3 -m unittest discover -s tests', 'npm test', 'npm run build'):
+                if command.startswith('npm') and not _NPM:
+                    continue
+                with self.subTest(command=command):
+                    self.requests.clear()
+                    self.assertIn('error', self.run_command(command))
+                    self.assertEqual(self.kinds, ['terminal'])
+                    self.assertIn(command, self.requests[0][1])
+            self.requests.clear()
+            for command in ('sh', '/usr/bin/git status', 'python -c print(0)', 'python ./script.py', 'python -m pip',
+                            'npm test\n', 'npm test; ls', 'npm test -- --watch', 'npm run deploy', 'npx test',
+                            'npm install', 'sudo make', 'git push', 'git clean', 'git diff --output=x',
+                            'git -c user.name=bad status', 'pytest --basetemp=src', 'pytest ../../outside',
+                            'pytest -p plugin', 'pytest\u202e', 'git\tstatus', 'git status\x00', 'git status | cat',
+                            ['npm', 'test'], None, False, 'x' * 10000):
+                self.assertIn('error', self.run_command(command), command)
+            self.assertIn('error', self.tools.call('terminal', {'command': 'npm test', 'cwd': '..'}))
+            self.assertEqual(self.requests, [])
+            start.assert_not_called()
+
+    def test_every_command_and_every_output_has_a_fresh_decision(self):
+        self.write_case("from pathlib import Path\nPath('ran').touch()\nprint('unshared fixture')\n")
+        marker = self.root / 'ran'
+        self.decide = lambda kind: False
+        self.assertIn('error', self.run_command())
+        self.assertFalse(marker.exists())
+        self.decide = lambda kind: kind == 'terminal'
+        denied = self.run_command()
+        self.assertTrue(marker.exists())
+        self.assertIn('error', denied)
+        self.assertNotIn('unshared fixture', str(denied))
+        self.decide = lambda kind: True
+        self.assertIn('unshared fixture', self.run_command()['output'])
+        self.assertEqual(self.kinds, ['terminal', 'terminal', 'output', 'terminal', 'output'])
+
+    def test_malformed_private_or_truncated_streams_are_never_shown_or_shared(self):
+        for expression in ("b'api_' + b'key=fixture'", "b'Bearer ' + b'fixture'", "b'sk-' + b'x' * 30",
+                           "b'npm_' + b'x' * 36", "b'pypi-' + b'x' * 40",
+                           "b'\\x1b[31mfixture'", "b'\\xff'", "b'x' * 200000"):
+            self.requests.clear()
+            self.script.write_text(f"import os\nos.write(2, b'never-show ' + {expression})\n", encoding='utf-8')
+            result = self.run_command()
+            self.assertIn('error', result)
+            self.assertEqual(self.kinds, ['terminal'])
+            self.assertNotIn('never-show', str((self.requests, result)))
+
+    def test_nonzero_exit_still_offers_checked_diagnostics(self):
+        self.script.write_text("import sys\nprint('fixture failure', file=sys.stderr, flush=True)\n"
+                               "import os\nos._exit(2)\n", encoding='utf-8')
+        result = self.run_command()
+        self.assertEqual(self.kinds, ['terminal', 'output'])
+        self.assertEqual(result['exit_code'], 2)
+        self.assertEqual(result['output'], 'fixture failure\n')
+        self.assertFalse(result['ok'])
+
+    def test_swapped_executable_is_not_launched_after_approval(self):
+        original = self.home / 'python3'
+        original.touch(mode=0o700)
+        def swap(kind):
+            other = self.home / 'other'
+            other.touch(mode=0o700)
+            other.replace(original)
+            return True
+        self.decide = swap
+        with patch('devtonic_suite.project_command._PATH', str(self.home)), \
+                patch('subprocess.Popen', side_effect=AssertionError) as start:
+            self.assertIn('error', self.run_command())
+            self.assertEqual(self.kinds, ['terminal'])
+            start.assert_not_called()
+
+    def test_git_does_not_discover_an_enclosing_repository(self):
+        for command in ('git status', 'git diff --stat'):
+            with self.subTest(command=command), patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+                result = self.run_command(command)
+                self.assertEqual(start.call_args.kwargs['env']['GIT_DIR'], '.git')
+                self.assertIn('not a git repository', result['output'].lower())
+                self.assertNotEqual(result['exit_code'], 0)
+
+    def test_stop_or_root_swap_at_the_dialog_never_starts_a_process(self):
+        self.decide = lambda kind: self.stopped.set() or True
+        with patch('subprocess.Popen', side_effect=AssertionError) as start:
+            self.assertIn('error', self.run_command())
+            self.stopped.clear()
+            def swap(kind):
+                self.root.rename(self.home / 'old')
+                self.root.mkdir()
+                return True
+            self.decide = swap
+            self.assertIn('error', self.run_command())
+            self.assertEqual(self.kinds, ['terminal', 'terminal'])
+            start.assert_not_called()
+
+    def test_stop_during_output_does_not_share_the_result(self):
+        self.write_case("print('unshared fixture')\n")
+        self.decide = lambda kind: kind == 'terminal' or not self.stopped.set()
+        result = self.run_command()
+        self.assertEqual(self.kinds, ['terminal', 'output'])
+        self.assertIn('error', result)
+        self.assertNotIn('unshared fixture', str(result))
+
+    def test_timeout_is_bounded_and_does_not_release_partial_output(self):
+        self.script.write_text("import time\nprint('never-show', flush=True)\ntime.sleep(10)\n", encoding='utf-8')
+        with patch('devtonic_suite.project_command.TIMEOUT', 0.25):
+            started = time.monotonic()
+            result = self.run_command()
+            self.assertLess(time.monotonic() - started, 4)
+        self.assertIn('timed out', result['error'])
+        self.assertNotIn('never-show', str(result))
+        self.assertEqual(self.kinds, ['terminal'])
+
+    def test_stop_kills_the_process_group_including_inheriting_children(self):
+        import fcntl
+        (self.root / 'worker.py').write_text('''import time, fcntl
+from pathlib import Path
+with open('lock', 'w') as file:
+    fcntl.flock(file, fcntl.LOCK_EX)
+    Path('ready').touch()
+    time.sleep(15)
+''', encoding='utf-8')
+        self.script.write_text("import sys, subprocess\nsubprocess.run([sys.executable, 'worker.py'])\n", encoding='utf-8')
+        replies = []
+        thread = Thread(target=lambda: replies.append(self.run_command()))
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5
+            while thread.is_alive() and time.monotonic() < deadline and not (self.root / 'ready').exists():
+                time.sleep(0.02)
+            self.assertTrue((self.root / 'ready').exists())
+        finally:
+            self.stopped.set()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertIn('error', replies[0])
+        self.assertEqual(self.kinds, ['terminal'])
+        with (self.root / 'lock').open() as file:
+            # The worker may not have been scheduled to receive its signal yet.
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        self.fail('Worker still holds the lock after Stop')
+                    time.sleep(0.01)
+
+    @unittest.skipUnless(_NPM, 'needs Node and npm on the system path')
+    def test_npm_test_with_a_disposable_script_and_no_provider_environment(self):
+        (self.root / 'package.json').write_text(json.dumps({'name': 'sample', 'scripts': {'test': 'node test.js'}}),
+                                               encoding='utf-8')
+        (self.root / 'test.js').write_text('if (process.env.OPENAI_API_KEY) process.exit(1); console.log("npm fixture")',
+                                          encoding='utf-8')
+        with patch.dict(os.environ, {'OPENAI_API_KEY': 'fake-test-value'}):
+            result = self.run_command('npm test')
+        self.assertTrue(result['ok'], result)
+        self.assertIn('npm fixture', result['output'])
+        self.assertEqual(self.kinds, ['terminal', 'output'])

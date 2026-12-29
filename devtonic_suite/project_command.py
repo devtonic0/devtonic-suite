@@ -1,0 +1,263 @@
+"""Explicitly approved developer commands, not a shell or a sandbox."""
+from contextlib import closing, contextmanager, nullcontext
+import errno
+import json
+import os
+from pathlib import Path
+import select
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from time import monotonic
+
+from .project import ProjectError, _version
+from .studio_git import _scratch
+
+
+TIMEOUT = 120
+_WINDOWS = sys.platform == 'win32'
+_OUTPUT = 32 * 1024
+_PATH = ('/opt/homebrew/bin:' if sys.platform == 'darwin' else '') + '/usr/local/bin:/usr/bin:/bin'
+_INVALID = 'Choose a supported test, check, build or Git inspection command. No shell or custom arguments.'
+_DIRECTORY = 'Cannot verify the project directory for this command.'
+_WITHHELD = 'Command ran. Output withheld: not safe, complete plain text within 32 KiB.'
+_NPM = {'test', 'run test', 'run test:unit', 'run build', 'run check', 'run lint', 'run typecheck'}
+_GIT = {'status', 'status --short', 'status -sb', 'status --porcelain', 'diff', 'diff --stat',
+        'diff --check', 'diff --name-only', 'diff --cached', 'diff --staged', 'diff --cached --stat'}
+_PYTEST = {'pytest', 'pytest -q', 'pytest -v', 'pytest -x', 'pytest tests', 'pytest -q tests'}
+_UNITTEST = {'unittest' + discovery + flag for discovery in ('', ' discover', ' discover -s tests')
+             for flag in ('', ' -v', ' -q')}
+
+
+def _waitid():
+    return callable(getattr(os, 'waitid', None)) and all(
+        hasattr(os, field) for field in ('P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT'))
+
+
+def _darwin_kqueue():
+    return (sys.platform == 'darwin' and callable(getattr(select, 'kqueue', None)) and
+            all(hasattr(select, field) for field in ('kevent', 'KQ_FILTER_PROC', 'KQ_EV_ADD', 'KQ_NOTE_EXIT')))
+
+
+def _argv(project, command):
+    # Ordinary desktop launches need not inherit a usable PATH. Never search
+    # the project, a shell's aliases, the Agent's environment or Suite's Python.
+    if type(command) is not str or len(command) > 128:
+        raise ProjectError(_INVALID)
+    name, _, tail = command.partition(' ')
+    args = tail.split()
+    if name in ('python', 'python3') and tail.startswith('-m ') and tail[3:] in _UNITTEST | _PYTEST:
+        name = 'python3'
+    elif command in _PYTEST:
+        name, args = 'python3', ['-m', *command.split()]
+    elif name == 'npm' and tail in _NPM:
+        args = ['--prefix', '.', *args]  # Don't search for a package in a parent directory.
+    elif name == 'git' and tail in _GIT:
+        if args[0] == 'diff':
+            args.extend(['--no-ext-diff', '--no-textconv'])
+        args = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + os.devnull,
+                *args, '--ignore-submodules=all', '--']
+    elif command != 'node --test':
+        raise ProjectError(_INVALID)
+    if _WINDOWS:
+        from .windows_command import resolve
+        return [*resolve(project, name), *args]
+    if os.name != 'posix' or not hasattr(os, 'killpg') or not (_waitid() or _darwin_kqueue()):
+        raise ProjectError('Command execution needs process group and non-reaping wait support.')
+    executable = shutil.which(name, path=_PATH)
+    if not executable:
+        raise ProjectError('Command not installed in the system executable path.')
+    resolved = Path(executable).resolve(strict=True)
+    if resolved.is_relative_to(project.root) or project._in_profile(resolved):
+        raise ProjectError(_INVALID)
+    return [executable, *args]
+
+
+def _environment(home, git):
+    # An allowlist built from scratch: no provider keys, proxies, loader paths,
+    # user dotfiles or GUI/Agent control sockets. Project code still runs as the user.
+    env = {'PATH': _PATH, 'HOME': home, 'TMPDIR': home, 'LC_ALL': 'C', 'CI': '1', 'NO_COLOR': '1',
+           'TERM': 'dumb', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONNOUSERSITE': '1',
+           'NPM_CONFIG_UPDATE_NOTIFIER': 'false', 'GIT_TERMINAL_PROMPT': '0', 'GIT_OPTIONAL_LOCKS': '0',
+           'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull}
+    if git:
+        env.update(GIT_DIR='.git', GIT_WORK_TREE='.', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+    return env
+
+
+@contextmanager
+def _exit_probe(pid):
+    # macOS builds without waitid/WNOWAIT can watch NOTE_EXIT without reaping.
+    if _waitid():
+        flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+        yield lambda: os.waitid(os.P_PID, pid, flags) is not None
+        return
+    with closing(select.kqueue()) as queue:
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
+        try:
+            queue.control([event], 0, 0)
+            done = False
+        except ProcessLookupError:
+            done = True  # The child already exited before registration.
+
+        def exited():
+            nonlocal done
+            done = done or bool(queue.control(None, 1, 0))
+            return done
+
+        yield exited
+
+
+def _delay(stopped, deadline):
+    if stopped.is_set():
+        raise ProjectError('Turn stopped.')
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ProjectError('Command timed out. Output withheld.')
+    return min(remaining, 0.05)
+
+
+def _collect(process, stopped):
+    # Keep the leader waitable until group cleanup so its PID cannot be reused.
+    deadline = monotonic() + TIMEOUT
+    data = bytearray()
+    with _exit_probe(process.pid) as exited, selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while True:
+            delay = _delay(stopped, deadline)
+            done = exited()
+            if not selector.get_map():
+                if done:
+                    return data
+                stopped.wait(delay)
+            elif selector.select(0 if done else delay):
+                chunk = os.read(process.stdout.fileno(), _OUTPUT + 1 - len(data))
+                if not chunk:
+                    selector.unregister(process.stdout)
+                data.extend(chunk)
+                if len(data) > _OUTPUT:
+                    raise ProjectError(_WITHHELD)
+            elif done:
+                # A descendant still owns the pipe. Never offer a partial result.
+                raise ProjectError(_WITHHELD)
+
+
+@contextmanager
+def _posix_cwd(fd):
+    if fd is None:
+        raise ProjectError(_DIRECTORY)
+    if sys.platform == 'linux':
+        # The child changes directory before close_fds.
+        yield f'/proc/self/fd/{fd}'
+        return
+    if sys.platform != 'darwin':
+        raise ProjectError(_DIRECTORY)
+    # Darwin's /dev/fd entries need not be directories. Fork inherits the
+    # calling thread's cwd; never change the desktop's process-wide cwd or
+    # run Python in a preexec_fn in the multithreaded host.
+    import ctypes
+    try:
+        system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        change = getattr(system, 'pthread_fchdir_np', None) or system.__pthread_fchdir
+    except (AttributeError, OSError):
+        raise ProjectError(_DIRECTORY) from None
+    change.argtypes = (ctypes.c_int,)
+    change.restype = ctypes.c_int
+    if change(fd):
+        raise ProjectError(_DIRECTORY)
+    try:
+        if not os.path.samestat(os.fstat(fd), os.stat('.')):
+            raise ProjectError(_DIRECTORY)
+        yield None
+    finally:
+        if change(-1):  # Drop the thread-local override, including on spawn failure.
+            raise ProjectError(_DIRECTORY)
+
+
+def _darwin_lone_zombie(pid):
+    # XNU's killpg1 skips zombies and returns EPERM if it finds nobody
+    # signalable. getpgid excludes zombies, but proc_listpgrppids includes
+    # them until reap. Require both checks: a real denial must not be hidden.
+    try:
+        os.getpgid(pid)
+    except ProcessLookupError:
+        pass
+    else:
+        return False
+    import ctypes
+    try:
+        list_group = ctypes.CDLL('/usr/lib/libSystem.B.dylib').proc_listpgrppids
+    except (AttributeError, OSError):
+        return False
+    list_group.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+    list_group.restype = ctypes.c_int
+    members = (ctypes.c_int * 2)()  # A second member (or more) rules out a lone leader.
+    return list_group(pid, members, ctypes.sizeof(members)) == 1 and members[0] == pid
+
+
+def _posix(argv, fd, env, stopped):
+    process = None
+    try:
+        with _posix_cwd(fd) as cwd:
+            process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, shell=False, start_new_session=True, close_fds=True)
+        raw = _collect(process, stopped)
+    finally:
+        # Includes inherited pipes and same-group grandchildren, even on a
+        # successful exit. This cannot contain a deliberately detached job.
+        if process is not None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError as error:
+                if sys.platform != 'darwin' or error.errno != errno.EPERM or not _darwin_lone_zombie(process.pid):
+                    raise
+            finally:
+                process.stdout.close()
+                process.wait(timeout=2)
+    return process.returncode, raw
+
+
+def _versions(argv, command):
+    # On Windows npm is a JS entry point alongside the trusted node.exe.
+    paths = argv[:2] if _WINDOWS and command.startswith('npm ') else argv[:1]
+    return tuple(_version(os.stat(path)) for path in paths)
+
+
+def _run(project, command, argv, versions, stopped, job):
+    with tempfile.TemporaryDirectory(prefix='suite-command-', dir=_scratch(project)) as home:
+        env = _environment(home, command.startswith('git '))
+        if job:
+            env.update(job.environment(home, argv[0], npm=command.startswith('npm ')))
+        if _argv(project, command) != argv or _versions(argv, command) != versions:
+            raise ProjectError('The executable changed. Check the installation.')
+        with project._folder(Path()) as folder:
+            if stopped.is_set():
+                raise ProjectError('Turn stopped.')
+            if job:
+                code, raw = job.run(argv, folder.path, env, stopped)
+            else:
+                code, raw = _posix(argv, folder.fd, env, stopped)
+    try:
+        text = raw.decode('utf-8')
+        return code, text.replace('\r\n', '\n') if job else text
+    except UnicodeError:
+        raise ProjectError(_WITHHELD) from None
+
+
+def run(project, command, ask, stopped):
+    argv = _argv(project, command)
+    versions = _versions(argv, command)
+    context = nullcontext()
+    if _WINDOWS:
+        from .windows_command import WindowsJob
+        context = closing(WindowsJob(project))  # Require working job control before asking.
+    with context as job:
+        ask('terminal', f'Run {command} once? This is not a sandbox. Runs with your OS user privileges and can '
+            'run project scripts, access or change other files and use the network. Only approve trusted projects. '
+            'Exact argument list:', json.dumps(argv))
+        return _run(project, command, argv, versions, stopped, job)

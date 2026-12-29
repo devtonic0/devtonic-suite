@@ -1,4 +1,5 @@
 import React from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import 'rc-dock/dist/rc-dock.css';
 import './base.css';
@@ -13,8 +14,14 @@ window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('click', e => { if (e.target.closest('a')) e.preventDefault(); });
 window.startStudio = ({ token, state }) => {
   delete window.startStudio;
-  const root = createRoot(document.getElementById('root'));
-  const render = next => root.render(<App key={next.epoch} state={next} request={request} />);
-  const request = connect(token, state, render);
+  const mount = document.getElementById('root');
+  const root = createRoot(mount);
+  const render = (next, changed) => {
+    const commit = () => root.render(<App key={next.epoch} state={next} request={request} />);
+    // The previous editor must be gone before the bridge re-enables input.
+    if (changed) flushSync(commit);
+    else commit();
+  };
+  const request = connect(token, state, render, mount);
   render(state);
 };

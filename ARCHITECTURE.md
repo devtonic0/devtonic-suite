@@ -60,6 +60,16 @@ Ordinary chat errors and stops retain one in-memory retry candidate. Retry reche
 
 `open_session` imports `devtonic.session.Session` from the matching Devtonic Agent fork. This is an in-process Python interface, not a subprocess or gateway API. The app can open without the adapter but cannot answer a prompt without a configured runtime. Provider credentials belong in the runtime profile, not in the project, GUI settings or chat. Project selection is a context boundary, not a filesystem sandbox.
 
+## Desktop worker chains
+
+`worker_chains.py` handles versioned desktop requests and the foreground `start_worker_chain` tool on the serialized owner. A native decision names the project, profile, fixed model and scope. `launch.py` starts the embedded adapter in an isolated interpreter; the launch spec and approval requests travel on anonymous pipes. The parent accepts only edit, command and output decisions for the original binding. The worker holds an installation lease, not a window’s saved workspace slot. It cannot launch another chain.
+
+`worker_store.py` uses a private project journal under the Suite profile and an OS lease. A pending run ID belongs to the initiating chat. Removing it and delivering its final message share a workspace snapshot. An abandoned lease yields an interrupted report, never a restart. Worker messages are excluded from model context and phone transcripts. The journal stores bounded public results, not a list of executable jobs.
+
+`worker_profile.py` gives running chains shared access to the selected profile. Changing Config, credentials or defaults requires exclusive access, including from a different project window. These leases do not block chat-specific model changes or reserve a workspace slot. Stage controls are tied to a specific run and revision; Stop targets the entire run.
+
+`worker_runner.py` uses fresh sessions in order and stops on failed tools or unusable handoffs. `worker_queue.py` runs only the approved selector with `--list` and `--next` through the existing command and output policy. It pins the selector file, checks assignment order, waits for an external gate and rejects regressions or skipped stages. The selector is project code, not a trusted verifier. Suite does not invoke the gate. A custom chain instead relies on the model’s completion marker.
+
 ## Local files
 
 `App.choose` validates the selected root before replacing the current project. Selection records a directory identity but does not list files. The editor lives in a resizable Tk `PanedWindow` or a separate `Toplevel`; hiding its pane does not destroy its buffer. `editor.Editor` has no session or prompt interface. It sends one listing, read or explicit save at a time to a thread. A per-window queue and `after` callback deliver the result to Tk. Leaving the project cancels the poll, so a late read cannot populate a new editor. Close and project changes wait for the user to retry after an in-flight save. A failed open, reload or save leaves the buffer intact. The app's close guard also holds queued turns during the discard decision.

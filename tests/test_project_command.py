@@ -241,6 +241,69 @@ class TestFixture(unittest.TestCase):
             self.assertEqual(self.requests, [])
             start.assert_not_called()
 
+    @unittest.skipUnless(shutil.which('node', path=project_command._PATH), 'needs system Node')
+    def test_exact_node_test_file_syntax_check_and_fixed_selector_in_an_isolated_project(self):
+        folder = self.root / 'scripts/chain'
+        folder.mkdir(parents=True)
+        # These are inert fixtures, not a dispatcher or an actual queue.
+        (folder / 'queue.test.mjs').write_text("import test from 'node:test'; test('fixture passed', () => {});\n")
+        (folder / 'queue.mjs').write_text("console.log('fixture ' + process.argv[2]);\n")
+        for command, output in [('node --test scripts/chain/queue.test.mjs', 'fixture passed'),
+                                ('node --check scripts/chain/queue.mjs', ''),
+                                ('node scripts/chain/queue.mjs --list', 'fixture --list'),
+                                ('node scripts/chain/queue.mjs --next', 'fixture --next')]:
+            with self.subTest(command=command):
+                self.requests.clear()
+                result = self.run_command(command)
+                self.assertTrue(result['ok'], result)
+                self.assertIn(output, result['output'])
+                self.assertEqual(self.kinds[-2:], ['terminal', 'output'])
+                self.assertEqual(json.loads(self.requests[-2][2])[1:], command.split()[1:])
+
+    def test_node_selector_does_not_enable_arbitrary_scripts_flags_globs_or_private_paths(self):
+        with patch('subprocess.Popen', side_effect=AssertionError) as start:
+            for args in ('--test .env.js', '--test ../other.test.js', '--test ./dir/test.js', '--test \\tmp\\a.js',
+                         '--test a.test.mjs;echo', '--test --eval', '--test test/*.test.js', '--check -f.js',
+                         '--test a.test.js\n', '--test /other.js', '--eval x', '--require a.js', 'script.js',
+                         'scripts/chain/driver.py --next', 'scripts/chain/queue.mjs --start',
+                         '--test scripts/chain/dispatcher.mjs', '--test scripts/chain/queue.mjs',
+                         'scripts/chain/queue.mjs --list && true', 'scripts/chain/queue.mjs --next\n'):
+                self.assertFalse(self.run_command('node ' + args)['ok'], args)
+            self.assertEqual(self.requests, [])
+            start.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('node', path=project_command._PATH), 'needs system Node')
+    def test_changed_script_or_symlink_cannot_cross_command_approval(self):
+        target = self.root / 'sample.test.js'
+        target.write_text('// original')
+        def replace(kind):
+            if kind == 'terminal':
+                target.write_text('// changed before execution')
+            return True
+        self.decide = replace
+        with patch('subprocess.Popen', side_effect=AssertionError) as start:
+            self.assertIn('changed', self.run_command('node --test sample.test.js')['error'].lower())
+            self.assertEqual(self.kinds, ['read', 'terminal'])
+            self.requests.clear()
+            target.unlink()
+            target.symlink_to(self.home / 'outside')
+            self.assertIn('error', self.run_command('node --test sample.test.js'))
+            self.assertFalse(self.requests)
+            start.assert_not_called()
+
+    def test_private_runtime_temp_does_not_prevent_commands_or_get_used_as_a_scratch_root(self):
+        self.write_case("print('safe fixture')\n")
+        private = self.home / '.suite'
+        private.mkdir()
+        # Use a disposable system-temp stand-in; no probing inside the excluded folder.
+        with patch.dict(os.environ, TMPDIR=str(private), TEMP=str(private), TMP=str(private)), \
+                patch.object(tempfile, 'tempdir', str(private)), \
+                patch('devtonic_suite.studio_git._SYSTEM_TEMP', self.home, create=True):
+            result = self.run_command()
+        self.assertTrue(result['ok'], result)
+        self.assertIn('safe fixture', result['output'])
+        self.assertEqual(list(private.iterdir()), [])
+
     def test_every_command_and_every_output_has_a_fresh_decision(self):
         self.write_case("from pathlib import Path\nPath('ran').touch()\nprint('unshared fixture')\n")
         marker = self.root / 'ran'

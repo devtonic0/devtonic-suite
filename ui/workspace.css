@@ -36,6 +36,10 @@ a { color:var(--accent); text-underline-offset:3px }
 .rail kbd, .rail b { font:500 10px Inter; padding:3px 5px; border:1px solid var(--border2); border-radius:4px }
 .rail b { background:var(--press); color:white }
 .rail h2 { font-size:10px; font-weight:600; letter-spacing:.09em; color:var(--dim); margin:17px 10px 5px; text-transform:uppercase }
+.rail h2.group-heading { margin:9px 0 1px }
+.rail .group-heading button { justify-content:space-between; text-transform:inherit; letter-spacing:inherit; padding-block:6px }
+.rail .group-heading svg { width:14px; height:14px }
+.rail .group-heading [aria-expanded=false] svg { transform:rotate(-90deg) }
 .rail footer { border-top:1px solid var(--border); padding-top:6px }
 .rail footer>.footer-row > button:last-child { width:auto }
 .rail.compact { width:58px }
@@ -45,6 +49,8 @@ a { color:var(--accent); text-underline-offset:3px }
 .compact button:not(dialog button) { justify-content:center; margin:0 }
 .compact footer>.footer-row { flex-direction:column; gap:0 }
 .compact section { border-top:1px solid var(--border); padding:5px 0 }
+.rail.compact h2.group-heading { display:block; margin:0 }
+.rail.compact .group-heading span { display:none }
 .compact b { position:absolute; left:32px }
 .finder { width:min(520px,90vw); padding:0; border:1px solid var(--border2); background:var(--panel); color:var(--text); border-radius:15px; box-shadow:0 24px 90px #0005 }
 .finder::backdrop { background:#06081180; backdrop-filter:blur(3px) }

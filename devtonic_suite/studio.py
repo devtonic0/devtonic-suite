@@ -1,4 +1,5 @@
 """Small, versioned message boundary shared by the native frame and offline UI."""
+from contextlib import nullcontext
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
-from . import browser, electron_history, mission, preferences, project_env, workspace_state
+from . import browser, electron_history, mission, preferences, project_env, worker_profile, worker_store, workspace_state
 from .access_controls import valid_request as access_request
 from .desktop_actions import valid_action
 from .local_models import valid_request as local_request
@@ -62,6 +63,7 @@ def decode(raw, token):
                 or not (valid_request(data['name'], data['args'])
                         or _google_request(data['name'], data['args'])
                         or access_request(data['name'], data['args'])
+                        or worker_store.valid_request(data['name'], data['args'])
                         or workspace_state.valid_request(data['name'], data['args'])
                         or preferences.valid_request(data['name'], data['args'])
                         or browser.valid_request(data['name'], data['args'])
@@ -94,8 +96,9 @@ def public_error(exc):
 
 class Studio:
     """One owner, one queue. Project roots are only supplied by the native picker."""
-    def __init__(self, chat=None, *, agent='', setup=None, confirm_history=None, store=None):
+    def __init__(self, chat=None, *, agent='', setup=None, confirm_history=None, store=None, chains=None):
         self.chat = chat or ChatController()
+        self.chains = chains
         self.store = store
         self.saving = False
         self.warning = ''
@@ -118,6 +121,9 @@ class Studio:
         self.insights = InsightsController(project)
         self.history = electron_history.ElectronHistory(project, self.confirm_history)
         self.review = ReviewController()
+        if self.chains:
+            self.chains.bind(project)
+            self.chains.poll(self, force=True)
 
     def state(self):
         return {'project': self.project.root.name if self.project else '', 'epoch': self.epoch,
@@ -125,6 +131,7 @@ class Studio:
                               'view': self.view.copy()},
                 'setup': self.setup.state() if self.setup else None,
                 'config': self.config.state() if self.config else None,
+                'workers': self.chains.state if self.chains else None,
                 'agent': self.agent, 'chat': self.chat.state(), 'review': self.review.state(self.chat)}
 
     def _check_route(self, provider):
@@ -240,6 +247,8 @@ class Studio:
             raise ProjectError(self.warning)
 
     def close(self):
+        if self.chains:
+            self.chains.bind(None)
         self._save()
         if self.store:
             self.store.close()
@@ -318,11 +327,21 @@ class Studio:
                 self.chat.handle('chat.' + name, args)
         self._save()
 
+    def _profile_change(self):
+        return worker_profile.profile_access(changing=True) if self.chains else nullcontext()
+
     def handle(self, epoch, name, args):
         self.check_epoch(epoch)
         if self.store and workspace_state.valid_request(name, args):
             return self._workspace(name, args)
         locked = self.review.state(self.chat)['locked']
+        if self.chains and worker_store.valid_request(name, args):
+            if name in ('workers.start', 'workers.queue'):
+                self.chat.check_scope(args['id'], args['version'])
+                if (args['provider'], args['model']) != (self.chat.provider, self.chat.model):
+                    raise ProjectError('The worker destination changed. Check the current model.')
+                return self.chains.start(self, args.get('steps'))
+            return self.chains.control(self, args['run'], name.split('.')[1], args.get('revision'))
         if name == 'env.list' and project_env.valid_request(name, args):
             if not self.project:
                 raise ProjectError('Open a project folder first.')
@@ -335,11 +354,15 @@ class Studio:
                 return self.config.read()
             if self.chat.blocked or locked:
                 raise ProjectError('Finish the current turn, queue or review before saving Config.')
-            saved = self.config.save(args)
+            with self._profile_change():
+                saved = self.config.save(args)
             self.chat.configure(self.config.runtime())
             return saved
         if self.setup and name.startswith('setup.'):
-            result = self.setup.handle(name, args, self.chat, locked)
+            if name not in ('setup.save', 'setup.skip', 'setup.key', 'setup.codex'):
+                return self.setup.handle(name, args, self.chat, locked)
+            with self._profile_change():
+                result = self.setup.handle(name, args, self.chat, locked)
             if name == 'setup.save':
                 self._save()
             return result
@@ -382,6 +405,8 @@ class Studio:
         was_busy = self.chat.workspace.busy
         turn = self.chat.turn
         changed = self.chat.tick()
+        if self.chains and self.chains.poll(self):
+            changed = True
         if was_busy and (not self.chat.workspace.busy or turn != self.chat.turn):
             self._save()
         if self.chat.review_result is not None:

@@ -118,6 +118,7 @@ def probe(payload):
     rounds = []
     access_rounds = []
     decisions = []
+    worker_prompts = []
 
     class QueuedTurn(helpers['Loopback']):
         def do_POST(self):
@@ -153,7 +154,8 @@ def probe(payload):
             followup = index >= 3
             expected = ['Update the greeting.'] + (['Read again.'] if followup else [])
             if (users != expected or body['model'] != helpers['MODEL'] or index > 4 or set(tools) != {
-                    'list_files', 'search_files', 'read_file', 'edit_file', 'write_file', 'terminal'}):
+                    'list_files', 'search_files', 'read_file', 'edit_file', 'write_file', 'terminal',
+                    'start_worker_chain'}):
                 return self.send_error(400, 'Wrong project tools, conversation or model')
             results = [json.loads(m['content']) for m in body['messages'] if m['role'] == 'tool']
             if (len(results) != (index - 3 if followup else index)
@@ -208,7 +210,13 @@ def probe(payload):
         updates = offline_updates(payload)
         updates.start()
         window = Desktop(payload, project=project, updates=updates)
+        window.worker.studio.chains.spawn = Mock(side_effect=AssertionError('No worker launches in smoke tests'))
+
         def decide(title, description, label, *, always=None):
+            if title == 'Start this worker chain?':
+                worker_prompts.append(always is None and 'scripts/chain/queue.mjs' in description
+                                      and str(project) in description and helpers['MODEL'] in description)
+                return False
             index = len(decisions)
             if (always != 'Always allow' or str(project) not in description or helpers['MODEL'] not in description
                     or index > 2 or label != ('Apply this change' if index == 1 else 'Allow reads this turn')
@@ -272,6 +280,8 @@ def probe(payload):
             raise RuntimeError(f'Installed webview failed: {results[-3:]} ({len(server.requests)} requests)')
         if updates.action('status')['enabled']:
             raise RuntimeError('Unable to turn off updates from Settings')
+        if worker_prompts != [True] or window.worker.studio.chains.spawn.called:
+            raise RuntimeError('Expected exactly one declined queue prompt and no dispatch')
         saved = json.loads(tracker.read_text(encoding='utf-8'))
         if (saved['todos'][0]['text'] != 'Check the installed build' or saved['notes'] != 'Shared note'
                 or saved['phases'] != [{'name': 'Ship', 'id': 'stable', 'status': 'done'}]

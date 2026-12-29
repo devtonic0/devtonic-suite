@@ -43,6 +43,7 @@ class _Chat:
     requests: list = field(default_factory=list)
     activity: list = field(default_factory=list)
     restored: list = field(default_factory=list)
+    workers: list = field(default_factory=list)
 
     def append(self, who, text):
         self.messages.append({'who': who, 'text': text})
@@ -70,9 +71,10 @@ def _retire(workspace):
 
 
 class ChatController:
-    def __init__(self, factory=open_session, *, approve=None):
+    def __init__(self, factory=open_session, *, approve=None, launch_chain=None):
         self._factory = factory
         self.approve = approve
+        self.launch_chain = launch_chain
         self._missing = factory is open_session and agent_missing()
         self._closed = False
         self._version = 0
@@ -126,15 +128,19 @@ class ChatController:
             'turn': self.turn, 'elapsed': chat.elapsed, 'status': chat.status,
             'busy': ws.busy, 'stopping': ws.stopping, 'reviewing': ws.reviewing,
             'paused': ws.paused, 'pending': list(ws.pending),
+            'pendingWorkers': bool(chat.workers),
             'canStop': ws.can_stop, 'canRetry': ws.can_retry,
             'messages': [message.copy() for message in chat.messages],
         }
 
     def snapshot(self):
-        return {'active': self.active, 'items': [
+        items = [
             {'id': c.id, 'name': c.name, 'provider': c.provider, 'model': c.model,
              'turn': c.turn, 'ask': c.workspace.project_access,
-             'messages': workspace_state.messages_for_disk(c.messages)} for c in self._chats]}
+             'workers': list(c.workers),
+             'messages': workspace_state.messages_for_disk(c.messages)} for c in self._chats]
+        workspace_state.check_workers(items)
+        return {'active': self.active, 'items': items}
 
     def restore(self, saved):
         # Called only after reset_project and validation of a profile-local snapshot.
@@ -149,9 +155,33 @@ class ChatController:
             self._serial = max(self._serial, chat.id)
             chat.workspace.project_access &= row['ask']
             chat.messages = row['messages']
+            chat.workers = row.get('workers', [])
             if self.approve:
                 chat.restored = workspace_state.context_for(chat)
         self._chat = next(c for c in self._chats if c.id == saved['active'])
+
+    def worker_started(self, run, count):
+        self._chat.workers.append(run)
+        label = f'{count} background stage{"s" if count != 1 else ""}' if count else 'the project queue reader'
+        self._chat.messages.append(dict(who='worker', run=run, status='starting',
+                                        text=f'Dispatched {label}. The result will appear in this chat.'))
+        # A direct launch consumes its idle revision, but a model request must
+        # not invalidate edits to the foreground prompt queue.
+        if not self.workspace.busy:
+            self._version += 1
+
+    def pending_workers(self):
+        # Delivery removes IDs, so iterate a snapshot across all conversations.
+        return [run for chat in self._chats for run in chat.workers]
+
+    def worker_finished(self, run, status, text):
+        for chat in self._chats:
+            if run in chat.workers:
+                chat.workers.remove(run)
+                chat.messages.append(dict(who='worker', run=run, status=status, text=text))
+                self._files_version += 1
+                return True
+        return False
 
     def _resume_context(self):
         self._require_idle()
@@ -180,6 +210,7 @@ class ChatController:
         name = f'Chat {self._number} · {strftime("%X")}'
         self._chat = _Chat(self._serial, name, Workspace(self._factory), provider, model)
         self._chat.workspace.options = self.options
+        self._chat.workspace.launch_chain = self.launch_chain
         if self.project and self.approve:
             self._chat.workspace.project = self.project
             self._chat.workspace.approve = self._approve

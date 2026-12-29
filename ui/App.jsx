@@ -13,6 +13,7 @@ import { Calendar, Gmail } from './GoogleWorkspace.jsx';
 import Secrets from './Secrets.jsx';
 import Config from './Config.jsx';
 import Tasks from './Tasks.jsx';
+import Workers, { activeWorker } from './Workers.jsx';
 import { useWorkspaceScale } from './WorkspaceSettings.jsx';
 import Chat, { Agents, ModelSettings } from './Chat.jsx';
 import Code from './Code.jsx';
@@ -42,11 +43,11 @@ function GuardedLabel({ id, label }) {
 }
 
 const TABS = {};
-const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar'];
+const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar', 'workers'];
 for (const [id, label, Component] of [
   ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
   ['plan', 'Tasks', Tasks], ['browser', 'Browser', Browser], ['config', 'Config', Config], ['secrets', 'Secrets', Secrets],
-  ['mission', 'Mission', Mission], ['history', 'History', History],
+  ['mission', 'Mission', Mission], ['history', 'History', History], ['workers', 'Workers', Workers],
   ['workspaces', 'Workspaces', Workspaces], ['gmail', 'Gmail', Gmail], ['calendar', 'Google Calendar', Calendar],
   ['git', 'Git', Git], ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
   ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],
@@ -105,6 +106,7 @@ export default function App({ state, request }) {
   const [notice, setNotice] = useState(state.workspace.warning);
   const [draft, setDraft] = useState(() => state.workspace.view.drafts?.[state.chat.id] || '');
   const [file, setFile] = useState(null);
+  const [workerId, setWorkerId] = useState(null);
   const [configPage, setConfigPage] = useState('chat');
   useLayoutEffect(() => { document.documentElement.dataset.skin = state.config?.['display.skin'] || 'default'; },
     [state.config?.['display.skin']]);
@@ -168,6 +170,11 @@ export default function App({ state, request }) {
     }
     if (key === 'chat') requestAnimationFrame(() => window.dispatchEvent(new Event('studio:focus-chat')));
   }, []);
+
+  const openWorker = useCallback(id => {
+    setWorkerId(id || null);
+    openTab('workers');
+  }, [openTab]);
 
   const codeAction = useCallback(suffix => {
     openTab('code');
@@ -236,10 +243,11 @@ export default function App({ state, request }) {
   const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
   return <StudioContext.Provider value={{ state, call, act, confirm, pick, access, notify: setNotice, open: openTab,
     draft, setDraft, saveView, mission, history, note: mission.note, setNote: mission.setNote,
-    file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting,
+    file, setFile, workerId, openWorker, theme, toggleTheme, dirty, markDirty, writing, markWriting,
     closeGuarded, configPage, setConfigPage, resetLayout, visible: active }}>
     <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
+        working={activeWorker(state.workers?.runs[0])}
         theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick, newWindow,
           routing: () => { setConfigPage('auto'); openTab('config'); },
           terminal: () => act('ui.terminal'), reveal: () => act('ui.reveal'),

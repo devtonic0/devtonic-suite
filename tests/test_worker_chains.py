@@ -1,0 +1,725 @@
+"""Only temporary Suite profiles, no external scripts, accounts or network."""
+import json
+from io import BytesIO
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import monotonic, sleep
+import unittest
+from unittest.mock import Mock, patch
+
+from devtonic_suite import home, studio, workspace_store
+from devtonic_suite.project import Project, ProjectError
+from devtonic_suite.studio_chat import ChatController
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.user = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=self.user))
+        keep = {k: os.environ[k] for k in ('SYSTEMROOT', 'PATH', 'TMPDIR', 'TEMP', 'TMP') if k in os.environ}
+        self.enterContext(patch.dict(os.environ, keep, clear=True))
+        self.enterContext(patch.object(home, '_bound', None))
+        self.folder = home.initialize()
+        home.save('custom', 'demo', 'http://127.0.0.1:12345/v1')
+        self.root = self.user / 'Sample project'
+        self.root.mkdir()
+        self.project = Project(self.root)
+        self.steps = ['Inspect the test', 'Implement the change', 'Check the result']
+        self.launches = []
+
+    def journal(self, project=None):
+        from devtonic_suite.worker_store import WorkerStore
+        return WorkerStore(project or self.project)
+
+    def create(self, store):
+        return store.reserve('custom', 'demo', self.steps)
+
+    def test_bridge_accepts_only_scoped_starts_and_exact_run_controls(self):
+        def decode(name, **args):
+            return studio.decode(json.dumps(dict(token='t', id=1, epoch=1, name=name, args=args)), 't')
+        args = dict(id=2, version=0, provider='custom', model='demo', steps=self.steps)
+        self.assertIsNotNone(decode('workers.start', **args))
+        for key in ['root', 'command', 'script', 'full', 'modelPath', 'pid']:
+            self.assertIsNone(decode('workers.start', **args, **{key: 'x'}))
+        run = 'ab' * 16
+        for name in ['stop', 'pause', 'resume']:
+            fields = {} if name == 'stop' else {'revision': 1}
+            self.assertIsNotNone(decode('workers.' + name, run=run, **fields))
+            self.assertIsNone(decode('workers.' + name, run=run, stage=2, **fields))
+            for bad in ['../', '', '12', 1, True, 'a' * 33]:
+                self.assertIsNone(decode('workers.' + name, run=bad, **fields))
+        self.assertIsNone(decode('workers.stop', run=run, revision=1))
+        for name in ('workers.pause', 'workers.resume'):
+            self.assertIsNone(decode(name, run=run))
+            for bad in (True, False, None, '1', 1.0, -1, 2**53):
+                self.assertIsNone(decode(name, run=run, revision=bad))
+        self.assertIsNone(decode('workers.kill', run='a' * 32))
+
+    def test_single_owner_stage_handoffs_and_stale_stop(self):
+        store = self.journal()
+        run = self.create(store)
+        other = self.journal()
+        with self.assertRaises(ProjectError):
+            self.create(other)
+        with store.claim(run):
+            self.assertEqual(other.rows()[0]['status'], 'running')
+            with self.assertRaises(ProjectError), other.claim(run):
+                self.fail('second runner admitted')
+            store.progress(run, 'Read a file…', ['src/app.py'])
+            other.control(run, 'pause', other.rows()[0]['revision'])
+            self.assertEqual(store.complete_step(run, 'Found cause'), 'paused')
+            row, = other.rows()
+            self.assertEqual(row['results'], ['Found cause'])
+            self.assertEqual(row['files'], ['src/app.py'])
+            self.assertEqual(row['labels'], self.steps)
+            other.control(run, 'resume', row['revision'])
+            self.assertEqual(store.complete_step(run, 'Applied fix'), 'running')
+            self.assertEqual(store.complete_step(run, 'Tests passed'), 'done')
+        next_run = self.create(other)
+        self.assertNotEqual(next_run, run)
+        with self.assertRaises(ProjectError):
+            store.control(run, 'stop')
+        store.control(next_run, 'stop')
+        with self.assertRaises(ProjectError), other.claim(next_run):
+            self.fail('cancelled launch admitted')
+        self.assertEqual([r['status'] for r in store.rows()], ['stopped', 'done'])
+
+    def test_control_revision_survives_activity_but_not_a_handoff_or_pause_cycle(self):
+        store, other = self.journal(), self.journal()
+        run = self.create(store)
+        def revision():
+            return other.rows()[0]['revision']
+        initial = revision()
+        self.assertIs(type(initial), int)
+        with store.claim(run):
+            first = revision()
+            self.assertGreater(first, initial)
+            with self.assertRaises(ProjectError):
+                other.control(run, 'pause')
+            for bad in (True, float(first), str(first), initial):
+                with self.assertRaises(ProjectError):
+                    other.control(run, 'pause', bad)
+            self.assertEqual(store.complete_step(run, 'First result'), 'running')
+            second = revision()
+            self.assertGreater(second, first)
+            with self.assertRaises(ProjectError):
+                other.control(run, 'pause', first)
+            store.progress(run, 'Reading…', ['file.py'])
+            store.progress(run, 'Checking…', [])
+            self.assertEqual(revision(), second)
+            other.control(run, 'pause', second)
+            pausing = revision()
+            self.assertGreater(pausing, second)
+            other.control(run, 'resume', pausing)
+            again = revision()
+            self.assertGreater(again, pausing)
+            with self.assertRaises(ProjectError):
+                other.control(run, 'pause', second)
+            other.control(run, 'pause', again)
+            cancelling = revision()
+            with self.assertRaises(ProjectError):
+                other.control(run, 'resume', pausing)
+            self.assertEqual(store.complete_step(run, 'Second result'), 'paused')
+            with self.assertRaises(ProjectError):
+                other.control(run, 'resume', cancelling)
+            self.assertEqual(other.rows()[0]['status'], 'paused')
+            other.control(run, 'resume', revision())
+            self.assertEqual(store.complete_step(run, 'Last result'), 'done')
+
+    def test_a_repeated_gate_requires_a_fresh_recheck_even_on_the_same_stage(self):
+        store, other = self.journal(), self.journal()
+        run = store.reserve('custom', 'demo', ['Read the project queue'])
+        with store.claim(run):
+            before = other.rows()[0]['revision']
+            store.queue_labels(run, self.steps)
+            self.assertGreater(other.rows()[0]['revision'], before)
+            store.wait_for_gate(run)
+            gate = other.rows()[0]['revision']
+            other.control(run, 'resume', gate)
+            store.wait_for_gate(run)
+            for args in ((), (gate,)):
+                with self.assertRaises(ProjectError):
+                    other.control(run, 'resume', *args)
+            row, = other.rows()
+            self.assertEqual(row['status'], 'gate')
+            self.assertGreater(row['revision'], gate)
+            other.control(run, 'resume', row['revision'])
+            self.assertEqual(store.rows()[0]['status'], 'running')
+
+    def test_cancel_beats_late_answer_and_lost_lease_never_relaunches(self):
+        store = self.journal()
+        run = self.create(store)
+        with store.claim(run):
+            store.control(run, 'stop')
+            self.assertEqual(store.complete_step(run, 'stale result'), 'stopped')
+        self.assertNotIn('stale result', repr(store.rows()))
+        second = self.create(store)
+        with store.claim(second):
+            pass  # Process died before filing a report.
+        self.assertEqual(self.journal().rows()[0]['status'], 'interrupted')
+        with self.assertRaises(ProjectError), store.claim(second):
+            self.fail('replayed a stale receipt')
+
+    def test_startup_timeout_not_running_forever(self):
+        store = self.journal()
+        run = self.create(store)
+        initial, = store.rows()
+        self.assertEqual(initial['status'], 'starting')
+        with patch('devtonic_suite.worker_store.time', return_value=initial['started'] + 120):
+            expired, = store.rows()
+            self.assertEqual(expired['status'], 'interrupted')
+            self.assertGreater(expired['revision'], initial['revision'])
+        with self.assertRaises(ProjectError), store.claim(run):
+            self.fail('late worker started')
+
+    def test_no_other_project_or_new_folder_at_same_path_can_steer_a_run(self):
+        store = self.journal()
+        run = self.create(store)
+        other = self.user / 'Second'
+        other.mkdir()
+        with self.assertRaises(ProjectError):
+            self.journal(Project(other)).control(run, 'stop')
+        self.root.rename(self.user / 'former')
+        self.root.mkdir()
+        self.assertEqual(self.journal(Project(self.root)).rows(), [])
+        with self.assertRaises(ProjectError):
+            store.rows()
+
+    def test_same_folder_under_another_spelling_shares_journal_and_lease(self):
+        store = self.journal()
+        run = self.create(store)
+        with store.claim(run):
+            # A case-only rename also exercises this on case-sensitive filesystems.
+            alias = self.root.rename(self.user / 'Renaming').rename(self.root.with_name(self.root.name.swapcase()))
+            other = self.journal(Project(alias))
+            self.assertEqual(other.identity, store.identity)
+            self.assertEqual([(r['id'], r['status']) for r in other.rows()], [(run, 'running')])
+            with self.assertRaisesRegex(ProjectError, 'already active'):
+                self.create(other)
+        self.assertEqual(other.rows()[0]['status'], 'interrupted')
+
+    def test_private_profiles_do_not_share_worker_records_or_controls(self):
+        store = self.journal()
+        run = self.create(store)
+        home.open_profile('second', True, lambda name: True)
+        with patch.dict(os.environ, {'DEVTONIC_SUITE_PROFILE': 'second'}), patch.object(home, '_bound', None):
+            home.initialize()
+            other = self.journal()
+            self.assertEqual(other.rows(), [])
+            with self.assertRaises(ProjectError):
+                other.control(run, 'stop')
+            with self.assertRaises(ProjectError):
+                store.rows()
+            self.assertNotEqual(self.create(other), run)
+        self.assertEqual(store.rows()[0]['status'], 'starting')
+
+    def test_pre_release_path_key_cannot_be_bypassed_by_changing_case(self):
+        store = self.journal()
+        self.create(store)
+        file, = (self.folder / 'workers').glob('*.json')
+        data = json.loads(file.read_text(encoding='utf-8'))
+        data['runs'][0].pop('revision', None)
+        data['project'] = store._key({'path': str(self.root), 'identity': store.identity})
+        file.write_text(json.dumps(data), encoding='utf-8')
+        legacy = file.rename(file.with_name(data['project'] + '.json'))
+        alias = self.root.rename(self.user / 'Renaming').rename(self.root.with_name(self.root.name.swapcase()))
+        other = self.journal(Project(alias))
+        with self.assertRaisesRegex(ProjectError, 'older|legacy'):
+            other.rows()
+        with self.assertRaisesRegex(ProjectError, 'older|legacy'):
+            self.create(other)
+        desk = self.desk(choose=False)
+        desk.choose(alias)
+        self.assertIn('archive', desk.state()['workers']['error'])
+        with self.assertRaisesRegex(ProjectError, 'archive'):
+            self.start(desk)
+        desk.chains.confirm.assert_not_called()
+        self.assertFalse(self.launches)
+        self.assertEqual(list(legacy.parent.glob('*.json')), [legacy])
+        self.assertEqual(json.loads(legacy.read_text(encoding='utf-8')), data)
+
+    def test_malformed_stored_revision_is_not_reset_or_coerced(self):
+        store = self.journal()
+        self.create(store)
+        file, = (self.folder / 'workers').glob('*.json')
+        data = json.loads(file.read_text(encoding='utf-8'))
+        for bad in (True, '1', 1.0, -1, 2**53, None):
+            data['runs'][0]['revision'] = bad
+            file.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaises(ProjectError):
+                store.rows()
+
+    def test_invalid_private_and_unbounded_steps_refused_before_reserving(self):
+        store = self.journal()
+        for steps in ([], ['x'] * 33, [' '], [1], 'look', ['A' * 4001], ['X\x00'], ['password=example'], ['x\u202ey']):
+            with self.subTest(steps=str(steps)[:40]), self.assertRaises(ProjectError):
+                store.reserve('custom', 'demo', steps)
+        self.assertEqual(store.rows(), [])
+
+    def test_29_stage_approval_envelope_no_process_or_agent(self):
+        self.steps = [f'Fixture stage {i}' for i in range(1, 30)]
+        app = self.desk(allow=False)
+        with patch('subprocess.Popen', side_effect=AssertionError) as popen:
+            with self.assertRaisesRegex(ProjectError, 'declined'):
+                self.start(app)
+            self.assertIn('29. Fixture stage 29', app.chains.confirm.call_args.args[0])
+            app.chains.spawn.assert_not_called()
+            popen.assert_not_called()
+
+    def test_installed_launcher_binds_route_and_uses_private_pipes_not_project_commands(self):
+        from devtonic_suite import worker_chains, worker_runner
+        chains = worker_chains.Chains(self.user, Mock(), Mock(return_value=True))
+        chains.bind(self.project)
+        store = chains.store
+        run = self.create(store)
+        requests = [json.dumps(['terminal', 'test?', '[]']), json.dumps(['edit', 'edit?', 'diff'])]
+        child = Mock()
+        class Capture(BytesIO):
+            def close(self):
+                self.recorded = self.getvalue()
+                super().close()
+        child.stdin = Capture()
+        child.stdout = BytesIO(('\n'.join(requests) + '\n').encode())
+        def switch(*args):
+            if args[4] == 'edit':
+                chains.bind(None)
+            return True
+        chains.approve.side_effect = switch
+        with (patch('subprocess.Popen', return_value=child) as popen,
+              patch.object(worker_chains, 'Thread') as thread,
+              patch.dict(os.environ, {'OTHER_PROFILE_SETTING': 'never forward'})):
+            chains.spawn(store, run, 'custom', 'demo', self.steps, revision=home.revision())
+            argv, = popen.call_args.args
+            self.assertEqual(argv, [sys.executable, '-I', '-B', self.user / 'launch.py', '--worker-chain'])
+            opts = popen.call_args.kwargs
+            self.assertEqual(opts['cwd'], self.user)
+            self.assertNotIn('OTHER_PROFILE_SETTING', opts['env'])
+            self.assertNotIn('HERMES_HOME', opts['env'])
+            self.assertNotIn(self.steps[0], repr(opts))
+            thread.call_args.kwargs['target']()  # Fake child streams only.
+        raw, first, second = child.stdin.recorded.splitlines()
+        self.assertEqual((first, second), (b'yes', b'no'))
+        job = json.loads(raw)
+        self.assertEqual(job['steps'], self.steps)
+        self.assertEqual(job['identity'], store.identity)
+        self.assertEqual(job['route'], ['custom', 'demo'])
+        self.assertEqual(job['revision'], list(home.revision()[1]))
+        self.assertEqual(store.rows()[0]['status'], 'failed')  # No actual runner claimed it.
+        with patch.object(worker_runner, 'execute') as dispatch:
+            worker_runner.request(BytesIO(raw + b'\n'), BytesIO())
+            dispatch.assert_not_called()  # A terminal receipt is never reusable.
+            job['run'] = self.create(store)
+            output = BytesIO()
+            worker_runner.request(BytesIO(json.dumps(job).encode() + b'\nyes\n'), output)
+            dispatch.assert_called_once()
+            self.assertEqual(dispatch.call_args.kwargs, {'route': ['custom', 'demo']})
+            self.assertEqual(dispatch.call_args.args[1:3], (job['run'], self.steps))
+            decide = dispatch.call_args.args[3]
+            self.assertTrue(decide('read', 'read?', ''))
+            self.assertTrue(decide('terminal', 'test?', '[]'))
+            self.assertFalse(decide('edit', 'edit?', 'diff'))  # Broken pipe does not imply approval.
+            self.assertEqual([json.loads(s)[0] for s in output.getvalue().splitlines()], ['terminal', 'edit'])
+
+    def test_approval_destination_is_not_loaded_from_a_mutable_journal(self):
+        from devtonic_suite.worker_runner import execute
+        store = self.journal()
+        run = self.create(store)
+        file, = (self.folder / 'workers').glob('*.json')
+        data = json.loads(file.read_text(encoding='utf-8'))
+        data['runs'][0]['model'] = 'different'
+        file.write_text(json.dumps(data), encoding='utf-8')
+        session = Mock(side_effect=AssertionError)
+        execute(store, run, self.steps, Mock(), workspace=session, route=['custom', 'demo'])
+        session.assert_not_called()
+        self.assertEqual(store.rows()[0]['status'], 'failed')
+
+    def test_model_requests_must_match_a_live_local_turn_and_resolved_route(self):
+        app = self.desk(allow=False)
+        ws = app.chat.workspace
+        ws.busy = True
+        ws.actual_model = 'actual'
+        try:
+            with self.assertRaises(ProjectError):
+                app.chains.start(app, self.steps, plan=Mock())
+            ws.phone_turn = True
+            with self.assertRaises(ProjectError):
+                app.chains.start(app, self.steps, plan=ws.plan)
+            app.chains.confirm.assert_not_called()
+            ws.phone_turn = False
+            with self.assertRaisesRegex(ProjectError, 'declined'):
+                app.chains.start(app, self.steps, plan=ws.plan)
+            self.assertIn('custom · actual', app.chains.confirm.call_args.args[0])
+            self.assertFalse(self.launches)
+        finally:
+            ws.busy = False
+
+    def test_saved_queue_fixture_covers_all_29_rows_without_a_selector_or_session(self):
+        from devtonic_suite.worker_queue import selection
+        titles = [f'{i:02d}-sample: Fixture {i}' for i in range(1, 30)]
+        text = '0/29 gated\nblocked  ' + '\nwaiting  '.join(titles)
+        self.assertEqual(selection(text), (0, titles))
+
+    def test_saved_queue_requires_explicit_native_consent_before_even_selecting(self):
+        app = self.desk(allow=False)
+        state = app.chat.state()
+        args = {k: state[k] for k in ('id', 'version', 'provider', 'model')}
+        with patch('subprocess.Popen', side_effect=AssertionError) as popen:
+            with self.assertRaisesRegex(ProjectError, 'declined'):
+                app.handle(app.epoch, 'workers.queue', args)
+            self.assertIn('scripts/chain/queue.mjs', app.chains.confirm.call_args.args[0])
+            self.assertIn('gate', app.chains.confirm.call_args.args[0])
+            with self.assertRaises(ProjectError):
+                app.handle(app.epoch, 'workers.queue', {**args, 'path': 'scripts/chain/driver.py'})
+            self.assertFalse(self.launches)
+            popen.assert_not_called()
+        self.assertEqual(self.journal().rows(), [])
+
+    def test_selector_accepts_only_one_contiguous_gated_prefix_and_current_assignment(self):
+        from devtonic_suite.worker_queue import selection, assignment
+        listing = '0/3 gated\nblocked  01-first: First\nwaiting  02-next: Next\nwaiting  03-last: Last\n'
+        count, labels = selection(listing)
+        self.assertEqual((count, labels), (0, ['01-first: First', '02-next: Next', '03-last: Last']))
+        self.assertEqual(selection(listing.replace('0/3', '1/3').replace('blocked', 'passed')
+                                   .replace('waiting', 'partial', 1)), (1, labels))
+        for wrong in ('', listing.replace('0/3', '2/3'), listing.replace('waiting', 'passed'),
+                      listing.replace('02-next', '03-last'), listing.replace('0/3', '0/999'),
+                      listing.replace('blocked', 'waiting'), listing.replace('First', 'password=fixture')):
+            with self.assertRaises(ProjectError):
+                selection(wrong)
+        good = 'Scope\n\n## 01-first: First\n\nOnly this task.'
+        self.assertEqual(assignment(good, labels[0]), good)
+        for wrong in (good.replace('01-first', '02-next'), good + '\n## 02-next: Next', 'no task'):
+            with self.assertRaises(ProjectError):
+                assignment(wrong, labels[0])
+
+    def test_selector_never_credits_a_model_answer_or_skips_a_gate(self):
+        from devtonic_suite.worker_queue import QueueCursor
+        initial = '0/2 gated\nblocked  01-first: First\nwaiting  02-next: Next'
+        passed = '1/2 gated\npassed  01-first: First\nnot started  02-next: Next'
+        get = Mock(side_effect=[initial, '## 01-first: First\nDo one thing.', initial, passed,
+                                '## 02-next: Next\nDo another.', initial])
+        cursor = QueueCursor(get)
+        self.assertEqual(cursor.remaining, ['01-first: First', '02-next: Next'])
+        self.assertIn('01-first', cursor.next())
+        self.assertFalse(cursor.advance())
+        with self.assertRaises(ProjectError):
+            cursor.next()
+        self.assertTrue(cursor.advance())
+        self.assertIn('02-next', cursor.next())
+        with self.assertRaises(ProjectError):
+            cursor.advance()
+        self.assertEqual([c.args[0] for c in get.call_args_list],
+                         ['--list', '--next', '--list', '--list', '--next', '--list'])
+
+    def queue_fixture(self, responses, on_wait=None, approve=True):
+        from devtonic_suite import worker_runner
+        store = self.journal()
+        run = store.reserve('custom', 'demo', ['Read the project queue'])
+        path = self.root / 'scripts/chain/queue.mjs'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('// inert file', encoding='utf-8')
+        commands, prompts, requests = [], [], []
+        def command(project, cmd, ask, stopped, *, consent_read):
+            consent_read()
+            ask('terminal', cmd, 'argv')
+            commands.append(cmd)
+            return 0, responses[len(commands) - 1]
+        def permission(kind, *args):
+            requests.append(kind)
+            return approve
+        def stage(store, run, row, prompt, config, approve, ws):
+            prompts.append(prompt)
+            return 'Ready for verification'
+        def wait(seconds):
+            row = store.rows()[0]
+            if not on_wait or row['status'] != 'gate':
+                raise AssertionError('Unexpected wait')
+            on_wait(store, row)
+        redactor = Mock(redact_sensitive_text=lambda t, **kw: t.replace('private marker', '***'))
+        with (patch.dict(sys.modules, {'agent.redact': redactor}),
+              patch('devtonic_suite.project_command.run', side_effect=command),
+              patch.object(worker_runner, '_stage', side_effect=stage),
+              patch.object(worker_runner, 'sleep', side_effect=wait),
+              patch('subprocess.Popen', side_effect=AssertionError) as popen):
+            worker_runner.execute(store, run, None, permission, route=['custom', 'demo'], workspace=Mock)
+            popen.assert_not_called()
+        return store.rows()[0], prompts, commands, requests
+
+    def test_saved_selector_handoff_pauses_for_receipt_then_rechecks_before_dispatch(self):
+        first = '0/2 gated\nblocked  01-one: One\nwaiting  02-two: Two'
+        pending = first.replace('blocked', 'needs gate')
+        passed = '1/2 gated\npassed  01-one: One\nnot started  02-two: Two'
+        done = '2/2 gated\npassed  01-one: One\npassed  02-two: Two'
+        pauses = []
+        def recheck(store, row):
+            pauses.append(row['results'])
+            store.control(row['id'], 'resume', row['revision'])
+        row, prompts, commands, requests = self.queue_fixture(
+            [first, '## 01-one: One\nScope A', pending, passed, '## 02-two: Two\nScope B', done], recheck)
+        self.assertEqual(pauses, [[]])
+        self.assertEqual(row['status'], 'done')
+        self.assertEqual(row['labels'], ['01-one: One', '02-two: Two'])
+        self.assertEqual(len(prompts), 2)
+        self.assertIn('Scope A', prompts[0])
+        self.assertNotIn('Scope B', prompts[0])
+        self.assertIn('Ready for verification', prompts[1])
+        self.assertIn('Scope B', prompts[1])
+        self.assertEqual(commands, ['node scripts/chain/queue.mjs --' + flag
+                                    for flag in ('list', 'next', 'list', 'list', 'next', 'list')])
+        self.assertEqual(requests, ['read'] + ['terminal', 'output'] * 6)
+
+    def test_queue_stops_without_session_on_denial_private_text_or_existing_gate_wait(self):
+        for text, allowed in [('0/1 gated\nblocked  01-one: One', False),
+                              ('0/1 gated\nblocked  01-one: private marker', True)]:
+            row, prompts, commands, _ = self.queue_fixture([text], approve=allowed)
+            self.assertEqual((row['status'], prompts), ('failed', []))
+            self.assertNotIn('private marker', repr(row))
+            if not allowed:
+                self.assertFalse(commands)
+        row, prompts, commands, _ = self.queue_fixture(['0/1 gated\nneeds recheck  01-one: One'],
+                                                       lambda store, row: store.control(row['id'], 'stop'))
+        self.assertEqual((row['status'], prompts, row['results']), ('stopped', [], []))
+        self.assertEqual(commands, ['node scripts/chain/queue.mjs --list'])
+
+    def test_gated_tools_refuse_edits_to_control_files_even_with_approval(self):
+        from devtonic_suite.project_tools import ProjectTools
+        approve = Mock(return_value=True)
+        tools = ProjectTools(self.project, approve, Event(), gated=True)
+        for name in ('scripts/chain/queue.mjs', 'scripts/chain/driver.py', 'scripts/gate.sh',
+                     'docs/chain/repairs.md', 'docs/chain/status/repair-01-one.md.gate'):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(tools.call('write_file', {'path': name, 'content': 'text'})['ok'])
+            self.assertFalse(path.exists())
+        self.assertFalse(tools.call('terminal', {'command': 'git restore -- scripts/gate.sh'})['ok'])
+        approve.assert_not_called()
+        self.assertTrue(tools.call('write_file', {'path': 'docs/chain/status/repair-01-one.md',
+                                                  'content': 'STATUS: BLOCKED'})['ok'])
+
+    def test_unchanged_history_is_not_revalidated_on_every_idle_tick(self):
+        from devtonic_suite import worker_store
+        store = self.journal()
+        run = self.create(store)
+        store.control(run, 'stop')
+        other = self.journal()
+        first = other.rows()
+        first[0]['labels'][0] = 'Local display change'
+        with patch.object(worker_store, '_validate', wraps=worker_store._validate) as verify:
+            self.assertEqual(other.rows()[0]['labels'], self.steps)
+            verify.assert_not_called()
+            file, = (self.folder / 'workers').glob('*.json')
+            raw = file.read_bytes()
+            changed = raw.replace(b'Inspect the test', b'password=sample!')
+            self.assertEqual(len(raw), len(changed))
+            file.write_bytes(changed)
+            with self.assertRaises(ProjectError):
+                other.rows()
+            verify.assert_called_once()
+
+    def test_only_bounded_display_data_survives_and_bad_disk_state_is_refused(self):
+        store = self.journal()
+        self.steps = ['Inspect\nprivate instructions not in the title']
+        run = self.create(store)
+        with store.claim(run):
+            store.complete_step(run, 'Public answer')
+        file, = (self.folder / 'workers').glob('*.json')
+        data = file.read_text(encoding='utf-8')
+        self.assertNotIn('private instructions', data)
+        self.assertNotIn(str(self.root), data)
+        file.write_text(data.replace('Public answer', 'password=example'), encoding='utf-8')
+        with self.assertRaises(ProjectError):
+            self.journal().rows()
+
+    def engine(self, replies, before=None):
+        from devtonic_suite.worker_runner import execute
+        from devtonic_suite.workspace import Workspace
+        store = self.journal()
+        run = self.create(store)
+        questions = []
+        sessions = []
+
+        def factory(**args):
+            def answer(text):
+                questions.append(text)
+                if before:
+                    before(len(questions), store, run, session)
+                return replies[len(questions) - 1]
+            session = Mock()
+            session.ask.side_effect = answer
+            sessions.append(session)
+            return session
+
+        execute(store, run, self.steps, lambda *a: False, route=['custom', 'demo'], workspace=lambda: Workspace(factory))
+        for session in sessions:
+            session.close.assert_called_once()
+        return questions, store.rows()[0]
+
+    def test_workers_are_new_sessions_with_prior_public_summary_only(self):
+        questions, row = self.engine(['STATUS: DONE\nDiagnosis', 'STATUS: DONE\nPatched', 'STATUS: DONE\nChecked'])
+        self.assertEqual(row['status'], 'done')
+        self.assertEqual(row['results'], ['Diagnosis', 'Patched', 'Checked'])
+        self.assertEqual(len(questions), 3)
+        self.assertNotIn('Implement the change', questions[0])
+        self.assertIn('Diagnosis', questions[1])
+        self.assertIn('Patched', questions[2])
+
+    def test_unverified_stage_never_starts_its_dependent(self):
+        for reply in ('STATUS: BLOCKED\nMissing a fixture.', 'I think so', 'STATUS: DONE\npassword=example', ''):
+            with self.subTest(reply=reply):
+                questions, row = self.engine([reply])
+                self.assertEqual(len(questions), 1)
+                self.assertEqual(row['status'], 'failed')
+                self.assertNotIn('password=example', repr(row))
+
+    def test_stop_cancels_actual_session_and_suppresses_answer(self):
+        def stop(index, store, run, session):
+            event = Event()
+            session.cancel.side_effect = event.set
+            self.journal().control(run, 'stop')
+            self.assertTrue(event.wait(3))
+        questions, row = self.engine(['STATUS: DONE\nToo late'], stop)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(row['status'], 'stopped')
+        self.assertEqual(row['results'], [])
+
+    def test_stage_barrier_stays_paused_until_explicit_resume(self):
+        resumed = Event()
+        def hold(index, store, run, session):
+            if index > 1:
+                self.assertTrue(resumed.is_set())
+                return
+            self.journal().control(run, 'pause', store.rows()[0]['revision'])
+            def resume():
+                other = self.journal()
+                end = monotonic() + 4
+                while monotonic() < end:
+                    row = other.rows()[0]
+                    if row['status'] == 'paused':
+                        resumed.set()
+                        other.control(run, 'resume', row['revision'])
+                        return
+                    sleep(.02)
+                other.control(run, 'stop')
+            Thread(target=resume, daemon=True).start()
+        questions, row = self.engine(['STATUS: DONE\nPassed'] * 3, hold)
+        self.assertTrue(resumed.is_set())
+        self.assertEqual(len(questions), 3)
+        self.assertEqual(row['status'], 'done')
+
+    def test_failed_project_tool_overrides_model_success(self):
+        from devtonic_suite.worker_runner import stage_result
+        from devtonic_suite.turn_plan import TurnPlan
+        plan = TurnPlan()
+        plan.tool_failed = True
+        with self.assertRaises(ProjectError):
+            stage_result('STATUS: DONE\nIt worked', plan)
+
+    def desk(self, *, choose=True, allow=True):
+        from devtonic_suite.worker_chains import Chains
+        chat = ChatController(factory=Mock(), approve=Mock(return_value=True))
+        chat.default_route = ('custom', 'demo')
+        chains = Chains(self.user, Mock(return_value=allow), Mock(return_value=False))
+        def capture(*args, revision):
+            self.launches.append((args, revision))
+        self.enterContext(patch.object(chains, 'spawn', side_effect=capture))
+        app = studio.Studio(chat, store=workspace_store.WorkspaceStore(), chains=chains)
+        self.addCleanup(app.close)
+        if choose:
+            app.choose(self.project)
+        return app
+
+    def start(self, app, **changes):
+        chat = app.chat.state()
+        args = dict(id=chat['id'], version=chat['version'], provider=chat['provider'], model=chat['model'], steps=self.steps)
+        return app.handle(app.epoch, 'workers.start', {**args, **changes})
+
+    def test_decline_chat_only_and_stale_controls_cannot_dispatch(self):
+        app = self.desk(allow=False)
+        for changes in ({'model': 'other'}, {'version': -1}, {'id': 999}, {'steps': ['password=example']}):
+            with self.assertRaises(ProjectError):
+                self.start(app, **changes)
+        app.chains.confirm.assert_not_called()
+        with self.assertRaises(ProjectError):
+            self.start(app)
+        app.chains.confirm.assert_called_once()
+        app.chat.workspace.project_access = False
+        app.chains.confirm.return_value = True
+        with self.assertRaises(ProjectError):
+            self.start(app)
+        self.assertEqual(self.launches, [])
+        self.assertEqual(self.journal().rows(), [])
+
+    def test_chain_result_follows_origin_across_new_chat_and_restart_not_phone_or_history(self):
+        from devtonic_suite.phone_actions import PhoneActions
+        app = self.desk()
+        origin = app.chat.active
+        run = self.start(app)
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.launches[0][1], home.revision())
+        self.assertEqual(app.state()['workers']['runs'][0]['status'], 'starting')
+        self.assertEqual(app.chat.state()['messages'][-1]['who'], 'worker')
+        app.handle(app.epoch, 'chat.new', {'id': origin})
+        second = app.chat.active
+        app.close()
+        store = self.journal()
+        with store.claim(run):
+            for step in ['Read it', 'Fixed it', 'Ran checks']:
+                store.complete_step(run, step)
+        app = self.desk(choose=False)
+        app.reopen()
+        app.tick()
+        self.assertEqual(app.chat.active, second)
+        self.assertEqual(app.chat.state()['messages'], [])
+        app.handle(app.epoch, 'chat.select', {'id': second, 'target': origin})
+        self.assertEqual(len(app.chat.state()['messages']), 2)
+        self.assertIn('Ran checks', app.chat.state()['messages'][-1]['text'])
+        self.assertEqual(PhoneActions(app).call('state', {})['chat']['messages'], [])
+        self.assertEqual(app.chat.state()['contextPairs'], 0)
+        app.close()
+        app = self.desk(choose=False)
+        app.reopen()
+        app.tick()
+        self.assertEqual(len(app.chat.state()['messages']), 2)
+        self.assertEqual(len(self.launches), 1)
+
+    def test_launch_failure_is_not_reported_as_completion_and_no_implicit_retry(self):
+        app = self.desk()
+        app.chains.spawn.side_effect = OSError('private failure')
+        with self.assertRaisesRegex(ProjectError, 'start'):
+            self.start(app)
+        self.assertEqual(self.journal().rows()[0]['status'], 'failed')
+        self.assertNotIn('private failure', repr(app.state()))
+        app.tick()
+        app.chains.spawn.assert_called_once()
+
+    def test_desktop_forwards_the_displayed_revision_not_the_latest_one(self):
+        app = self.desk()
+        run = self.start(app)
+        store = self.journal()
+        with store.claim(run):
+            app.chains.poll(app, force=True)
+            def target():
+                return {'run': run, 'revision': app.state()['workers']['runs'][0]['revision']}
+            old = target()
+            store.complete_step(run, 'First result')
+            app.chains.poll(app, force=True)
+            with self.assertRaises(ProjectError):
+                app.handle(app.epoch, 'workers.pause', old)
+            self.assertEqual(store.rows()[0]['status'], 'running')
+            app.handle(app.epoch, 'workers.pause', target())
+            self.assertEqual(store.rows()[0]['status'], 'pausing')
+            app.handle(app.epoch, 'workers.resume', target())
+            self.assertEqual(store.rows()[0]['status'], 'running')
+
+    def test_run_controls_are_independent_of_foreground_stop_and_block_stale_epoch(self):
+        app = self.desk()
+        run = self.start(app)
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch - 1, 'workers.stop', {'run': run})
+        self.assertEqual(self.journal().rows()[0]['status'], 'starting')
+        app.handle(app.epoch, 'workers.stop', {'run': run})
+        self.assertEqual(app.state()['workers']['runs'][0]['status'], 'stopped')
+        self.assertFalse(app.chat.workspace.stopping)

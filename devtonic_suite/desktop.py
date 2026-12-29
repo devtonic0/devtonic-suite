@@ -82,7 +82,7 @@ class Worker:
         studio = self.studio
         while True:
             try:
-                job = self.jobs.get(timeout=.08 if studio.chat.workspace.busy else None)
+                job = self.jobs.get(timeout=.08 if studio.chat.workspace.busy else 1 if studio.chains else None)
             except Empty:
                 job = ()
             if job is None:
@@ -141,12 +141,12 @@ class Worker:
                         reply['data'] = studio.handle(request.epoch, request.name, request.args)
                 except Exception as error:
                     reply['error'] = public_error(error)
-                if (request.name.startswith(('chat.', 'review.', 'project.', 'setup.'))
+                if (request.name.startswith(('chat.', 'review.', 'project.', 'setup.', 'workers.'))
                         or request.name in ('config.save', 'workspace.open', 'workspace.close')
                         or warning is not None and studio.warning != warning):
                     reply['state'] = studio.state()
                 self.deliver(**reply)
-            if studio.chat.workspace.busy and studio.tick():
+            if (studio.chat.workspace.busy or studio.chains) and studio.tick() is True:
                 self.deliver(state=studio.state())
                 offer = studio.chat.take_request()
                 if offer and self.ask_env:
@@ -164,6 +164,7 @@ class Desktop(AccessControls):
         import wx.html2 as html
         from .google_workspace import GoogleWorkspace
         from .tool_permissions import ToolPermissions
+        from .worker_chains import Chains
         from .workspace_store import WorkspaceStore
 
         self.wx = wx
@@ -181,7 +182,8 @@ class Desktop(AccessControls):
         self.permissions = ToolPermissions()
         self.phone = None
         self.setup = Setup(self.ask_key, self.open_browser, self.launch_profile)
-        studio = Studio(ChatController(approve=self.approve_project),
+        studio = Studio(ChatController(approve=self.approve_project, launch_chain=self.launch_chain),
+                        chains=Chains(root, self.confirm_chain, self.approve_project),
                         agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
                         confirm_history=self.confirm_model, store=WorkspaceStore())
         resume = os.environ.pop('DEVTONIC_SUITE_WORKSPACE', '')
@@ -347,6 +349,33 @@ class Desktop(AccessControls):
 
     def confirm_model(self, text):
         return self._exclusive(lambda: self.confirm(text))
+
+    def confirm_chain(self, description):
+        def prompt():
+            if self.writing or self.code_dirty or self.switching is not None or self.restarting:
+                raise ProjectError('Finish saving changes before starting workers.')
+            return self.decision('Start this worker chain?', description, 'Start chain and allow reads')
+        return self._exclusive(prompt)
+
+    def launch_chain(self, plan, steps):
+        # Agent calls arrive on the turn thread. Admit under the same owner as
+        # chat, route changes and Stop; never mutate a transcript on that thread.
+        result = Future()
+
+        def submit():
+            studio = self.worker.studio
+            try:
+                if self.closed:
+                    raise ProjectError('Window closed.')
+                run = studio.chains.start(studio, steps, plan=plan)
+            except Exception as exc:
+                result.set_exception(exc)
+            else:
+                result.set_result(run)
+            self.deliver(state=studio.state())
+
+        self.worker.jobs.put(submit)
+        return result.result()
 
     def confirm_google(self, text):
         return self._exclusive(lambda: self.decision('Confirm Google action', text, 'Confirm'))

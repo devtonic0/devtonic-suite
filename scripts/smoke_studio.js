@@ -46,8 +46,35 @@
     await wait('setup complete', () => !q('.setup-tour[open]') && q('.chat-model')?.textContent.includes('suite-loopback'));
     const access = () => q('.composer [aria-label="Project tools"]');
     await wait('approval mode by default', () => access()?.getAttribute('aria-pressed') === 'true');
+    const toggle = name => q(`.rail nav button[aria-label="${name}"][aria-expanded]`);
+    const visible = selector => !!q(`.rail ${selector}`)?.offsetWidth;
+    const initialCompact = !!q('.rail.compact');
+    const switchSidebar = () => q('.rail .identity button').click();
+    await wait('sidebar disclosures', () => toggle('Google')?.offsetWidth && toggle('Project')?.offsetWidth);
+    toggle('Google').click();
+    await wait('hide Google only', () => toggle('Google').getAttribute('aria-expanded') === 'false' && !visible('[data-panel=gmail]')
+      && !visible('[data-panel=calendar]') && visible('[data-panel=mission]'));
+    toggle('Project').click();
+    await wait('hide project tools', () => !visible('[data-panel=mission]') && !visible('[aria-label="Open system terminal"]')
+      && visible('[data-panel=workers]'));
+    switchSidebar();
+    await wait('preserve collapsed groups after resizing', () => !!q('.rail.compact') !== initialCompact && toggle('Google').offsetWidth
+      && toggle('Project').offsetWidth && !visible('[data-panel=gmail]') && !visible('[data-panel=git]'));
+    toggle('Google').click();
+    await wait('show Google only', () => visible('[data-panel=gmail]') && !visible('[data-panel=git]'));
+    toggle('Project').click();
+    switchSidebar();
+    await wait('restore sidebar groups', () => !!q('.rail.compact') === initialCompact && visible('[data-panel=git]')
+      && visible('[aria-label="Open system terminal"]'));
+    panel('workers');
+    await wait('worker controls', () => q('.suite-workers [data-action="review-queue"]:enabled')?.offsetWidth);
+    q('.suite-workers [data-action="review-queue"]').click();
+    await wait('declined worker request', () => q('.workspace-notice')?.textContent.includes('Worker chain declined'));
+    q('.workspace-notice button').click();
+    if (q('.chain-report') || q('.worker-message')) throw Error('unapproved worker launched');
     access().click();
     await wait('chat only', () => access()?.getAttribute('aria-pressed') === 'false');
+    await wait('workers disabled in chat only', () => q('.suite-workers [data-action="review-queue"]:disabled'));
     panel('workspaces');
     await wait('saved workspace', () => q('.ws-current')?.textContent.includes('Window 1') && q('.ws-open'));
     for (const [id, label] of [['gmail', 'Gmail'], ['calendar', 'Google Calendar']]) {

@@ -28,6 +28,8 @@ class Workspace:
         self._session_remote = False
         self.options = {}
         self.project = self.approve = None
+        self.launch_chain = None
+        self.gated_worker = False
         self.project_access = False
         self.phone_turn = False
         self.resume_history = []
@@ -311,7 +313,9 @@ class Workspace:
             if desktop:
                 if (not self.phone_turn and self.project_access and self.approve and self.project
                         and self.project.root == root):
-                    self.plan.bind(self.project, partial(self.approve, self.plan), self._stop)
+                    launch = partial(self.launch_chain, self.plan) if self.launch_chain else None
+                    self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
+                                   launch_chain=launch, gated=self.gated_worker)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 self._session.configure(options, self.plan)
             if not self._stop.is_set():

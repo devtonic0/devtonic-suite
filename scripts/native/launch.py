@@ -49,6 +49,11 @@ def create_window():
 
 
 def main():
+    if sys.argv[1:] == ['--worker-chain']:
+        prepare()
+        from devtonic_suite.worker_runner import main as run_chain
+        run_chain(ROOT)
+        return
     if os.environ.get('DEVTONIC_SUITE_CLASSIC') != '1':
         prepare()
         try:

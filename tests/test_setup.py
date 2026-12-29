@@ -86,6 +86,141 @@ class SetupTests(unittest.TestCase):
         self.call('save', **self.scope(), endpoint='http://localhost:9999/v1')
         self.session.close.assert_called_once()
 
+    def worker_projects(self):
+        from devtonic_suite.worker_chains import Chains
+        from devtonic_suite.worker_store import WorkerStore
+        self.call('save', **self.scope(), endpoint=LOCAL)
+        self.studio.chains = Chains(self.user, Mock(), Mock())
+        project = self.user / 'work'
+        project.mkdir()
+        self.studio.choose(project)
+        other = self.user / 'other'
+        other.mkdir()
+        return WorkerStore(self.studio.project), other
+
+    def test_active_worker_protects_profile_changes_in_other_windows_but_not_chat_routes(self):
+        from devtonic_suite.worker_store import WorkerStore
+        store, other = self.worker_projects()
+        run = store.reserve('custom', 'demo', ['Fixture'])
+        original = home.revision()
+        data = self.studio.handle(self.studio.epoch, 'config.read', {})
+        data['values']['display.personality'] = 'Reviewer'
+        # A journal reservation is not permission to start a process.
+        with self.assertRaisesRegex(ProjectError, 'worker chain'):
+            self.call('save', **self.scope(model='changed'), endpoint=LOCAL)
+        child = WorkerStore(store.project)
+        del store
+        self.studio.choose(other)
+        self.studio.handle(self.studio.epoch, 'chat.route', self.scope(model='chat-only'))
+        self.assertEqual(self.chat.model, 'chat-only')
+
+        def protected():
+            for action, args in [('config.save', data), ('setup.save', {**self.scope(model='changed'), 'endpoint': LOCAL}),
+                                 ('setup.skip', {}), ('setup.codex', {}), ('setup.key', {'provider': 'openai-api'})]:
+                with self.subTest(action=action), self.assertRaisesRegex(ProjectError, 'worker chain'):
+                    self.studio.handle(self.studio.epoch, action, args)
+            self.key.assert_not_called()
+            self.api.save_key.assert_not_called()
+            self.api.sign_in.assert_not_called()
+            self.assertEqual(home.revision(), original)
+            self.assertEqual(home.settings(), (True, 'custom', 'demo', LOCAL))
+            self.assertFalse((self.root / 'studio.json').exists())
+
+        protected()  # Other project, no parent or child lease alive.
+        second = self.studio.chains.store
+        parallel = second.reserve('custom', 'demo', ['Other'])
+        with child.claim(run):
+            with second.claim(parallel):
+                second.complete_step(parallel, 'Verified')
+            protected()
+            child.complete_step(run, 'Verified')
+        self.studio.handle(self.studio.epoch, 'config.save', data)
+        self.assertTrue(self.call('save', **self.scope(model='changed'), endpoint=LOCAL))
+        self.assertEqual(home.settings(), (True, 'custom', 'changed', LOCAL))
+
+    def test_other_project_recovers_after_unclaimed_launch_without_polling_origin(self):
+        store, other = self.worker_projects()
+        self.studio.choose(other)
+        for outcome in ('failed', 'stopped', 'interrupted'):
+            with self.subTest(outcome=outcome):
+                run = store.reserve('custom', 'demo', ['Fixture'])
+                started = store.rows()[0]['started']
+                if outcome == 'failed':
+                    store.fail(run, 'No child')
+                elif outcome == 'stopped':
+                    store.control(run, 'stop')
+                elapsed = 60 if outcome == 'interrupted' else 0
+                # Even a full journal must have room to retire an expired reservation.
+                journal, = (self.root / 'workers').glob('v2-*.json')
+                with (patch('devtonic_suite.worker_store.time', return_value=started + elapsed),
+                      patch('devtonic_suite.worker_store._LIMIT', journal.stat().st_size)):
+                    self.assertTrue(self.call('save', **self.scope(), endpoint=LOCAL))
+                self.assertEqual(store.rows()[0]['status'], outcome)
+                with self.assertRaises(ProjectError), store.claim(run):
+                    self.fail('late launch after settings changed')
+
+    def test_other_project_cannot_reserve_mid_save_or_during_sign_in(self):
+        store, other = self.worker_projects()
+        self.studio.choose(other)
+        write = home._write
+
+        def competing_launch(*args):
+            self.assertEqual(store.rows(), [])  # Sign-in must not hold the catalog.
+            with self.assertRaisesRegex(ProjectError, 'being changed'):
+                store.reserve('custom', 'demo', ['Fixture'])
+            self.assertEqual(store.rows(), [])
+            return False
+
+        def save(*args):
+            competing_launch()
+            write(*args)
+
+        self.api.sign_in.side_effect = competing_launch
+        self.assertFalse(self.call('codex'))
+        with patch.object(home, '_write', side_effect=save):
+            data = self.studio.handle(self.studio.epoch, 'config.read', {})
+            self.studio.handle(self.studio.epoch, 'config.save', data)
+            self.assertTrue(self.call('save', **self.scope(), endpoint=LOCAL))
+        self.assertTrue(store.reserve('custom', 'demo', ['Fixture']))
+
+    def test_final_launch_check_excludes_a_config_writer_before_reservation(self):
+        store, other = self.worker_projects()
+        chains = self.studio.chains
+        self.chat.workspace.approve = Mock()
+        self.chat.workspace.project_access = True
+        chains.confirm.return_value = True
+        writer = Studio(ChatController(factory=Mock()), setup=self.host, chains=type(chains)(self.user, Mock(), Mock()))
+        self.addCleanup(writer.close)
+        writer.choose(other)
+        data = writer.config.read()
+        data['values']['display.personality'] = 'Reviewer'
+        check = self.chat.check_connection
+
+        def compete(provider):
+            check(provider)
+            if chains.confirm.called:
+                with self.assertRaisesRegex(ProjectError, 'worker chain'):
+                    writer.handle(writer.epoch, 'config.save', data)
+
+        with patch.object(self.chat, 'check_connection', side_effect=compete) as checked, patch.object(chains, 'spawn'):
+            run = chains.start(self.studio, ['Fixture'])
+        self.assertEqual(checked.call_count, 2)
+        self.assertFalse((self.root / 'studio.json').exists())
+        self.assertEqual(store.rows()[0]['id'], run)
+
+    def test_worker_profile_lease_allows_other_projects_and_releases_on_error(self):
+        from devtonic_suite.worker_profile import profile_access
+        with profile_access():
+            with profile_access():
+                with self.assertRaisesRegex(ProjectError, 'worker chain'), profile_access(changing=True):
+                    self.fail('writer bypassed the active readers')
+            with self.assertRaisesRegex(ProjectError, 'worker chain'), profile_access(changing=True):
+                self.fail('first reader lost its lease')
+        with self.assertRaisesRegex(ProjectError, 'being changed'), profile_access(changing=True), profile_access():
+            self.fail('new reader raced a writer')
+        with profile_access():
+            home.check_current()
+
     def test_secret_never_comes_from_or_returns_to_renderer_and_replacing_retires_sessions(self):
         with self.assertRaises(ProjectError):
             self.call('key', provider='openai-api', key='renderer')

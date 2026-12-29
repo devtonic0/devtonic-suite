@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const bundle = buildSync({ stdin: { resolveDir: directory, contents: `
   export { StudioContext } from './bridge.js';
+  export { default as Workers } from './Workers.jsx';
   export { default as Setup } from './Setup.jsx';
   export { default as Chat, Agents } from './Chat.jsx';` },
   bundle: true, platform: 'node', packages: 'external', loader: { '.css': 'empty', '.png': 'empty' }, write: false });
@@ -26,8 +27,8 @@ const { StudioContext, Chat, Agents } = mod.exports;
 const chat = { id: 2, version: 4, chats: [{ id: 1, name: 'Inactive chat' }, { id: 2, name: 'Release notes' }],
   provider: 'local', model: 'demo', busy: true, turn: 3, status: 'Waiting for reply…', elapsed: 65,
   messages: [], pending: ['private follow-up', 'later prompt'], canStop: true };
-function show(component, changes = {}, { locked = false, draft = 'draft', config = {}, access } = {}) {
-  const state = { chat: { ...chat, ...changes }, project: 'demo', review: { locked }, setup: { profile: 'fixture' },
+function show(component, changes = {}, { locked = false, draft = 'draft', config = {}, access, workers } = {}) {
+  const state = { chat: { ...chat, ...changes }, project: 'demo', review: { locked }, setup: { profile: 'fixture' }, workers,
     config: { 'display.tool_progress': true, 'display.show_cost': true, 'suite.show_stats': true, ...config } };
   return renderToStaticMarkup(createElement(StudioContext.Provider, { value: { state, draft, access } }, createElement(component)));
 }
@@ -95,6 +96,27 @@ test('Agents separates the live turn, elapsed timer and selected route from priv
   assert.doesNotMatch(html, /Inactive chat|private question|private follow-up|later prompt|Edit queued/);
 });
 
+const run = { id: 'ab'.repeat(16), revision: 7, status: 'running', started: 10, ended: 0, provider: 'custom', model: 'demo',
+  labels: ['Inspect', 'Change', 'Test'], results: ['A private stage report'], files: [], phase: 'Read a file…' };
+
+test('Agents tracks workers independently without exposing stage content or the foreground stop button', () => {
+  const html = show(Agents, { busy: false, pending: [] }, { workers: { runs: [run] } });
+  assert.match(html, /Worker chains/);
+  assert.match(html, /Stage 2 of 3/);
+  assert.match(html, /Read a file…/);
+  assert.doesNotMatch(html, /A private stage report|agent-stop|private follow-up/);
+});
+
+test('worker reports are inert, individually linked and distinguishable from agent answers', () => {
+  const html = show(Chat, { busy: false, pending: [], messages: [
+    { who: 'worker', run: run.id, status: 'failed', text: 'A **failure** <img src="https://example.org/">' },
+  ] }, { workers: { runs: [run] } });
+  assert.match(html, /Worker chain · Failed/);
+  assert.match(html, /Open report/);
+  assert.match(html, /A \*\*failure\*\* &lt;img/);
+  assert.doesNotMatch(html, /<img src="https:/);
+});
+
 test('project access is visible, defaults to asking and stays locked during a turn', () => {
   const running = show(Chat, { projectTools: true, activity: ['Read a file · Done'] });
   assert.match(running, /aria-label="Project tools"[^>]*aria-pressed="true"[^>]*disabled/);
@@ -147,7 +169,7 @@ test('Chat keeps its native switcher and guards editing, row boundaries and prio
 });
 
 // Let React mount and retire keyed controls, without a native webview or dock.
-async function mountChat(t, setup = {}) {
+async function mountChat(t, setup = {}, runs) {
   globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget() }));
@@ -156,7 +178,8 @@ async function mountChat(t, setup = {}) {
     delete globalThis.window;
     delete globalThis.IS_REACT_ACT_ENVIRONMENT;
   });
-  const app = { active: 'editor', calls: [], allow: true, actions: {}, steps: [], setup };
+  const app = { active: 'editor', calls: [], allow: true, actions: {}, steps: [], setup,
+    workers: { runs: runs || [] }, chat: {}, dirty: {}, confirm: async () => true };
   const Control = react.forwardRef((props, ref) => {
     const [node] = react.useState(() => ({ clientHeight: 40, focus() { app.active = this; },
       showModal() { app.dialog = this; }, close() { app.dialog = null; } }));
@@ -183,7 +206,7 @@ async function mountChat(t, setup = {}) {
   compileFunction(bundle.outputFiles[0].text, ['module', 'require', 'CSS', 'ResizeObserver'])(mounted,
     id => id === 'react' ? client : id === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : require(id),
     { supports: () => true }, class { observe() {} disconnect() {} });
-  const { StudioContext, Chat, Setup } = mounted.exports;
+  const { StudioContext, Chat, Setup, Workers } = mounted.exports;
   const drafts = { 1: 'other draft', 2: 'my draft' };
   const call = async (...args) => {
     if (args[0] === 'local.list') return { models: [], job: { busy: false } };
@@ -194,11 +217,13 @@ async function mountChat(t, setup = {}) {
   };
   function Host({ id, version, pending, chats }) {
     const [draft, setDraft] = react.useState(drafts[2]);
-    const state = { project: 'demo', review: {}, workspace: { view: { drafts } },
+    const state = { project: 'demo', review: {}, workspace: { view: { drafts } }, workers: app.workers,
       setup: { endpoint: 'http://localhost:8080/v1', keys: [], firstRun: false, ...app.setup },
-      chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1 } };
-    const value = { state, draft, setDraft, call, act: call, markDirty() {}, notify() {}, confirm: async () => true };
-    return createElement(StudioContext.Provider, { value }, createElement(Chat), createElement(Setup));
+      chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1, ...app.chat } };
+    const value = { state, draft, setDraft, call, act: call, markDirty(id, dirty) { app.dirty[id] = dirty; },
+      markWriting() {}, openWorker() {}, notify() {}, confirm: app.confirm };
+    return createElement(StudioContext.Provider, { value }, createElement(Chat), createElement(Setup),
+      runs && createElement(Workers));
   }
   app.openSetup = detail => act(() => { window.dispatchEvent(new CustomEvent('studio:setup', { detail })); });
   app.click = name => {
@@ -214,6 +239,148 @@ async function mountChat(t, setup = {}) {
   await app.show(2, 4);
   return app;
 }
+
+test('worker draft stays local and must be rebound after a chat change before review', async t => {
+  const app = await mountChat(t, {}, []);
+  const stage = n => app[`Stage ${n}`];
+  act(() => stage(1).props.onChange({ target: { value: ' Inspect ' } }));
+  act(() => app.click('add-stage'));
+  act(() => stage(2).props.onChange({ target: { value: 'Verify' } }));
+  const launch = app.actions['review-chain'];
+  assert.ok(!launch.props.disabled);
+  launch.focus();
+  await app.show(1, 5);
+  assert.notEqual(launch, app.actions['review-chain']);
+  assert.ok(app.actions['review-chain'].props.disabled);
+  await app.show(2, 6);
+  assert.ok(app.actions['review-chain'].props.disabled);
+  assert.equal(stage(1).props.value, ' Inspect ');
+  act(() => app.click('bind-chain'));
+  app.allow = false;
+  await act(async () => app.click('review-chain'));
+  assert.equal(stage(1).props.value, ' Inspect ');
+  assert.deepEqual(app.calls, [['workers.start', { id: 2, version: 6, provider: 'custom', model: 'demo',
+    steps: ['Inspect', 'Verify'] }]]);
+});
+
+test('a journal read failure preserves the dirty draft and binding but prevents either launch', async t => {
+  const app = await mountChat(t, {}, []);
+  const stage = app['Stage 1'];
+  stage.focus();
+  act(() => stage.props.onChange({ target: { value: 'Keep this step' } }));
+  assert.equal(app.dirty.workers, true);
+  for (const name of ['review-chain', 'review-queue']) assert.ok(!app.actions[name].props.disabled);
+  app.workers = { runs: [], error: 'Cannot read worker records.' };
+  await app.show(2, 4);
+  assert.equal(app.active, stage);
+  assert.equal(app.dirty.workers, true);
+  assert.match(show(mod.exports.Workers, {}, { workers: app.workers }), /role="alert"[^>]*>Cannot read worker records\./);
+  for (const name of ['review-chain', 'review-queue']) {
+    assert.equal(app.actions[name].props.disabled, true);
+    await act(async () => app.actions[name].props.onClick());
+  }
+  assert.deepEqual(app.calls, []);
+  app.workers = { runs: [], error: '' };
+  await app.show(2, 4);
+  for (const name of ['review-chain', 'review-queue']) assert.ok(!app.actions[name].props.disabled);
+  app.workers = { runs: [], error: 'Cannot read worker records.' };
+  await app.show(2, 5);
+  app.workers = { runs: [], error: '' };
+  await app.show(2, 5);
+  assert.equal(app['Stage 1'], stage);
+  assert.equal(stage.props.value, 'Keep this step');
+  assert.equal(app.dirty.workers, true);
+  assert.ok(!app.actions['review-queue'].props.disabled);
+  assert.equal(app.actions['review-chain'].props.disabled, true);
+  act(() => app.click('bind-chain'));
+  await act(async () => app.click('review-chain'));
+  assert.deepEqual(app.calls, [['workers.start', { id: 2, version: 5, provider: 'custom', model: 'demo', steps: ['Keep this step'] }]]);
+  assert.equal(app.dirty.workers, false);
+});
+
+test('worker actions pin pause and resume to the displayed revision but stop only to the run', async t => {
+  const app = await mountChat(t, {}, [run]);
+  await act(async () => app.click('pause-chain'));
+  app.workers.runs = [{ ...run, revision: 8, status: 'pausing' }];
+  await app.show(2, 4);
+  await act(async () => app.click('resume-chain'));
+  app.workers.runs = [{ ...run, revision: 9, status: 'paused' }];
+  await app.show(2, 4);
+  await act(async () => app.click('resume-chain'));
+  await act(async () => app.click('stop-chain'));
+  assert.deepEqual(app.calls, [['workers.pause', { run: run.id, revision: run.revision }],
+    ['workers.resume', { run: run.id, revision: 8 }], ['workers.resume', { run: run.id, revision: 9 }],
+    ['workers.stop', { run: run.id }]]);
+});
+
+test('a held pause survives activity but not a handoff or a missed pause/resume cycle', async t => {
+  const app = await mountChat(t, {}, [{ ...run, results: [], revision: 6 }]);
+  const pause = () => app.actions['pause-chain'];
+  const first = pause();
+  first.focus();
+  app.workers.runs = [{ ...app.workers.runs[0], phase: 'Checking…', files: ['fixture.js'] }];
+  await app.show(2, 4);
+  assert.equal(pause(), first);
+  assert.equal(app.active, first);
+  for (const next of [run, { ...run, revision: 9 }]) {
+    const held = pause();
+    held.focus();
+    app.workers.runs = [next];
+    await app.show(2, 4);
+    assert.notEqual(pause(), held);
+    assert.equal(app.active, null);
+  }
+  assert.deepEqual(app.calls, []);
+});
+
+test('opening Workers does not select or run a project queue; review carries only the pinned destination', async t => {
+  const app = await mountChat(t, {}, []);
+  assert.deepEqual(app.calls, []);
+  const button = app.actions['review-queue'];
+  await act(async () => app.click('review-queue'));
+  assert.deepEqual(app.calls, [['workers.queue', { id: 2, version: 4, provider: 'custom', model: 'demo' }]]);
+  await app.show(1, 5);
+  assert.notEqual(button, app.actions['review-queue']);
+  assert.ok(app.actions['review-queue'].props.disabled);
+});
+
+test('an external gate only offers an explicit recheck or stop', async t => {
+  const app = await mountChat(t, {}, [{ ...run, status: 'gate' }]);
+  assert.deepEqual(app.calls, []);
+  assert.equal(app.actions['pause-chain'], undefined);
+  const held = app.actions['recheck-chain'];
+  held.focus();
+  app.workers.runs = [{ ...run, status: 'gate', revision: 9 }];
+  await app.show(2, 4);
+  assert.notEqual(app.actions['recheck-chain'], held);
+  assert.equal(app.active, null);
+  await act(async () => app.click('recheck-chain'));
+  assert.deepEqual(app.calls, [['workers.resume', { run: run.id, revision: 9 }]]);
+});
+
+test('closing a turn-zero chat with no draft prompts only when it has a worker receipt', async t => {
+  const app = await mountChat(t, {}, [run]);
+  const prompts = [];
+  app.confirm = async message => { prompts.push(message); return false; };
+  app.chat = { turn: 0, contextPairs: 0, messages: [{ who: 'worker', run: run.id, status: 'starting', text: 'Dispatched.' }] };
+  await app.show(3, 5);
+  assert.equal(app['Message Devtonic'].props.value, '');
+  await act(async () => app['Close chat'].props.onClick());
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /does not stop workers/i);
+  assert.deepEqual(app.calls, []);
+  app.chat = { turn: 0, contextPairs: 0, pendingWorkers: true, messages: [] };
+  await app.show(3, 6);
+  await act(async () => app['Close chat'].props.onClick());
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /does not stop workers/i);
+  assert.deepEqual(app.calls, []);
+  app.chat.pendingWorkers = false;
+  await app.show(3, 7);
+  await act(async () => app['Close chat'].props.onClick());
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(app.calls, [['chat.close', { id: 3, version: 7 }]]);
+});
 
 test('phone changes leave the editor alone and never redirect Enter or drafts to another chat', async t => {
   const app = await mountChat(t);

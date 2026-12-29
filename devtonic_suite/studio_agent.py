@@ -18,6 +18,12 @@ _PROJECT = ('You have project tools. For coding requests, use them to inspect th
             'Respect denials: do not retry a denied operation or use another tool to bypass it. '
             'Report what actually changed and which checks ran. Do not assume a command succeeded.')
 _NO_PROJECT = 'Project tools are off for this chat. The user can switch from Chat only to Ask first in the composer.'
+_WORKERS = ('Only on explicit requests to launch background work, call start_worker_chain once. For a saved '
+            'scripts/chain/queue.mjs use queue=true, not a handwritten dispatcher. Otherwise provide ordered, '
+            'self-contained steps. Never start a chain when asked to prepare, fix, or inspect one. '
+            'Each worker receives the previous public handoff, not this '
+            'conversation. Do not dispatch for ordinary requests. Wait for a receipt; a launch is not a result. '
+            'Reply briefly with what started or was declined. Do not repeat the work or poll for results.')
 _ENV = ('If the user needs to configure a missing project environment variable, explain why, then put '
         'DEVTONIC_ENV_REQUEST: NAME on a separate line, replacing NAME with the variable name. '
         'Never ask for or repeat the value. Suite can offer a local masked editor. You cannot read the value.')
@@ -69,6 +75,7 @@ class StudioSession(Session):
         agent.stream_delta_callback = plan.delta if options['display.streaming'] else None
         agent.ephemeral_system_prompt = '\n\n'.join(filter(None, (
             options['instructions'], _PLAN if planning else '', _PROJECT if plan.schemas else _NO_PROJECT,
+            _WORKERS if plan.launch_chain else '',
             _ENV if options['suite.env_prompts'] else '')))
         agent.compression_enabled = options['compression.enabled']
         compressor = agent.context_compressor

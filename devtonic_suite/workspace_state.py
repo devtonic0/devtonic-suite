@@ -102,6 +102,8 @@ def messages_for_disk(messages):
             break
         _text(text, remaining)
         clean = {'who': who, 'text': text}
+        if who == 'user' and row.get('remote') is True:
+            clean['remote'] = True
         if who == 'system' and text != _OMITTED and row.get('activity') is True:
             clean['activity'] = True
         if who == 'hermes' and profile.public_route(row.get('provider'), row.get('model')):
@@ -146,7 +148,7 @@ def context_for(chat):
     question = None
     for row in chat.messages:
         if row['who'] == 'user':
-            question = row['text']
+            question = None if row.get('remote') else row['text']
         elif row['who'] == 'hermes':
             if (row.get('provider'), row.get('model')) != (chat.provider, chat.model):
                 pairs.clear()

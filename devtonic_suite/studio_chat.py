@@ -120,7 +120,8 @@ class ChatController:
             'provider': self.provider, 'model': self.model, 'missing': self._missing,
             'actualModel': ws.actual_model or self.model, 'sessionModel': ws.session_model, 'tier': ws.tier,
             'plan': chat.plan, 'received': chat.received, 'requests': list(chat.requests),
-            'projectTools': ws.project_access, 'activity': chat.activity, 'filesVersion': self._files_version,
+            'projectTools': ws.project_access, 'remoteTurn': ws.phone_turn, 'activity': chat.activity,
+            'filesVersion': self._files_version,
             'contextPairs': len(chat.restored) // 2, 'contextReady': bool(ws.resume_history),
             'turn': self.turn, 'elapsed': chat.elapsed, 'status': chat.status,
             'busy': ws.busy, 'stopping': ws.stopping, 'reviewing': ws.reviewing,
@@ -161,9 +162,12 @@ class ChatController:
         if self.check_connection:
             self.check_connection(self.provider)
         preview = '\n\n'.join(f'{role.title()}:\n{text}' for role, text in chat.restored)
+        # Keep ordinary approval callbacks positional. Chat only must opt out
+        # explicitly: never retry it as a project-enabled request.
+        scope = {} if chat.workspace.project_access is True else {'project_access': False}
         if self.approve(self.project, chat.name, self.provider, self.model, 'context',
                         'Include these messages with your next prompt on this model. Nothing is sent now.',
-                        preview) is not True:
+                        preview, **scope) is not True:
             return
         self._check_project()
         if self.check_connection:
@@ -334,7 +338,7 @@ class ChatController:
         except ProjectError:
             raise ProjectError(_FOLDER) from None
 
-    def handle(self, name, args):
+    def handle(self, name, args, *, phone_admission=None):
         if (self._closed or not isinstance(name, str) or not isinstance(args, dict)
                 or type(args.get('id')) is not int or args['id'] != self.active):
             raise ProjectError(_STALE)
@@ -354,6 +358,9 @@ class ChatController:
             self._require_idle()
             if not self.project or not self.approve or type(args['enabled']) is not bool:
                 raise ProjectError('Project tools unavailable. Open a trusted project first.')
+            if ws.project_access and not args['enabled'] and ws.resume_history:
+                # Project approval may have skipped the preview required in Chat only.
+                self._chat.restored, ws.resume_history = ws.resume_history, []
             ws.project_access = args['enabled']
         elif name == 'chat.context':
             self._resume_context()
@@ -367,7 +374,7 @@ class ChatController:
             destination = profile.public_route(args['provider'], args['model'])
             if not destination or destination != (self.provider, self.model):
                 raise ProjectError('Check the provider and model for this chat before sending.')
-            self._submit(name, args)
+            self._submit(name, args, phone_admission=phone_admission)
         elif name == 'chat.stop':
             if not ws.can_stop:
                 raise ProjectError('No running turn to stop.')
@@ -386,7 +393,7 @@ class ChatController:
                 ws.move(args['index'], args['target'])
         self._version += 1
 
-    def _submit(self, name, args):
+    def _submit(self, name, args, *, phone_admission=None):
         ws = self.workspace
         root = self._check_project()
         if name == 'chat.resume':
@@ -406,13 +413,15 @@ class ChatController:
             interrupt = args.get('interrupt', False)
             if type(interrupt) is not bool or interrupt and (not ws.busy or ws.stopping):
                 raise ProjectError('Wait for the turn to stop before sending again.')
+            if phone_admission is not None:
+                self._require_idle()
             if self.blocked:
                 ws.enqueue(text, interrupt=interrupt)
                 if interrupt:
                     self._progress()
                 return
             try:
-                ws.send(root, self.model, self.provider, text)
+                ws.send(root, self.model, self.provider, text, phone_admission=phone_admission)
             except (ValueError, RuntimeError, OSError):
                 raise ProjectError(_FOLDER) from None
         self._started(text)
@@ -442,6 +451,8 @@ class ChatController:
         else:
             chat.restored = []
             chat.append('user', text)
+            if self.workspace.phone_turn:
+                chat.messages[-1]['remote'] = True
         self._progress()
 
     def _progress(self):
@@ -507,7 +518,7 @@ class ChatController:
             from .project_env import requests
             chat.messages[-1].update(provider=self.provider, model=ws.actual_model, tier=ws.tier,
                                      stats=ws.turn_stats, elapsed=chat.elapsed)
-            chat.requests = requests(value)
+            chat.requests = [] if ws.phone_turn else requests(value)
             if chat.requests:
                 ws.pause_queue()
                 # Never stack native dialogs. Other names stay in Secrets.

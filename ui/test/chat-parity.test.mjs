@@ -4,14 +4,16 @@ import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const bundle = buildSync({ stdin: { resolveDir: directory, contents: `
   export { StudioContext } from './bridge.js';
+  export { default as Setup } from './Setup.jsx';
   export { default as Chat, Agents } from './Chat.jsx';` },
-  bundle: true, platform: 'node', packages: 'external', loader: { '.css': 'empty' }, write: false });
+  bundle: true, platform: 'node', packages: 'external', loader: { '.css': 'empty', '.png': 'empty' }, write: false });
 const mod = {};
 const require = createRequire(import.meta.url);
 // The desktop catalog is a client-only external store. Read its initial snapshot
@@ -24,11 +26,17 @@ const { StudioContext, Chat, Agents } = mod.exports;
 const chat = { id: 2, version: 4, chats: [{ id: 1, name: 'Inactive chat' }, { id: 2, name: 'Release notes' }],
   provider: 'local', model: 'demo', busy: true, turn: 3, status: 'Waiting for reply…', elapsed: 65,
   messages: [], pending: ['private follow-up', 'later prompt'], canStop: true };
-function show(component, changes = {}, { locked = false, draft = 'draft', config = {} } = {}) {
+function show(component, changes = {}, { locked = false, draft = 'draft', config = {}, access } = {}) {
   const state = { chat: { ...chat, ...changes }, project: 'demo', review: { locked }, setup: { profile: 'fixture' },
     config: { 'display.tool_progress': true, 'display.show_cost': true, 'suite.show_stats': true, ...config } };
-  return renderToStaticMarkup(createElement(StudioContext.Provider, { value: { state, draft } }, createElement(component)));
+  return renderToStaticMarkup(createElement(StudioContext.Provider, { value: { state, draft, access } }, createElement(component)));
 }
+
+test('Chat does not offer remembered approval when the store is unavailable', () => {
+  const view = show(Chat, { projectTools: true }, { access: { count: null, full: false } });
+  assert.match(view, /Permissions unavailable/);
+  assert.doesNotMatch(view, /Choose once or always/);
+});
 
 test('Auto preview after a review compares the draft with the retained ordinary session', () => {
   const reviewed = { busy: false, pending: [], status: 'Review ready', actualModel: 'demo', sessionModel: 'reason' };
@@ -127,4 +135,251 @@ test('Chat keeps its native switcher and guards editing, row boundaries and prio
   assert.match(show(Chat, {}, { locked: true }), /aria-label="Edit queued prompt 2"[^>]*disabled/);
   const idle = show(Chat, { busy: false, pending: [] });
   assert.doesNotMatch(idle, /aria-label="(?:Search chats|Rename chat)"[^>]*disabled/);
+});
+
+// Let React mount and retire keyed controls, without a native webview or dock.
+async function mountChat(t, setup = {}) {
+  globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget() }));
+  t.after(() => {
+    act(() => root.unmount());
+    delete globalThis.window;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  });
+  const app = { active: 'editor', calls: [], allow: true, actions: {}, steps: [], setup };
+  const Control = react.forwardRef((props, ref) => {
+    const [node] = react.useState(() => ({ clientHeight: 40, focus() { app.active = this; },
+      showModal() { app.dialog = this; }, close() { app.dialog = null; } }));
+    react.useImperativeHandle(ref, () => node, []);
+    react.useLayoutEffect(() => {
+      if (props.autoFocus) node.focus();
+      return () => { if (app.active === node) app.active = null; };
+    }, []);
+    const action = props['data-action'];
+    react.useLayoutEffect(() => {
+      if (!action) return;
+      app.actions[action] = node;
+      return () => { delete app.actions[action]; };
+    }, [action]);
+    if (props.className === 'setup-tour') app.steps.push(props['data-step']);
+    node.props = props;
+    if (props['aria-label']) app[props['aria-label']] = node;
+    if (props.className === 'chat-hint') app[props.children[0].split(' · ')[0].trim()] = node;
+    return react.Children.toArray(props.children).filter(react.isValidElement);
+  });
+  const client = { ...react, createElement: (type, ...args) =>
+    createElement(typeof type === 'string' ? Control : type, ...args) };
+  const mounted = {};
+  compileFunction(bundle.outputFiles[0].text, ['module', 'require', 'CSS', 'ResizeObserver'])(mounted,
+    id => id === 'react' ? client : id === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : require(id),
+    { supports: () => true }, class { observe() {} disconnect() {} });
+  const { StudioContext, Chat, Setup } = mounted.exports;
+  const drafts = { 1: 'other draft', 2: 'my draft' };
+  const call = async (...args) => {
+    if (args[0] === 'local.list') return { models: [], job: { busy: false } };
+    if (args[0] === 'setup.catalog') return [{ id: 'custom', kind: 'local', models: ['demo'] },
+      { id: 'example', kind: 'key', models: ['alpha'] }, { id: 'openai-codex', kind: 'codex', models: ['beta'] }];
+    app.calls.push(args);
+    return app.allow;
+  };
+  function Host({ id, version, pending, chats }) {
+    const [draft, setDraft] = react.useState(drafts[2]);
+    const state = { project: 'demo', review: {}, workspace: { view: { drafts } },
+      setup: { endpoint: 'http://localhost:8080/v1', keys: [], firstRun: false, ...app.setup },
+      chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1 } };
+    const value = { state, draft, setDraft, call, act: call, markDirty() {}, notify() {}, confirm: async () => true };
+    return createElement(StudioContext.Provider, { value }, createElement(Chat), createElement(Setup));
+  }
+  app.openSetup = detail => act(() => { window.dispatchEvent(new CustomEvent('studio:setup', { detail })); });
+  app.click = name => {
+    const { disabled, onClick } = app.actions[name].props;
+    assert.ok(!disabled, `${name} is disabled`);
+    return onClick();
+  };
+  let chats = chat.chats;
+  app.show = (id, version, pending = []) => act(async () => {
+    if (!chats.some(item => item.id === id)) chats = [...chats, { id, name: 'New chat' }];
+    root.render(createElement(Host, { id, version, pending, chats }));
+  });
+  await app.show(2, 4);
+  return app;
+}
+
+test('phone changes leave the editor alone and never redirect Enter or drafts to another chat', async t => {
+  const app = await mountChat(t);
+  await app.show(3, 5);
+  assert.equal(app.active, 'editor');
+  window.dispatchEvent(new Event('studio:focus-chat'));
+  assert.equal(app.active, app['Message Devtonic']);
+  act(() => app.active.props.onChange({ target: { value: 'unfinished' } }));
+  await app.show(2, 6);
+  assert.equal(app.active, null);
+  assert.equal(app['Message Devtonic'].props.value, 'my draft');
+  app.Send.focus();
+  await app.show(3, 7);
+  assert.equal(app.active, null);
+  assert.equal(app['Message Devtonic'].props.value, 'unfinished');
+  assert.deepEqual(app.calls, []);
+});
+
+test('a held Space cannot follow Project tools to another chat or revision', async t => {
+  const app = await mountChat(t);
+  const tools = () => app['Project tools'];
+  assert.equal(tools().props['aria-pressed'], true);
+  tools().focus();
+  await app.show(2, 4);
+  assert.equal(app.active, tools());
+  for (const [id, version] of [[1, 5], [1, 6], [3, 6]]) {
+    const held = tools();
+    held.focus();
+    await app.show(id, version);
+    assert.notEqual(tools(), held, 'the focused button must be retired before keyup');
+    assert.equal(app.active, null);
+    assert.equal(tools().props['aria-pressed'], false);
+  }
+  assert.deepEqual(app.calls, []);
+  await act(async () => tools().props.onClick());
+  assert.deepEqual(app.calls, [['chat.access', { id: 3, version: 6, enabled: true }]]);
+});
+
+test('chat changes retire header and composer actions but a revision does not interrupt typing', async t => {
+  const app = await mountChat(t, { endpoint: '' });
+  const labels = ['Close chat', 'New chat', 'Review saved context', 'Set up chat', 'Review files', 'Choose model'];
+  const input = app['Message Devtonic'];
+  input.focus();
+  act(() => input.props.onChange({ target: { value: 'unfinished' } }));
+  for (const [id, version] of [[2, 5], [1, 6]]) {
+    const before = labels.map(label => app[label]);
+    await app.show(id, version);
+    if (id === 2) {
+      assert.equal(app.active, input);
+      assert.equal(input.props.value, 'unfinished');
+      app['Close chat'].focus();
+    } else assert.equal(app.active, null);
+    assert.deepEqual(labels.filter((label, i) => app[label] === before[i]), [], 'controls reused across scopes');
+  }
+  assert.deepEqual(app.calls, []);
+  await act(async () => app['Review saved context'].props.onClick());
+  assert.deepEqual(app.calls, [['chat.context', { id: 1, version: 6 }]]);
+});
+
+test('returning by phone does not autofocus a stale queue edit', async t => {
+  const app = await mountChat(t);
+  await app.show(2, 5, ['queued']);
+  act(() => app['Edit queued prompt 1'].props.onClick());
+  assert.equal(app.active.props.value, 'queued');
+  await app.show(2, 6);
+  app.active = 'editor';
+  await app.show(1, 7);
+  await app.show(2, 8);
+  assert.equal(app.active, 'editor');
+});
+
+test('only successful local navigation focuses its own destination', async t => {
+  const app = await mountChat(t);
+  await act(async () => app.Conversation.props.onChange({ target: { value: '1' } }));
+  await app.show(1, 5);
+  assert.equal(app.active, app['Message Devtonic']);
+  await act(async () => app['New chat'].props.onClick());
+  await app.show(3, 6);
+  assert.equal(app.active, app['Message Devtonic']);
+  await act(async () => app['Close chat'].props.onClick());
+  await app.show(2, 7);
+  assert.equal(app.active, app['Message Devtonic']);
+  app.allow = false;
+  await act(async () => app['New chat'].props.onClick());
+  await app.show(1, 8);
+  assert.equal(app.active, null);
+  assert.deepEqual(app.calls.map(([name]) => name), ['chat.select', 'chat.new', 'chat.close', 'chat.new']);
+});
+
+test('a late local acknowledgement cannot refocus a subsequent phone selection', async t => {
+  const app = await mountChat(t);
+  const reply = Promise.withResolvers();
+  app.allow = reply.promise;
+  act(() => { app['New chat'].props.onClick(); });
+  await app.show(3, 5);
+  await app.show(1, 6);
+  await act(async () => reply.resolve(true));
+  assert.equal(app.active, 'editor');
+});
+
+for (const [change, id, version] of [['phone switch', 1, 5], ['new revision', 2, 5], ['different chat ID', 3, 4]]) {
+  test(`a ${change} retires setup without rendering the old model draft even once`, async t => {
+    const app = await mountChat(t, { keys: ['example'] });
+    app.openSetup({ provider: 'example', model: 'draft' });
+    act(() => app.click('next'));
+    assert.equal(app['Model ID'].props.value, 'draft');
+    assert.ok(app.actions.apply && app.actions.save);
+    app.steps.length = 0;
+    await app.show(id, version);
+    assert.deepEqual(app.steps, []);
+    assert.equal(app.dialog, null);
+    assert.deepEqual(app.calls, []);
+  });
+}
+
+test('a delayed apply acknowledgement cannot close a fresh setup dialog', async t => {
+  const app = await mountChat(t, { keys: ['example'] });
+  app.openSetup({ provider: 'example', model: 'draft' });
+  act(() => app.click('next'));
+  const reply = Promise.withResolvers();
+  app.allow = reply.promise;
+  act(() => { app.click('apply'); });
+  assert.deepEqual(app.calls, [['chat.route', { id: 2, version: 4, provider: 'example', model: 'draft' }]]);
+  await app.show(2, 5);
+  app.openSetup();
+  const fresh = app.dialog;
+  await act(async () => reply.resolve(true));
+  assert.ok(fresh && app.dialog === fresh);
+  assert.equal(app.dialog.props['data-step'], 0);
+});
+
+test('first-run setup starts over on a phone switch and saves only after the new connection snapshot', async t => {
+  const app = await mountChat(t, { firstRun: true });
+  act(() => app.click('key'));
+  await app.show(3, 5);
+  assert.equal(app.dialog.props['data-step'], 0);
+  act(() => app.click('codex'));
+  await act(async () => app.click('connect'));
+  assert.ok(app.actions.save.props.disabled);
+  app.setup.codex = true;
+  await app.show(3, 5);
+  assert.equal(app.actions.apply, undefined);
+  await act(async () => app.click('save'));
+  assert.equal(app.dialog, null);
+  assert.deepEqual(app.calls, [['setup.codex', undefined], ['setup.save',
+    { id: 3, version: 5, provider: 'openai-codex', model: 'beta', endpoint: '' }]]);
+});
+
+test('first-run manual local setup saves its endpoint and completes on the route revision', async t => {
+  const app = await mountChat(t, { firstRun: true, endpoint: '' });
+  await act(async () => app.click('local'));
+  act(() => app.click('manual'));
+  const endpoint = 'http://127.0.0.1:9090/v1';
+  act(() => app['Local endpoint'].props.onChange({ target: { value: endpoint } }));
+  act(() => app.click('next'));
+  act(() => app['Model ID'].props.onChange({ target: { value: 'suite-loopback' } }));
+  const saved = Promise.withResolvers();
+  app.allow = saved.promise;
+  act(() => { app.click('save'); });
+  app.setup = { firstRun: false, endpoint };
+  await app.show(2, 5);
+  await act(async () => saved.resolve(true));
+  assert.equal(app.dialog, null);
+  assert.deepEqual(app.calls, [['setup.save', { id: 2, version: 4, provider: 'custom', model: 'suite-loopback', endpoint }]]);
+});
+
+test('adding a key preserves the requested model and applies it in the opening chat only', async t => {
+  const app = await mountChat(t);
+  app.openSetup({ provider: 'example', model: 'requested' });
+  await act(async () => app.click('add-key'));
+  assert.ok(app.actions.save.props.disabled);
+  app.setup.keys = ['example'];
+  await app.show(2, 4);
+  await act(async () => app.click('apply'));
+  assert.equal(app.dialog, null);
+  assert.deepEqual(app.calls, [['setup.key', { provider: 'example' }], ['chat.route',
+    { id: 2, version: 4, provider: 'example', model: 'requested' }]]);
 });

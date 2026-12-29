@@ -106,7 +106,8 @@ class LifecycleTests(unittest.TestCase):
         destroyed = Event()
         host.frame.Destroy.side_effect = destroyed.set
 
-        def running(project, text, ask, cancel):
+        def running(project, text, ask, cancel, *, consent_read):
+            self.assertTrue(callable(consent_read))
             ask('terminal', 'Run?', 'fixture')
             started.set()
             cancel.wait(4)

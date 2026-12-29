@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from . import project_env
+from .access_controls import AccessControls, valid_request as access_request
 from .browser import Browser
 from .desktop_actions import open_action, valid_action
 from .home import current_profile, notify_started, startup_signal
@@ -87,7 +88,7 @@ class Worker:
                 studio.close()
                 return
             if callable(job):
-                # Only the native frame can enqueue a final save + update handoff.
+                # Only the native frame can enqueue a handoff or a linked-phone action.
                 job()
                 continue
             if job:
@@ -153,11 +154,12 @@ class Worker:
                         self.deliver(envError=True)
 
 
-class Desktop:
+class Desktop(AccessControls):
     def __init__(self, root, *, project=None, updates=None, lease=None):
         import wx
         import wx.html2 as html
         from .google_workspace import GoogleWorkspace
+        from .tool_permissions import ToolPermissions
         from .workspace_store import WorkspaceStore
 
         self.wx = wx
@@ -172,6 +174,8 @@ class Desktop:
         self.pending = set()
         self.switching = None
         self.signing_in = None
+        self.permissions = ToolPermissions()
+        self.phone = None
         self.setup = Setup(self.ask_key, self.open_browser, self.launch_profile)
         studio = Studio(ChatController(approve=self.approve_project),
                         agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
@@ -256,6 +260,7 @@ class Desktop:
         if 'state' in reply:
             switched = reply['state']['epoch'] != self.state['epoch']
             if switched:
+                self.leave_project()
                 self.browser.close()
                 self.dirty = self.writing = self.code_dirty = False
             self.state = reply['state']
@@ -288,7 +293,7 @@ class Desktop:
         self.wx.CallAfter(run)
         return result.result()
 
-    def decision(self, title, description, allow):
+    def decision(self, title, description, allow, *, always=None):
         """A native, deny-by-default decision. No renderer method can grant it."""
         wx = self.wx
         if '\x00' in description or not description:
@@ -309,13 +314,20 @@ class Desktop:
             accept = wx.Button(dialog, wx.ID_OK, allow)
             buttons.Add(deny, 0, wx.RIGHT, 10)
             buttons.Add(accept)
+            if always:
+                remember = wx.Button(dialog, wx.ID_YES, always)
+                remember.Bind(wx.EVT_BUTTON, lambda _: dialog.EndModal(wx.ID_YES))
+                buttons.Add(remember, 0, wx.LEFT, 10)
             body.Add(buttons, 0, wx.ALIGN_RIGHT | wx.ALL, 14)
             dialog.SetSizer(body)
             dialog.SetEscapeId(wx.ID_CANCEL)
             deny.SetDefault()
             deny.SetFocus()
             dialog.CentreOnParent()
-            return dialog.ShowModal() == wx.ID_OK
+            answer = dialog.ShowModal()
+            if always and answer == wx.ID_YES:
+                return 'always'
+            return answer == wx.ID_OK
 
     def _exclusive(self, action):
         def prompt():
@@ -327,23 +339,6 @@ class Desktop:
             finally:
                 self.modal = False
         return self._native(prompt)
-
-    def approve_project(self, project, chat, provider, model, kind, summary, detail):
-        title, label = {
-            'read': ('Share project files for this turn?', 'Allow reads this turn'),
-            'edit': ('Apply this change to disk?', 'Apply this change'),
-            'terminal': ('Run this command on your computer?', 'Run once'),
-            'output': ('Send this output to the model?', 'Share this output'),
-            'context': ('Continue with these saved messages?', 'Use this context'),
-        }[kind]
-        text = (f'Profile: {current_profile()}  ·  Chat: {chat}\nFolder: {project.root}\n'
-                f'Destination: {provider} · {model}\n\n{summary}\n\n{detail}')
-
-        def show():
-            if self.writing or kind in ('edit', 'terminal') and getattr(self, 'code_dirty', False):
-                raise ProjectError('Save your open edits before running a command or making a change.')
-            return self.decision(title, text, label)
-        return self._exclusive(show)
 
     def confirm_model(self, text):
         return self._exclusive(lambda: self.confirm(text))
@@ -456,6 +451,9 @@ class Desktop:
         if name == 'ui.theme':
             self.chrome.apply(args['theme'])
             self.reply(id=request.id, data=True)
+            return
+        if access_request(name, args):
+            self.access_request(request)
             return
         if name == 'app.restart':
             self._restart(request.id, args['version'])
@@ -622,6 +620,7 @@ class Desktop:
                     self.modal = False
         self.normal_close = ordinary
         self.closed = True
+        self.leave_project()
         self.browser.close()
         self.worker.close()
         self.frame.Destroy()

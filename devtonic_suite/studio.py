@@ -7,6 +7,7 @@ import secrets
 from urllib.parse import unquote, urlsplit
 
 from . import browser, electron_history, mission, preferences, project_env, workspace_state
+from .access_controls import valid_request as access_request
 from .desktop_actions import valid_action
 from .local_models import valid_request as local_request
 from .profile import _unique
@@ -60,6 +61,7 @@ def decode(raw, token):
                 or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
                 or not (valid_request(data['name'], data['args'])
                         or _google_request(data['name'], data['args'])
+                        or access_request(data['name'], data['args'])
                         or workspace_state.valid_request(data['name'], data['args'])
                         or preferences.valid_request(data['name'], data['args'])
                         or browser.valid_request(data['name'], data['args'])
@@ -295,6 +297,26 @@ class Studio:
     def check_epoch(self, epoch):
         if epoch != self.epoch:
             raise ProjectError('The project changed. Please try again.')
+
+    def phone_action(self, name, args, admission):
+        # Native channel only. No provider, tool setting, interrupted prompt or
+        # local draft can be supplied by a linked phone.
+        if admission is None or name not in ('new', 'select', 'stop', 'send'):
+            raise ProjectError('Unknown phone action.')
+        if name != 'stop' and self.review.state(self.chat)['locked']:
+            raise ProjectError('Finish the current review or context action first.')
+        if name == 'send':
+            self.chat.check_scope(args['id'], args['version'])
+            if self.chat.workspace.resume_history:
+                raise ProjectError('Finish the current context action first.')
+            if self.setup:
+                self._check_route(self.chat.provider)
+            destination = dict(provider=self.chat.provider, model=self.chat.model)
+            self.chat.handle('chat.send', {**args, **destination}, phone_admission=admission)
+        else:
+            with admission:
+                self.chat.handle('chat.' + name, args)
+        self._save()
 
     def handle(self, epoch, name, args):
         self.check_epoch(epoch)

@@ -214,6 +214,8 @@ class AccessScopeTests(unittest.TestCase):
         host.modal = host.closed = host.writing = False
         host.signing_in = None
         host.decision = Mock(return_value=True)
+        host.permissions = Mock()
+        host.permissions.allows.return_value = False
         project = NS(root=Path('selected-root'))
         args = (project, 'My chat', 'provider', 'small-model', 'edit', 'Edit main.py', 'diff preview')
         self.assertTrue(host.approve_project(*args))

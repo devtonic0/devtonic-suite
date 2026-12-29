@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import select
 import selectors
 import shutil
@@ -13,18 +14,22 @@ import sys
 import tempfile
 from time import monotonic
 
-from .project import ProjectError, _version
-from .studio_git import _scratch
+from .project import ProjectError, _relative, _version
+from .review import check_review_path
+from .studio_git import _metadata, _scratch, _stat
 
 
 TIMEOUT = 120
 _WINDOWS = sys.platform == 'win32'
 _OUTPUT = 32 * 1024
 _PATH = ('/opt/homebrew/bin:' if sys.platform == 'darwin' else '') + '/usr/local/bin:/usr/bin:/bin'
-_INVALID = 'Choose a supported test, check, build or Git inspection command. No shell or custom arguments.'
+_INVALID = 'Choose a supported developer command. No shell, chaining or redirects.'
+_RESTORE = 'git restore -- '
+_INDEX_LIMIT = 4 * 1024 * 1024  # Same bounded local index as the Git panel.
+_INDEX_ERROR = 'Restore requires one unchanged regular file at the exact path in the Git index.'
 _DIRECTORY = 'Cannot verify the project directory for this command.'
 _WITHHELD = 'Command ran. Output withheld: not safe, complete plain text within 32 KiB.'
-_NPM = {'test', 'run test', 'run test:unit', 'run build', 'run check', 'run lint', 'run typecheck'}
+_NPM = {'test', 'run test', 'run test:unit', 'run build', 'run check', 'run lint', 'run typecheck', 'ci'}
 _GIT = {'status', 'status --short', 'status -sb', 'status --porcelain', 'diff', 'diff --stat',
         'diff --check', 'diff --name-only', 'diff --cached', 'diff --staged', 'diff --cached --stat'}
 _PYTEST = {'pytest', 'pytest -q', 'pytest -v', 'pytest -x', 'pytest tests', 'pytest -q tests'}
@@ -55,6 +60,16 @@ def _argv(project, command):
         name, args = 'python3', ['-m', *command.split()]
     elif name == 'npm' and tail in _NPM:
         args = ['--prefix', '.', *args]  # Don't search for a package in a parent directory.
+    elif command.startswith(_RESTORE):
+        target = command[len(_RESTORE):]
+        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./-]*', target):
+            raise ProjectError(_INVALID)
+        path = _relative(target)
+        if path.as_posix() != target:
+            raise ProjectError(_INVALID)
+        check_review_path(path)
+        args = ['--no-pager', '--literal-pathspecs', '-c', 'core.fsmonitor=false',
+                '-c', 'core.hooksPath=' + os.devnull, 'restore', '--worktree', '--', target]
     elif name == 'git' and tail in _GIT:
         if args[0] == 'diff':
             args.extend(['--no-ext-diff', '--no-textconv'])
@@ -228,13 +243,45 @@ def _versions(argv, command):
     return tuple(_version(os.stat(path)) for path in paths)
 
 
-def _run(project, command, argv, versions, stopped, job):
+def _job(project):
+    if _WINDOWS:
+        from .windows_command import WindowsJob
+        return closing(WindowsJob(project))  # Each job kills descendants and closes after one run.
+    return nullcontext()
+
+
+def _index(project):
+    # Snapshot metadata only after read consent. No Git process before terminal consent.
+    with project._folder(Path()) as root:
+        if _stat(root, '.git') is None:
+            return None
+    return _metadata(project, Path('.git/index'), _INDEX_LIMIT)
+
+
+def _check_restore(project, target, index):
+    if target != project.read(target.path):
+        raise ProjectError('File changed while awaiting permission. Check the file again.')
+    if not index or index != _index(project):
+        raise ProjectError(_INDEX_ERROR)
+
+
+def _run(project, command, argv, versions, stopped, job, *, probe=False, index=None, target=None):
     with tempfile.TemporaryDirectory(prefix='suite-command-', dir=_scratch(project)) as home:
         env = _environment(home, command.startswith('git '))
         if job:
             env.update(job.environment(home, argv[0], npm=command.startswith('npm ')))
+        if index is not None:
+            # Restore from the verified snapshot, never from a live index that could
+            # become a subtree between the final check and Git opening the file.
+            snapshot = Path(home) / 'index'
+            snapshot.write_bytes(index)
+            env['GIT_INDEX_FILE'] = str(snapshot)
         if _argv(project, command) != argv or _versions(argv, command) != versions:
             raise ProjectError('The executable changed. Check the installation.')
+        if probe:
+            argv = [*argv[:-4], 'ls-files', '--stage', '-z', '--', argv[-1]]
+        elif target is not None:
+            _check_restore(project, target, index)
         with project._folder(Path()) as folder:
             if stopped.is_set():
                 raise ProjectError('Turn stopped.')
@@ -249,15 +296,34 @@ def _run(project, command, argv, versions, stopped, job):
         raise ProjectError(_WITHHELD) from None
 
 
-def run(project, command, ask, stopped):
+def run(project, command, ask, stopped, *, consent_read):
     argv = _argv(project, command)
     versions = _versions(argv, command)
-    context = nullcontext()
-    if _WINDOWS:
-        from .windows_command import WindowsJob
-        context = closing(WindowsJob(project))  # Require working job control before asking.
-    with context as job:
-        ask('terminal', f'Run {command} once? This is not a sandbox. Runs with your OS user privileges and can '
+    target = index = None
+    warning = ''
+    if command.startswith(_RESTORE):
+        # Even a failed read can disclose file existence or private content.
+        consent_read()
+        target = project.read(argv[-1])
+        index = _index(project)
+        warning = 'Danger: this will check the Git index with git ls-files and discard unstaged changes in this file. '
+    elif command == 'npm ci':
+        warning = 'Danger: this replaces node_modules and can run dependency install scripts. '
+    with _job(project) as job:  # Require working job control before asking.
+        ask('terminal', f'{warning}Run {command}? This is not a sandbox. Runs with your OS user privileges and can '
             'run project scripts, access or change other files and use the network. Only approve trusted projects. '
             'Exact argument list:', json.dumps(argv))
-        return _run(project, command, argv, versions, stopped, job)
+        if target is not None:
+            _check_restore(project, target, index)
+            # Even a literal pathspec matches descendants. Compare the complete
+            # stage-zero record (including the OID) in the approved and live indexes.
+            expected = None
+            for source in (index, None):
+                with _job(project) as check:
+                    code, entry = _run(project, command, argv, versions, stopped, check, probe=True, index=source)
+                if (code or not re.fullmatch(r'100(?:644|755) [0-9a-f]{40}(?:[0-9a-f]{24})? 0\t'
+                                             + re.escape(argv[-1]) + '\0', entry)
+                        or expected is not None and entry != expected):
+                    raise ProjectError(_INDEX_ERROR)
+                expected = entry
+        return _run(project, command, argv, versions, stopped, job, index=index, target=target)

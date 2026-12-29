@@ -75,6 +75,9 @@
     q('[aria-label="Close model selector"]').click();
     panel('settings');
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
+    await wait('permissions default to asking', () => q('.danger-card [role="switch"][aria-checked="false"]')
+      && q('[aria-label="Agent permissions"]')?.textContent.includes('Always allow')
+      && q('[aria-label="Link a phone"] button')?.textContent === 'Link a phone');
     await wait('verified update ready', () => q('.app-updates')?.textContent.includes('0.1.0a999999')
       && q('.update-ready') && q('.app-updates [role="switch"][aria-checked="true"]:enabled'));
     await wait('update notification', () => q('.update-notice .update-restart:enabled') && q('.update-later'));

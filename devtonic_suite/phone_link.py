@@ -1,0 +1,358 @@
+"""One outbound, memory-only phone link per Suite window and workspace epoch.
+
+Keep the invitation private. Someone with a copy and a recording of the pairing
+exchange can recover the session key. Only the native owner may display it.
+"""
+from collections.abc import Callable
+from contextlib import contextmanager
+from ipaddress import ip_address
+import json
+import logging
+import re
+import secrets
+import ssl
+from threading import Event, Lock, Thread
+from time import monotonic, time
+from urllib.parse import urlsplit
+
+
+_MAX_FRAME = 524288
+_MAX_IDS = 4096
+_SKEW = 60
+_FAILURE = 'Could not complete that action. Check the desktop.'
+
+
+def _valid_origin(origin, allow_loopback):
+    # urlsplit alone strips whitespace, accepts empty delimiters and even
+    # ignores some text following a bracketed IPv6 literal. Require a round trip.
+    if not isinstance(origin, str) or not origin.isascii() or len(origin) > 270:
+        return False
+    try:
+        parts = urlsplit(origin)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return False
+    if not host or port == 0 or '%' in host:
+        return False
+    if parts.scheme == 'ws':
+        return allow_loopback and port is not None and origin == f'ws://127.0.0.1:{port}'
+    if not origin.startswith('wss://'):
+        return False
+    try:
+        literal = ip_address(host)
+    except ValueError:
+        # Avoid numeric shorthand and octal / hexadecimal IPv4 interpretations
+        # that differ between desktop DNS and mobile URL parsers.
+        if (len(host) > 253 or re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]*)', host.split('.')[-1])
+                or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
+                           for label in host.split('.'))):
+            return False
+    else:
+        if literal.version == 6:
+            host = f'[{host}]'
+    return origin.lower() == 'wss://' + host + (f':{port}' if port else '')
+
+
+def _connect(url):
+    # Optional in a source checkout or wheel. Don't issue a QR if either
+    # dependency is missing. The synchronous client does not follow redirects.
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
+    from websockets.sync.client import connect
+
+    logger = logging.Logger('phone-link')
+    logger.disabled = True  # Even DEBUG-level protocol logs would include the room.
+    context = None
+    if url.startswith('wss:'):
+        # Certificate and hostname verification, without SSLKEYLOGFILE output.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        try:
+            import certifi  # The standalone Suite ships this CA bundle for updates.
+        except ImportError:
+            context.load_default_certs()
+        else:
+            context.load_verify_locations(cafile=certifi.where())
+    ws = connect(url, ssl=context, proxy=None, logger=logger, compression=None,
+                 open_timeout=5, close_timeout=1, ping_interval=10, ping_timeout=5,
+                 max_size=_MAX_FRAME, max_queue=4)
+    # The sync client removes the TCP timeout after its handshake. Bound
+    # sendall too, allowing time for keepalives on an otherwise idle link.
+    ws.socket.settimeout(20)
+    return ws
+
+
+def _valid_action(name, args):
+    if not isinstance(name, str) or not isinstance(args, dict):
+        return False
+    if name in ('state', 'unlink'):
+        return not args
+    if name not in ('send', 'new', 'stop', 'select'):
+        return False
+    numbers = {'id', 'version', 'target'} if name == 'select' else {'id', 'version'}
+    if args.keys() != (numbers | {'text'} if name == 'send' else numbers):
+        return False
+    if not all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in numbers):
+        return False
+    if name == 'send':
+        text = args['text']
+        if not isinstance(text, str) or len(text) > 8000 or not text.strip() or '\0' in text:
+            return False
+        try:
+            text.encode('utf-8')
+        except UnicodeError:
+            return False
+    return True
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _invalid(_):
+    raise ValueError
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+
+
+def _decode(frame, key, room):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if (not isinstance(frame, str) or not 56 < len(frame) <= _MAX_FRAME
+            or len(frame) % 2 or not re.fullmatch('[0-9a-f]+', frame)):
+        return None
+    raw = bytes.fromhex(frame)
+    try:
+        plain = AESGCM(key).decrypt(raw[:12], raw[12:], f'devtonic:1:{room}:phone'.encode())
+        body = json.loads(plain.decode('utf-8'), object_pairs_hook=_unique,
+                          parse_constant=_invalid, parse_float=_invalid)
+    except (InvalidTag, ValueError, RecursionError):
+        return None
+    if (isinstance(body, dict) and type(body.get('at')) is int
+            and isinstance(body.get('id'), str) and re.fullmatch('[0-9a-f]{32}', body['id'])):
+        return body
+    return None
+
+
+def _encode(body, key, room):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    plain = _json(body).encode('utf-8')
+    if 2 * (len(plain) + 28) > _MAX_FRAME:
+        raise ValueError
+    nonce = secrets.token_bytes(12)
+    return (nonce + AESGCM(key).encrypt(nonce, plain, f'devtonic:1:{room}:desktop'.encode())).hex()
+
+
+class PhoneLink:
+    """Single-use. Callbacks run serially on a worker, never under the status lock.
+
+    The host must also recheck this link's identity and workspace epoch when
+    queued work reaches its owner. Only explicit ValueError messages are public.
+    ``transport(url)`` and ``allow_loopback`` are for trusted test code only.
+    """
+
+    def __init__(self, origin: str, confirm: Callable[[str], bool], dispatch: Callable[[str, dict], object],
+                 *, clock=time, transport=_connect, allow_loopback=False):
+        if not _valid_origin(origin, allow_loopback):
+            raise ValueError('Use a secure relay origin: wss://host[:port]')
+        self._room = secrets.token_hex(16)
+        self._url = f'{origin}/v1/{self._room}'
+        self._confirm, self._dispatch = confirm, dispatch
+        self._clock, self._transport = clock, transport
+        self._lock = Lock()
+        self._done = Event()
+        self._started = False
+        self._status = 'connecting'
+        self._socket = None
+        self._expires = 0
+        self._deadline = 0
+        self._key = None
+        self._seen = {}
+        self._last_request = 0
+
+    def start(self):
+        with self._lock:
+            if self._started or self._done.is_set():
+                return
+            self._started = True
+        Thread(target=self._run, name='phone-link', daemon=True).start()
+
+    def status(self) -> str:
+        with self._lock:
+            self._active()
+            return self._status
+
+    def invitation(self) -> str:
+        with self._lock:
+            if not self._active() or self._status != 'waiting':
+                return ''
+            return _json(dict(v=1, url=self._url, secret=self._key.hex(), expires=self._expires))
+
+    def close(self):
+        with self._lock:
+            self._finish('closed')
+
+    @contextmanager
+    def admission(self, current):
+        """Order the final local mutation against close, not slow preflight or saving."""
+        with self._lock:
+            if self._status != 'linked' or not self._active() or not current():
+                raise ValueError('Phone link ended.')
+            yield
+
+    # _finish and _active are called with _lock held. No socket or GUI waits.
+    def _finish(self, status):
+        self._status = status
+        self._key = None
+        self._expires = 0
+        self._seen.clear()
+        self._done.set()
+
+    def _active(self):
+        if self._expires and (self._clock() >= self._expires or monotonic() >= self._deadline):
+            self._finish('expired')
+        return not self._done.is_set()
+
+    def _watch(self):
+        # A synchronous native confirmation or dispatch may still be waiting
+        # on the GUI. Expire the invitation and close the socket independently.
+        while not self._done.wait(None if self.status() == 'linked' else .25):
+            pass
+        with self._lock:
+            ws = self._socket
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+
+    def _run(self):
+        delay = .5
+        while not self._done.is_set():
+            try:
+                with self._transport(self._url) as ws:
+                    with self._lock:
+                        if not self._active():
+                            return
+                        self._socket = ws
+                        if self._key is None:
+                            self._key = secrets.token_bytes(32)
+                            self._expires = int(self._clock()) + 120
+                            self._deadline = monotonic() + 120
+                            Thread(target=self._watch, name='phone-revoke', daemon=True).start()
+                        self._status = 'waiting' if self._expires else 'linked'
+                    delay = .5
+                    while not self._done.is_set():
+                        try:
+                            frame = ws.recv(timeout=1)
+                        except TimeoutError:
+                            continue
+                        self._receive(ws, frame)
+            except ImportError:
+                with self._lock:
+                    if self._active():
+                        self._finish('offline')
+                return
+            except Exception:
+                # Never log transport details, URLs, frames or exception text.
+                pass
+            with self._lock:
+                self._socket = None
+                if not self._active():
+                    return
+                if self._status == 'confirming':
+                    # Even an ambiguous failure sending the key is terminal.
+                    self._finish('closed')
+                    return
+                self._status = 'reconnecting' if self._key and not self._expires else 'offline'
+            self._done.wait(delay)
+            delay = min(8, delay * 2)
+
+    def _receive(self, ws, frame):
+        with self._lock:
+            if not self._active():
+                return
+            body = _decode(frame, self._key, self._room)
+            now = int(self._clock())
+            if not body or abs(now - body['at']) > _SKEW:
+                return
+            if self._status == 'waiting':
+                if (body.keys() != {'type', 'at', 'id', 'code'} or body['type'] != 'pair'
+                        or not isinstance(body['code'], str) or not re.fullmatch('[0-9]{6}', body['code'])):
+                    return
+                self._status = 'confirming'
+            elif (self._status not in ('confirming', 'linked')
+                  or body.keys() != {'type', 'at', 'id', 'name', 'args'}
+                  or body['type'] != 'request' or not _valid_action(body['name'], body['args'])
+                  or self._status == 'confirming' and body['name'] not in ('state', 'unlink')
+                  or not self._admit(body['id'], now)):
+                return
+            elif self._status == 'confirming' and body['name'] == 'state':
+                # The relay may have dropped the key handoff after the phone
+                # left. Only a request under the new key completes pairing.
+                self._expires = 0
+                self._status = 'linked'
+        if self._done.is_set():
+            return
+        if body['type'] == 'pair':
+            self._pair(ws, body)
+        else:
+            self._request(ws, body)
+
+    def _admit(self, request_id, now):
+        # A clock rollback must not make a previously evicted frame fresh again.
+        if now < self._last_request:
+            return False
+        self._last_request = now
+        # A request 60 seconds ahead of us remains fresh for another 120s.
+        # Keep the inclusive boundary, even across reconnects and failed writes.
+        while self._seen:
+            oldest = next(iter(self._seen))
+            if self._seen[oldest] >= now - 2 * _SKEW:
+                break
+            del self._seen[oldest]
+        if request_id in self._seen or len(self._seen) >= _MAX_IDS:
+            return False
+        self._seen[request_id] = now
+        return True
+
+    def _pair(self, ws, body):
+        if self._confirm(body['code']) is not True:
+            self.close()
+            return
+        with self._lock:
+            if not self._active():
+                return
+            key = secrets.token_bytes(32)
+            reply = dict(type='linked', at=int(self._clock()), id=body['id'], key=key.hex())
+            frame = _encode(reply, self._key, self._room)
+            self._key = key
+        if not self._done.is_set():
+            ws.send(frame)
+
+    def _request(self, ws, body):
+        unlink = body['name'] == 'unlink'
+        try:
+            result = True if unlink else self._dispatch(body['name'], body['args'])
+            payload = {'data': result}
+        except Exception as exc:
+            payload = {'error': str(exc) if type(exc) is ValueError and str(exc) else _FAILURE}
+        try:
+            with self._lock:
+                if not self._active():
+                    return
+                reply = dict(type='reply', at=int(self._clock()), id=body['id'])
+                try:
+                    frame = _encode({**reply, **payload}, self._key, self._room)
+                except (ValueError, TypeError, RecursionError, OverflowError):
+                    frame = _encode({**reply, 'error': _FAILURE}, self._key, self._room)
+            if not self._done.is_set():
+                ws.send(frame)
+        finally:
+            if unlink:
+                self.close()

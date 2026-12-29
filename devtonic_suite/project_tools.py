@@ -35,10 +35,11 @@ SCHEMAS = [
     _schema('edit_file', 'Propose replacing one unique, nonempty literal in a file read this turn. Use LF.',
             ['path', 'old_string', 'new_string'], path=_PATH, old_string=_STRING, new_string=_STRING),
     _schema('write_file', 'Propose a new UTF-8 file in an existing folder or replace a file read this turn. '
-            'Supply the complete text with LF. Each change needs approval.',
+            'Supply the complete text with LF. Suite checks the user’s edit policy.',
             ['path', 'content'], path=_PATH, content=_STRING),
     _schema('terminal', 'Request a project command, e.g. npm test, npm run build, python -m unittest, '
-            'pytest, git status or git diff. No shell, chaining or redirects. Output needs separate approval.',
+            'pytest, git status or git diff. npm ci and git restore -- path can destroy work; only request '
+            'when explicitly asked. No shell, chaining or redirects. Output has separate permissions.',
             ['command'], command=_STRING),
 ]
 _PARAMS = {s['name']: s['parameters'] for s in SCHEMAS}
@@ -146,9 +147,9 @@ class ProjectTools:
     def _consent(self):
         if self._sharing is None:
             self._sharing = False  # Failure, including dialog failure, is sticky for this turn.
-            self._ask('read', 'Share project files with this model for this turn only?',
+            self._ask('read', 'Share project files for this turn or remember this choice?',
                       'Allow folder listings, searches and saved text from non-private project files. '
-                      'Checks cannot detect every secret. Each edit and command needs separate approval.')
+                      'Checks cannot detect every secret. Edits and commands have separate permissions.')
             self._sharing = True
         if not self._sharing:
             raise ProjectError(_DENIED)
@@ -266,7 +267,7 @@ class ProjectTools:
                 raise ProjectError('Turn stopped.')
 
         try:
-            code, output = run(self.project, command, authorize, self._stopped)
+            code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
         finally:
             self._command_idle.set()
         try:

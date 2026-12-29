@@ -23,7 +23,7 @@ from .setup import Setup
 from .studio import Studio, decode, local_page, public_error
 from .studio_chat import ChatController
 from .updates import Updater
-from .window_chrome import WindowChrome
+from .window_chrome import WindowChrome, create_app
 
 
 _SWITCH = ('workspace.open', 'workspace.close', 'project.pick')
@@ -629,8 +629,7 @@ class Desktop(AccessControls):
 def launch(root):
     import wx
     from .update_install import register
-    app = wx.App(False)
-    app.SetAppName('Devtonic Suite')
+    app = create_app(wx)
     # The installer can be replacing build.json. Never use that file to
     # decide whether to participate in the installation-wide window lock.
     lease = register(root)

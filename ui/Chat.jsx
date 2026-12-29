@@ -18,7 +18,8 @@ import './chat.css';
 const scope = ({ id, version }) => ({ id, version });
 const chatName = chat => chat.chats.find(item => item.id === chat.id)?.name;
 const destination = chat => ({ ...scope(chat), provider: chat.provider, model: chat.model });
-const clock = seconds => [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+const clock = seconds => Number.isFinite(seconds)
+  ? [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':') : '';
 
 function useChatReady() {
   const { state: { chat, setup } } = useStudio();

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from .desktop_actions import public_link
 from .project import ProjectError
+from .window_chrome import create_app
 
 
 _INVALID = 'Enter an HTTP or HTTPS address without a username or password.'
@@ -94,6 +95,9 @@ class _Preview:
         self.view = view = html.WebView.New(backend) if disposable else _private_view(html, backend)
         self.frame = frame = wx.Frame(parent, title='Suite · Browser')
         try:
+            icon = Path(__file__).resolve().parents[1] / 'suite.png'
+            if sys.platform == 'linux' and icon.is_file():
+                frame.SetIcon(wx.Icon(str(icon), wx.BITMAP_TYPE_PNG))
             frame.SetMinSize(frame.FromDIP((580, 340)))
             area = wx.GetClientDisplayRect()
             size = frame.FromDIP((1060, 760))
@@ -296,8 +300,7 @@ def _serve():
         if not initial:
             return
         import wx
-        app = wx.App(False)
-        app.SetAppName('Suite Browser')
+        app = create_app(wx, 'Suite Browser')
         preview = _Preview(None, lambda: preview.close(), initial[1], disposable=True)
 
         def accept(tag, url=None):

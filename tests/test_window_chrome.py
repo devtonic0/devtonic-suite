@@ -1,10 +1,13 @@
 """Desktop window title, native theme negotiation, and caption controls."""
+from configparser import ConfigParser
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
+from devtonic_suite import desktop, window_chrome
 from devtonic_suite.desktop import Desktop
 from devtonic_suite.studio import decode
 
@@ -19,6 +22,24 @@ class ChromeTests(unittest.TestCase):
 
     def event(self, args, epoch=1):
         return SimpleNamespace(GetString=lambda: json.dumps(dict(id=1, epoch=epoch, name='ui.theme', token='ui', args=args)))
+
+    def test_gtk_identifies_the_launcher_before_app_startup(self):
+        entry = Path(__file__).resolve().parents[1] / 'scripts/native/devtonic-suite.desktop'
+        config = ConfigParser()
+        config.read(entry, encoding='utf-8')
+        launcher = config['Desktop Entry']
+        self.assertEqual(launcher['Icon'], entry.stem)
+        startup = Mock()
+        wx = Mock(Platform='__WXGTK__', App=startup.App, OK=1, ICON_INFORMATION=2)
+        installer = Mock()
+        installer.register.return_value.file = None
+        with patch.dict(sys.modules, wx=wx, **{'devtonic_suite.update_install': installer}), \
+                patch.object(sys, 'platform', 'linux'), patch.object(window_chrome.c, 'CDLL', return_value=startup):
+            desktop.launch(entry.parent)
+        self.assertEqual(startup.mock_calls[:3], [call.g_set_prgname(entry.stem.encode()),
+                                                  call.g_set_application_name(launcher['Name'].encode()),
+                                                  call.App(False)])
+        wx.App.return_value.SetAppName.assert_called_once_with(launcher['StartupWMClass'])
 
     def test_native_title_is_a_workspace_label_not_the_app_name(self):
         self.assertEqual(self.host.window_title(), 'example · Window 2')

@@ -183,6 +183,8 @@ def probe(payload):
         ui = launcher['create_window']()
         ui.root.withdraw()
         try:
+            if sys.platform == 'linux' and ui.root.winfo_class() != 'Devtonic-suite':
+                raise RuntimeError('Classic does not match the Suite desktop launcher')
             if Path(os.environ['HERMES_HOME']) != home / '.devtonic' or any(profile.iterdir()):
                 raise RuntimeError('Classic did not isolate the Suite home')
             ui.choose(project)

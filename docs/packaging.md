@@ -12,6 +12,10 @@ Windows SmartScreen or macOS Gatekeeper may block unsigned builds. These preview
 
 The desktop workspace uses the OS webview and packaged local assets. No Node runtime is installed. If WebView2 is missing on Windows, install Microsoft's Evergreen WebView2 Runtime. To choose the Classic Tk workspace explicitly, start the installed launcher with `DEVTONIC_SUITE_CLASSIC=1`. Both UIs use the same Agent adapter. Existing previews can be upgraded in place; save your work and close Suite before replacing the app.
 
+On Linux, reopen **Devtonic Suite** from the application menu after updating. If your dock still has a pinned `launch.py` shortcut, unpin it and pin **Devtonic Suite** instead.
+
+![GNOME dock before and after the fix: a generic launch.py icon on the left and the Devtonic Suite logo on the right](images/taskbar.png)
+
 The installer includes CPython 3.14, Tcl/Tk, the Suite window, the in-process Devtonic Agent session and its locked core dependencies. Neither an Electron app, separate Agent CLI, gateway nor system Python is required. Opening the app does not download a runtime. It does not include credentials, model weights, provider access, optional provider SDKs or the full Agent distribution. A chosen provider can receive messages. Installation and removal don't migrate or delete profiles.
 
 **Upgrading from preview 3 or earlier:** the desktop now shows [first-launch setup](../README.md#first-launch-and-profiles). Suite uses `~/.devtonic`, not `~/.hermes` or an inherited `HERMES_HOME`. Sign in separately or choose **Continue offline**. Existing credentials and usage are not copied. **Settings → Set up chat** reopens setup. Use **Agents** (F7) to check the installed Agent revision. If a saved profile is no longer available, launch with `DEVTONIC_SUITE_PROFILE=default` to select the default explicitly.

@@ -541,6 +541,16 @@ class StudioFixtureTests(unittest.TestCase):
         self.assertTrue(path.is_symlink())
         self.assertEqual(target.read_text(encoding='utf-8'), 'existing')
         target.unlink()
-        with self.assertRaises(FileExistsError):
+
+        # Windows can follow a dangling symlink even on exclusive creation.
+        # Exercise those semantics on POSIX too, within the temporary home.
+        original = Path.open
+
+        def open_file(file, *args, **kwargs):
+            return original(target if file == path and file.is_symlink() else file, *args, **kwargs)
+
+        with patch.object(Path, 'open', open_file), self.assertRaises(FileExistsError):
             smoke['_create_history_fixture'](home, project)
+        self.assertTrue(path.is_symlink())
         self.assertFalse(target.exists())
+        self.assertEqual(list(home.iterdir()), [path])

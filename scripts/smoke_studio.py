@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import sys
+from tempfile import TemporaryDirectory
 import threading
 from unittest.mock import Mock
 
@@ -53,8 +54,12 @@ def _create_history_fixture(home, project):
     fixture = json.dumps({'chatActiveByProject': {str(project): 'My chat'}, 'chatHistory': {
         f'{project}::My chat': [{'who': 'user', 'text': 'Old question'}, {'who': 'hermes', 'text': 'Desktop reply'}],
         f'{home}::My chat': [{'who': 'hermes', 'text': 'Other project'}]}})
-    with electron.open('x', encoding='utf-8') as stream:
-        stream.write(fixture)
+    # Never open the destination for writing: Windows can follow a dangling
+    # symlink even with 'x'. Link the completed fixture without replacing a name.
+    with TemporaryDirectory(dir=home) as scratch:
+        staged = Path(scratch) / 'history.json'
+        staged.write_text(fixture, encoding='utf-8')
+        os.link(staged, electron)
     return electron, fixture
 
 

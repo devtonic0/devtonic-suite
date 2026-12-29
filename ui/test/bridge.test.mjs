@@ -31,3 +31,40 @@ test('disabled storage does not prevent launching the app', () => {
   assert.doesNotThrow(() => preference('theme','light'));
   assert.equal(preference('layout'), undefined);
 });
+
+test('workspace changes freeze input synchronously through publication and release on failure', async () => {
+  const messages = [], root = { inert: false };
+  global.window = { suite: { postMessage: raw => messages.push(JSON.parse(raw)) } };
+  try {
+    const request = connect('nonce', { epoch: 0 }, () => assert.equal(root.inert, true), root);
+    for (const op of ['project.pick', 'workspace.open', 'workspace.close']) {
+      const switching = request(0, op);
+      assert.equal(root.inert, true);
+      await assert.rejects(request(0, 'workspace.close'), /switch|changing/);
+      window.receiveStudio({ id: messages.at(-1).id, error: 'Unavailable' });
+      await assert.rejects(switching, /Unavailable/);
+      assert.equal(root.inert, false);
+    }
+    const closing = request(0, 'workspace.close');
+    window.receiveStudio({ id: messages.at(-1).id, state: { epoch: 1 }, data: true });
+    await closing;
+    assert.equal(root.inert, false);
+    window.suite.postMessage = () => { throw Error(); };
+    await assert.rejects(request(1, 'project.pick'), /not available/);
+    assert.equal(root.inert, false);
+  } finally { delete global.window; }
+});
+
+test('only a native workspace change can resolve an earlier epoch, never a stale autosave', async () => {
+  const messages = [];
+  global.window = { suite: { postMessage: raw => messages.push(JSON.parse(raw)) } };
+  try {
+    const request = connect('nonce', { epoch: 2 }, () => {});
+    const draft = request(2, 'workspace.view', { drafts: {} });
+    const open = request(2, 'workspace.open', { id: 'a'.repeat(32) });
+    window.receiveStudio({ id: messages[1].id, state: { epoch: 3 }, data: true });
+    assert.equal(await open, true);
+    window.receiveStudio({ id: messages[0].id, data: true });
+    await assert.rejects(draft, /project changed/);
+  } finally { delete global.window; }
+});

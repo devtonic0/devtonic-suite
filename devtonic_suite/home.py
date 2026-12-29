@@ -225,7 +225,8 @@ def initialize():
         if inherited and inherited != str(folder):
             os.environ[_EXCLUDE] = os.path.abspath(os.path.expanduser(inherited))
         for key in tuple(os.environ):
-            if key not in (_PROFILE, _EXCLUDE, _WINDOW) and key.upper() not in _KEEP and not key.startswith(('LC_', 'XDG_')):
+            if (key not in (_PROFILE, _EXCLUDE, _WINDOW, 'DEVTONIC_SUITE_WORKSPACE')
+                    and key.upper() not in _KEEP and not key.startswith(('LC_', 'XDG_'))):
                 del os.environ[key]
         os.environ.update(HERMES_HOME=str(folder), HERMES_DISABLE_LAZY_INSTALLS='1')
         if route[0]:

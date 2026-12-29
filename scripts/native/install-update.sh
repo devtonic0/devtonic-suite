@@ -26,10 +26,23 @@ case "$(uname -s)" in
         [ "$(dpkg-deb -f "$file" Package)" = 'devtonic-suite' ] || exit 1
         [ "$(dpkg-deb -f "$file" Architecture)" = amd64 ] || exit 1
         old=$(dpkg-query -W -f='${Version}' devtonic-suite)
-        dpkg --compare-versions "$(dpkg-deb -f "$file" Version)" gt "$old" || exit 1
+        version=$(dpkg-deb -f "$file" Version)
+        dpkg --compare-versions "$version" gt "$old" || exit 1
+        # Only an explicit restart appends the signed target version.
+        if [ -n "${6:-}" ]; then
+            [ "$(id -u)" -gt 0 ] || exit 1
+            [ "$(printf '%s' "$6" | sed 's/a/~a/')" = "$version" ] || exit 1
+        fi
         # The system prompts for authorization. Only the signed envelope and bytes
         # cross into the fixed, root-owned verifier, never a user-writable path.
         { printf '%s\n' "$5"; cat "$file"; } | /usr/bin/pkexec --disable-internal-agent "$resources/install-deb"
+        if [ -n "${6:-}" ]; then
+            # Back in the original user's shell, never inside pkexec. Check
+            # the actual result, then drop the bundle flock before startup.
+            [ "$(dpkg-query -W -f='${Status} ${Version}' devtonic-suite)" = "install ok installed $version" ] || exit 1
+            exec </dev/null
+            exec /usr/bin/devtonic-suite
+        fi
         ;;
     Darwin)
         current=${4:?missing current version}
@@ -79,8 +92,18 @@ case "$(uname -s)" in
         [ . -ef "$stage" ] || exit 1
         hdiutil detach "$mount" -quiet
         bundle ./new.app && installed || exit 1
+        if [ -n "${5:-}" ]; then
+            [ "$(info ./new.app CFBundleVersion)" = "$5" ] || exit 1
+        fi
         # Keep this shell alive to clean up the exchanged bundle on success.
         "$helper" "$app" ./new.app <&3
+        if [ -n "${5:-}" ]; then
+            bundle "$app" && [ "$(info "$app" CFBundleVersion)" = "$5" ] || exit 1
+            trap - EXIT
+            cleanup
+            exec 3<&- </dev/null
+            exec "$app/Contents/MacOS/devtonic-suite"
+        fi
         ;;
     *) exit 1;;
 esac

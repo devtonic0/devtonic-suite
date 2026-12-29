@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory, Position=0)][ValidateRange(1, 2147483647)][int]$ParentId,
     [Parameter(Mandatory, Position=1)][ValidatePattern('\A[A-Za-z]:\\[^:"<>|?*/\x00-\x1f]+\.exe\z')][string]$Package,
     [Parameter(Mandatory, Position=2)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$Digest,
-    [Parameter(Mandatory, Position=3)][ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:a[0-9]+)?\z')][string]$CurrentVersion
+    [Parameter(Mandatory, Position=3)][ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:a[0-9]+)?\z')][string]$CurrentVersion,
+    [Parameter(Position=4)][ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:a[0-9]+)?\z')][string]$RestartVersion
 )
 $ErrorActionPreference = 'Stop'
 if ($Package -ne [IO.Path]::GetFullPath($Package)) { exit 1 }
@@ -43,5 +44,20 @@ try {
     $stream.Dispose()
 }
 $setup.WaitForExit()
+if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }
+if ($RestartVersion) {
+    # Match the per-user shortcut, not a command supplied by Setup or the UI.
+    $python = [IO.Path]::Combine($destination, 'python')
+    $interpreter = [IO.Path]::Combine($python, 'pythonw.exe')
+    $entry = [IO.Path]::Combine($destination, 'launch.py')
+    foreach ($path in @($destination, $metadata, $python, $interpreter, $entry)) {
+        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+    }
+    $installed = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($metadata))
+    if ($installed.suite -isnot [string] -or $installed.suite -cne $RestartVersion -or $installed.target -cne 'win32-x64') { exit 1 }
+}
 $lease.Dispose()
-exit $setup.ExitCode
+if ($RestartVersion) {
+    Start-Process -FilePath $interpreter -ArgumentList ('-I -B "' + $entry + '"') -WorkingDirectory $destination
+}
+exit 0

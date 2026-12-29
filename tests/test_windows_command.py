@@ -1,0 +1,358 @@
+"""Windows command policy on every host; real process-tree checks on Windows."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from threading import Event, Thread
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from devtonic_suite import project_command, windows_command as win
+from devtonic_suite.project import Project, ProjectError
+from devtonic_suite.project_tools import ProjectTools
+
+
+class _Fixture(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=self.home))
+        self.enterContext(patch.dict(os.environ, {'HOME': str(self.home), 'TMPDIR': str(self.home),
+                                                 'HERMES_HOME': str(self.home / 'profile')}))
+        self.root = self.home / 'repo'
+        self.root.mkdir()
+        self.stopped = Event()
+        self.requests = []
+        self.tools = ProjectTools(Project(self.root), self.approve, self.stopped)
+
+    def approve(self, kind, summary, detail):
+        self.requests.append((kind, detail))
+        return True
+
+    def run_command(self, command='python -m unittest'):
+        return self.tools.call('terminal', {'command': command})
+
+
+class WindowsPolicyTests(_Fixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(project_command, '_WINDOWS', True))
+        self.programs = self.home / 'Program Files'
+        self.system = self.home / 'Windows'
+        self.folders = {0x26: self.programs, 0x24: self.system, 0x1c: self.home / 'Local'}
+        self.enterContext(patch.object(win, '_folder', side_effect=self.folders.__getitem__))
+        self.node = self.programs / 'nodejs' / 'node.exe'
+        self.cli = self.node.parent / 'node_modules/npm/bin/npm-cli.js'
+        self.git = self.programs / 'Git/cmd/git.exe'
+        self.python = self.programs / 'Python314/python.exe'
+        for path in (self.node, self.git, self.python, self.cli, self.system / 'System32/cmd.exe'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.real_run = win.WindowsJob.run
+        self.start = self.enterContext(patch.object(win.WindowsJob, 'run', return_value=(0, b'fixture\r\n')))
+        self.api = Mock()
+        self.kernel = Mock()
+        self.kernel.CreateJobObjectW.return_value = 100
+        self.enterContext(patch.object(win, '_native', return_value=(self.api, self.kernel)))
+
+    def test_approved_argv_environment_and_output(self):
+        for name in ('git.exe', 'python.exe', 'node.exe', 'npm.cmd'):
+            (self.root / name).touch()
+        unsafe = {key: str(self.root) for key in ('PATH', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'ProgramFiles',
+                                                 'NODE_OPTIONS', 'OPENAI_API_KEY', 'PYTHONPATH', 'GIT_CONFIG')}
+        for command, expected in [('npm run build', [str(self.node), str(self.cli), '--prefix', '.', 'run', 'build']),
+                                  ('node --test', [str(self.node), '--test']),
+                                  ('pytest -q', [str(self.python), '-m', 'pytest', '-q']),
+                                  ('git diff', [str(self.git)])]:
+            with self.subTest(command=command), patch.dict(os.environ, unsafe), patch('shutil.which', side_effect=AssertionError):
+                self.requests.clear()
+                result = self.run_command(command)
+                self.assertTrue(result['ok'], result)
+                argv, cwd, env, stopped = self.start.call_args.args
+                self.assertEqual(argv[:len(expected)], expected)
+                self.assertEqual(self.requests, [('terminal', json.dumps(argv)), ('output', 'fixture\n')])
+                self.assertEqual(cwd, self.root)
+                self.assertIs(stopped, self.stopped)
+                self.assertNotIn(str(self.root), str(env))
+                self.assertEqual(env['USERPROFILE'], env['TEMP'])
+                self.assertEqual(env['SystemRoot'], str(self.system))
+                self.assertEqual(env['PYTHONSAFEPATH'], '1')
+                self.assertEqual(env['PATHEXT'], '.EXE;.CMD' if command.startswith('npm ') else '.EXE')
+                self.assertEqual(env['NoDefaultCurrentDirectoryInExePath'], '1')
+                self.assertNotIn('OPENAI_API_KEY', env)
+                self.assertNotIn('NODE_OPTIONS', env)
+                if command == 'git diff':
+                    self.assertEqual(env['GIT_DIR'], '.git')
+                    self.assertIn('--no-ext-diff', argv)
+                    self.assertIn('--no-textconv', argv)
+
+    def test_never_falls_back_to_aliases_batch_files_or_project_tools(self):
+        self.node.unlink()
+        for path in (self.node.with_suffix('.cmd'), self.node.parent / 'npm.cmd', self.root / 'node.exe'):
+            path.touch()
+        for command in ('npm test', 'npm.cmd test', 'node --test', 'cmd /c git status', 'git status & dir',
+                        'powershell', 'python -c pass', 'py -m pytest', 'npm test\n', 'git.exe status'):
+            self.assertIn('error', self.run_command(command), command)
+        self.folders[0x26] = self.root
+        (self.root / 'Git/cmd').mkdir(parents=True)
+        (self.root / 'Git/cmd/git.exe').touch()
+        self.assertIn('error', self.run_command('git status'))
+        self.assertFalse(self.requests)
+        self.start.assert_not_called()
+
+    def test_default_per_user_python_and_profile_exclusion(self):
+        self.python.unlink()
+        local = self.folders[0x1c] / 'Python/pythoncore-3.14-64/python.exe'
+        local.parent.mkdir(parents=True)
+        local.touch()
+        self.assertTrue(self.run_command()['ok'])
+        self.assertEqual(json.loads(self.requests[0][1])[0], str(local))
+        self.requests.clear()
+        self.folders[0x1c] = self.home / 'profile'
+        other = self.folders[0x1c] / 'Programs/Python/Python313/python.exe'
+        other.parent.mkdir(parents=True)
+        other.touch()
+        self.assertIn('error', self.run_command())
+        self.assertFalse(self.requests)
+
+    def test_pipe_limits_inherited_writer_timeout_and_stop_never_return_partial_bytes(self):
+        job = win.WindowsJob(self.tools.project)
+        self.addCleanup(job.close)
+        self.api.WAIT_OBJECT_0 = self.api.WaitForSingleObject.return_value = 0
+        for available in (0, project_command._OUTPUT + 1):
+            self.api.PeekNamedPipe.return_value = (available, 0)
+            with self.assertRaisesRegex(ProjectError, 'withheld'):
+                job._collect(21, 11, self.stopped)
+        with patch.object(project_command, 'TIMEOUT', 0), self.assertRaisesRegex(ProjectError, 'timed out'):
+            job._collect(21, 11, self.stopped)
+        self.stopped.set()
+        with self.assertRaisesRegex(ProjectError, 'stopped'):
+            job._collect(21, 11, self.stopped)
+        self.api.ReadFile.assert_not_called()
+
+    def test_unavailable_job_support_fails_without_approval(self):
+        self.kernel.SetInformationJobObject.return_value = 0
+        self.assertIn('Windows', self.run_command()['error'])
+        self.assertFalse(self.requests)
+        self.api.CloseHandle.assert_called_once_with(100)
+        self.start.assert_not_called()
+
+    def test_system_files_may_have_component_store_links_but_tools_cannot(self):
+        os.link(self.system / 'System32/cmd.exe', self.system / 'component')
+        self.assertTrue(self.run_command()['ok'])
+        self.requests.clear()
+        os.link(self.cli, self.root / 'entry.js')
+        self.assertIn('error', self.run_command('npm test'))
+        self.assertFalse(self.requests)
+
+    def test_job_setup_failure_closes_handle_even_on_native_exception(self):
+        self.kernel.SetInformationJobObject.side_effect = OSError
+        self.assertIn('Windows', self.run_command()['error'])
+        self.api.CloseHandle.assert_called_once_with(100)
+        self.assertFalse(self.requests)
+
+    def test_deny_stop_or_changed_cli_never_starts(self):
+        for decide in (lambda: False, lambda: self.cli.write_bytes(b'changed') and True,
+                       lambda: self.stopped.set() or True):
+            self.tools._approve = lambda *args: decide()
+            self.assertIn('error', self.run_command('npm test'))
+        self.start.assert_not_called()
+        self.assertEqual(self.api.CloseHandle.call_count, 3)
+
+    def test_directory_swap_during_executable_recheck_never_reaches_launch(self):
+        versions = project_command._versions
+
+        def swap(argv, command):
+            result = versions(argv, command)
+            if self.requests:
+                self.root.rename(self.home / 'old')
+                self.root.mkdir()
+            return result
+
+        with patch.object(project_command, '_versions', side_effect=swap):
+            self.assertIn('error', self.run_command())
+        self.start.assert_not_called()
+
+    def test_directory_pin_forbids_delete_sharing_and_closes_unadopted_handle(self):
+        crt = Mock()
+        crt.open_osfhandle.side_effect = OSError
+        self.api.CreateFile.return_value = 42
+        with patch.dict(sys.modules, msvcrt=crt), self.assertRaises(OSError):
+            with win._directory(self.api, self.root):
+                self.fail('Cannot verify the handle')
+        path, access, share, _, _, flags, _ = self.api.CreateFile.call_args.args
+        self.assertEqual(path, str(self.root))
+        self.assertTrue(access & 1)  # FILE_LIST_DIRECTORY, not just attribute access.
+        self.assertFalse(share & 4)  # FILE_SHARE_DELETE
+        self.assertTrue(flags & 0x00200000)  # FILE_FLAG_OPEN_REPARSE_POINT
+        self.api.CloseHandle.assert_called_once_with(42)
+
+    def test_native_spawn_is_suspended_until_bound_and_closes_all_handles(self):
+        self.enterContext(patch.object(win.WindowsJob, 'run', self.real_run))
+        self.enterContext(patch.object(os, 'set_handle_inheritable', create=True))
+        self.enterContext(patch.object(subprocess, 'STARTUPINFO', create=True, side_effect=lambda **kw: kw))
+        self.pins = []
+
+        @contextmanager
+        def directory(api, path):
+            self.pins.append(path)
+            try:
+                yield path.lstat()
+            finally:
+                self.pins.remove(path)
+
+        self.enterContext(patch.object(win, '_directory', side_effect=directory))
+        for assigned, swapped in ((True, False), (False, False), (True, True)):
+            with self.subTest(assigned=assigned, swapped=swapped):
+                self.api.reset_mock()
+                self.kernel.reset_mock()
+                self.requests.clear()
+                order = []
+                held = []
+
+                def create(*args):
+                    held.extend(self.pins)
+                    if swapped:  # Even if the filesystem didn't honor the pins, don't resume.
+                        self.root.rename(self.home / 'old')
+                        self.root.mkdir()
+                    return 21, 22, 23, 24
+
+                self.api.CreatePipe.side_effect = [(11, 12), (13, 14)]
+                self.api.CreateProcess.side_effect = create
+                self.kernel.AssignProcessToJobObject.side_effect = lambda *args: order.append('assign') or assigned
+                self.kernel.ResumeThread.side_effect = lambda *args: order.append('resume') or 1
+                self.api.WAIT_OBJECT_0 = self.api.WaitForSingleObject.return_value = 0
+                self.api.GetExitCodeProcess.return_value = 0
+                self.api.ERROR_BROKEN_PIPE = 109
+                eof = BrokenPipeError()
+                eof.winerror = 109
+                self.api.PeekNamedPipe.side_effect = [(3, 0), eof]
+                self.api.ReadFile.return_value = (b'ok\n', 0)
+                result = self.run_command()
+                self.assertEqual(held, list(reversed((self.root, *self.root.parents))))
+                exe, text, _, _, inherit, flags, env, cwd, startup = self.api.CreateProcess.call_args.args
+                self.assertEqual(exe, str(self.python))
+                self.assertEqual(text, subprocess.list2cmdline(json.loads(self.requests[0][1])))
+                self.assertTrue(flags & 4)  # CREATE_SUSPENDED
+                settings = self.kernel.SetInformationJobObject.call_args.args
+                self.assertEqual(settings[1], 9)
+                self.assertEqual(settings[2]._obj.basic.flags, 0x2000)  # KILL_ON_JOB_CLOSE only.
+                self.assertTrue(inherit)
+                self.assertEqual(startup['lpAttributeList']['handle_list'], [startup['hStdInput'], startup['hStdOutput']])
+                self.assertEqual(startup['hStdOutput'], startup['hStdError'])
+                self.assertCountEqual([call.args[0] for call in self.api.CloseHandle.call_args_list],
+                                      [11, 12, 13, 14, 21, 22, 100])
+                self.assertFalse(self.pins)
+                if assigned and not swapped:
+                    self.assertEqual(order, ['assign', 'resume'])
+                    self.assertEqual(result['output'], 'ok\n')
+                else:
+                    self.assertEqual(order, ['assign'])
+                    if not assigned:
+                        self.api.TerminateProcess.assert_called_once_with(21, 1)
+                    self.assertIn('error', result)
+
+
+@unittest.skipUnless(os.name == 'nt', 'requires real Win32 job objects')
+class NativeWindowsTests(_Fixture):
+    def setUp(self):
+        super().setUp()
+        # Hosted CI's interpreter need not be in a supported installation directory.
+        resolve = win.resolve
+        self.enterContext(patch.object(win, 'resolve', side_effect=lambda project, name:
+                                       [sys.executable] if name == 'python3' else resolve(project, name)))
+        self.script = self.root / 'test_run.py'
+
+    def test_bundled_npm_cli_runs_a_local_cmd_shim_when_installed(self):
+        try:
+            argv = win.resolve(self.tools.project, 'npm')
+        except ProjectError:
+            self.skipTest('Node and npm not installed under Program Files')
+        (self.root / 'package.json').write_text(json.dumps({'name': 'fixture', 'scripts': {'test': 'suite-shim'}}))
+        shim = self.root / 'node_modules/.bin/suite-shim.cmd'
+        shim.parent.mkdir(parents=True)
+        shim.write_text('@node test.js\n')
+        (self.root / 'test.js').write_text('console.log("npm fixture")')
+        result = self.run_command('npm test')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(json.loads(self.requests[0][1]), [*argv, '--prefix', '.', 'test'])
+        self.assertIn('npm fixture', result['output'])
+        self.assertEqual(self.requests[1], ('output', result['output']))
+
+    def test_create_process_holds_project_and_ancestor_against_rename(self):
+        import _winapi
+        nested = self.root / 'nested'
+        nested.mkdir()
+        (nested / 'test_run.py').write_text("print('pinned fixture')\n")
+        self.tools = ProjectTools(Project(nested), self.approve, self.stopped)
+        create = _winapi.CreateProcess
+
+        def attempt(*args):
+            for path in (nested, self.root):
+                with self.assertRaises(PermissionError):
+                    path.rename(path.with_name('moved'))
+            return create(*args)
+
+        with patch.object(_winapi, 'CreateProcess', side_effect=attempt) as launch:
+            result = self.run_command()
+        launch.assert_called_once()
+        self.assertTrue(result['ok'], result)
+        self.assertIn('pinned fixture', result['output'])
+        self.root.rename(self.home / 'released')
+
+    def test_approved_fixture_uses_exact_argv_and_isolated_environment(self):
+        self.script.write_text("import os, sys\nassert sys.stdin.read() == ''\nassert 'NODE_OPTIONS' not in os.environ\n"
+                               "assert os.environ['USERPROFILE'] == os.environ['TEMP']\nprint('fixture passed')\n")
+        with patch.dict(os.environ, {'NODE_OPTIONS': 'fixture'}):
+            result = self.run_command()
+        self.assertTrue(result['ok'], result)
+        self.assertIn('fixture passed', result['output'])
+        self.assertEqual(json.loads(self.requests[0][1]), [sys.executable, '-m', 'unittest'])
+        self.assertEqual(self.requests[1], ('output', result['output']))
+
+    def test_stop_timeout_and_overflow_kill_the_worker_and_withhold_output(self):
+        import _winapi
+        marker = self.root / 'ready'
+        for mode in ('stop', 'timeout', 'overflow'):
+            with self.subTest(mode=mode):
+                self.stopped.clear()
+                marker.unlink(missing_ok=True)
+                self.requests.clear()
+                (self.root / 'worker.py').write_text("import os,time\nfrom pathlib import Path\n"
+                                                    "Path('pid').write_text(str(os.getpid()))\n"
+                                                    "Path('pid').replace('ready')\ntime.sleep(20)\n")
+                self.script.write_text("import subprocess,sys,time\nfrom pathlib import Path\n"
+                                       "subprocess.Popen([sys.executable, 'worker.py'])\n"
+                                       "while not Path('ready').exists(): time.sleep(.02)\n"
+                                       f"print('x' * {100000 if mode == 'overflow' else 1}, flush=True)\ntime.sleep(20)\n")
+                replies = []
+                thread = Thread(target=lambda: replies.append(self.run_command()))
+                with patch.object(project_command, 'TIMEOUT', 3 if mode == 'timeout' else 8):
+                    thread.start()
+                    try:
+                        deadline = time.monotonic() + 5
+                        while thread.is_alive() and time.monotonic() < deadline and not marker.exists():
+                            time.sleep(.02)
+                        if mode == 'stop':
+                            self.stopped.set()
+                        thread.join(5)
+                        self.assertFalse(thread.is_alive())
+                    finally:
+                        self.stopped.set()
+                        thread.join(3)
+                expected = {'stop': 'stopped', 'timeout': 'timed out', 'overflow': 'withheld'}[mode]
+                self.assertIn(expected, replies[0]['error'].lower())
+                self.assertEqual([kind for kind, _ in self.requests], ['terminal'])
+                pid = int(marker.read_text())
+                try:
+                    handle = _winapi.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+                except OSError as error:
+                    self.assertEqual(error.winerror, 87)  # PID no longer exists
+                else:
+                    try:
+                        self.assertEqual(_winapi.WaitForSingleObject(handle, 1000), _winapi.WAIT_OBJECT_0)
+                    finally:
+                        _winapi.CloseHandle(handle)

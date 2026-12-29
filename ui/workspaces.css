@@ -1,0 +1,14 @@
+.studio-workspaces .ws-scroll { overflow:auto; min-height:0; flex:1; padding:clamp(10px,3%,24px); font-size:13px; line-height:1.55; overflow-wrap:anywhere }
+.studio-workspaces .ws-scroll > * { max-width:620px; margin:0 auto 14px }
+.studio-workspaces .ws-current { background:var(--bg2); border:1px solid var(--border2); border-radius:12px; padding:16px }
+.studio-workspaces .ws-current span, .studio-workspaces p, .studio-workspaces .ws-open span { color:var(--dim); font-size:12px }
+.studio-workspaces .ws-current h2 { margin:2px 0 0; font-size:17px; font-weight:600 }
+.studio-workspaces .ws-scroll h3 { margin-top:24px; font-size:13px }
+.studio-workspaces :is(h3,.ws-actions,.ws-actions button,.ws-entry) { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
+.studio-workspaces .ws-actions button { min-height:31px }
+.studio-workspaces .ws-entry { flex-wrap:nowrap; padding:4px; border-bottom:1px solid var(--border) }
+.studio-workspaces .ws-choices { flex:1; min-width:0 }
+.studio-workspaces .ws-open { width:100%; border:none; background:transparent; text-align:left; color:var(--text); padding:6px 8px; border-radius:6px; font:inherit }
+.studio-workspaces .ws-open:enabled:hover { background:var(--hover); color:var(--ink) }
+.studio-workspaces .ws-open span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.studio-workspaces [role=alert] { color:var(--warn) }

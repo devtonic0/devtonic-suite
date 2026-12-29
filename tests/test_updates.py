@@ -630,6 +630,7 @@ class HostTests(unittest.TestCase):
                                     normal_close=False, state=dict(epoch=1, chat=dict(busy=False, pending=[]),
                                                                   review=dict(locked=False)))
         self.window.view.GetCurrentURL.return_value = self.window.entry.as_uri()
+        self.window.worker.library.status.return_value = {'busy': False}
 
     def message(self, **changes):
         data = dict(token='window', epoch=1, id=7, name='app.updates', args=dict(action='status')) | changes

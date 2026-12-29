@@ -1,0 +1,56 @@
+.google-workspace { height:100%; min-height:0; min-width:0; overflow:auto; overflow-wrap:anywhere; container:google / inline-size; color:var(--text); font-size:13px; line-height:1.55; user-select:text }
+.google-workspace .studio-bar { padding:9px 12px; min-height:0; background:var(--bg2) }
+.google-workspace .studio-bar .tb-btn:last-child { margin-left:0 }
+.google-workspace .google-account { display:flex; align-items:center; flex:1 1 125px; min-width:0; gap:7px; font-size:12px; color:var(--ink); font-weight:550 }
+.google-workspace svg { flex:none }
+.google-workspace .tb-btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:30px; max-width:100%; white-space:normal; color:var(--text) }
+.google-workspace .tb-btn.google-primary { color:white; background:var(--press); border-color:transparent; font-weight:550 }
+.google-workspace .tb-btn.google-primary:hover:enabled { filter:brightness(1.09) }
+.google-workspace h2, .google-workspace h3 { margin:0; color:var(--text); font-size:16px; font-weight:580; line-height:1.4; letter-spacing:-.25px }
+.google-workspace :is(p,ol) { margin:7px 0 12px; color:var(--dim) }
+.google-workspace li+li { margin-top:7px }
+.google-workspace ol { padding-left:21px }
+.google-workspace li::marker { color:var(--accent); font-weight:600 }
+.google-workspace strong { color:var(--text); font-weight:580 }
+.google-workspace :is(input,textarea,select) { color:var(--text); font:inherit; font-size:13px; border-radius:7px; padding:7px 9px; background:var(--bg2); border:1px solid var(--border2); min-width:0; max-width:100% }
+.google-workspace textarea { resize:vertical; min-height:90px; line-height:1.6 }
+.google-workspace small { color:var(--dim); font-size:12px }
+.google-workspace .google-setup, .google-workspace .google-detail, .google-workspace .google-compose { max-width:760px; padding:16px; margin:0 auto }
+.google-workspace .google-setup { max-width:510px; padding-top:22px }
+.google-workspace .google-setup h2 { display:flex; align-items:center; gap:8px }
+.google-workspace .google-setup svg { color:var(--accent) }
+.google-workspace .google-setup small { display:block; margin:12px 0 }
+.google-workspace .google-tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
+.google-workspace .google-filters { padding:12px; border-bottom:1px solid var(--border) }
+.google-workspace .google-filters input { flex:1 1 140px; width:100%; padding:5px 8px; min-height:31px }
+.google-workspace .google-filters button[aria-pressed=true] { color:var(--accent); background:var(--selected); border-color:var(--accent) }
+.google-workspace .google-filters .google-primary { margin-left:auto }
+.google-workspace .google-list-row { display:flex; flex-direction:column; width:100%; min-width:0; text-align:left; border:none; border-bottom:1px solid var(--border); color:var(--text); font:inherit; background:none; padding:11px 14px; gap:3px; overflow-wrap:anywhere }
+.google-workspace .google-list-row:hover:enabled { background:var(--hover) }
+.google-workspace .google-row-title { font-weight:550; width:100% }
+.google-workspace .google-list-row[data-unread=true] .google-row-title { font-weight:650; color:var(--ink) }
+.google-workspace .google-row-meta { color:var(--dim); display:flex; align-items:baseline; justify-content:space-between; width:100%; gap:5px; flex-wrap:wrap; font-size:12px }
+.google-workspace .google-row-meta b { color:var(--accent); font-weight:550 }
+.google-workspace .google-clamp { max-width:100%; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.google-workspace .google-status { padding:9px 13px; font-size:12px; margin:0; color:var(--dim) }
+.google-workspace .google-status[role=alert] { color:var(--red) }
+.google-workspace .google-status[data-saved=true] { color:var(--ok) }
+.google-workspace .google-compose { display:grid; gap:12px }
+.google-workspace .google-compose label { display:grid; font-size:12px; gap:4px; color:var(--dim); min-width:0 }
+.google-workspace .google-compose .google-check { display:flex; align-items:center; color:var(--text) }
+.google-workspace .google-compose input[type=checkbox] { accent-color:var(--press); width:15px; height:15px; margin:0 4px 0 0 }
+.google-workspace .google-dates { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.google-workspace .google-dates input { width:100%; min-inline-size:0 }
+.google-workspace .google-detail h2 { margin:14px 0 8px }
+.google-workspace .google-detail p { font-size:12px; margin:3px 0 }
+.google-workspace .google-body { white-space:pre-wrap; line-height:1.65; padding-top:14px; border-top:1px solid var(--border); margin-top:14px; overflow-wrap:anywhere }
+@container google (max-width:490px) {
+  .google-workspace .google-dates { grid-template-columns:minmax(0,1fr) }
+  .google-workspace .google-filters .google-primary { margin-left:0 }
+}
+@container google (max-width:320px) {
+  .google-workspace :is(.google-setup,.google-compose,.google-detail,.google-filters,.studio-bar,.google-list-row) { padding:10px }
+  .google-workspace .google-account { flex-basis:100% }
+  .google-workspace .google-dates input { font-size:12px; padding:6px 3px }
+  .google-workspace .tb-btn { padding:5px 8px }
+}

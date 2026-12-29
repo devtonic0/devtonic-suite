@@ -17,7 +17,7 @@ const labels = {
 };
 const hints = {
   'agent.reasoning_effort': 'Used where supported by the selected model.',
-  'agent.tool_use_enforcement': 'Auto offers the checklist on multi-step prompts. Choose never for text-only servers.',
+  'agent.tool_use_enforcement': 'Auto offers a checklist on multi-step prompts. For text-only servers choose never and switch Chat to Chat only.',
   'display.streaming': 'Show incoming character counts. Only checked final text goes into Chat.',
   'display.show_cost': 'Agent estimate, not a charge. Unpriced turns stay unknown.',
   'compression.threshold': 'Fraction of the context window. Agent enforces a 0.75 minimum below 512K.',

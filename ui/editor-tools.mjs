@@ -4,6 +4,16 @@ export function rememberFile(recent, path) {
   return [path, ...recent.filter(item => item !== path)].slice(0, 10);
 }
 
+export function editorSnapshot(file, cursor, recent) {
+  return { path: file.path, cursor, recent: recent.slice(0, 10) };
+}
+
+export function restoreOffset(doc, offset) {
+  const pos = Math.max(0, Math.min(offset, doc.length));
+  // A file may have changed since we saved the UTF-16 offset.
+  return pos && /[\uDC00-\uDFFF]/.test(doc.sliceString(pos, pos + 1)) ? pos - 1 : pos;
+}
+
 export function breadcrumbs(path) {
   const parts = path.split('/');
   return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }));

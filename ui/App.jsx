@@ -7,6 +7,8 @@ import Navigation, { PanelLabel } from './Navigation.jsx';
 import { UpdateProvider } from './AppUpdates.jsx';
 import Setup from './Setup.jsx';
 import Browser from './Browser.jsx';
+import Workspaces from './Workspaces.jsx';
+import { Calendar, Gmail } from './GoogleWorkspace.jsx';
 import Secrets from './Secrets.jsx';
 import Config from './Config.jsx';
 import Tasks from './Tasks.jsx';
@@ -39,15 +41,17 @@ function GuardedLabel({ id, label }) {
 }
 
 const TABS = {};
+const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar'];
 for (const [id, label, Component] of [
   ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
   ['plan', 'Tasks', Tasks], ['browser', 'Browser', Browser], ['config', 'Config', Config], ['secrets', 'Secrets', Secrets],
   ['mission', 'Mission', Mission], ['history', 'History', History],
+  ['workspaces', 'Workspaces', Workspaces], ['gmail', 'Gmail', Gmail], ['calendar', 'Google Calendar', Calendar],
   ['git', 'Git', Git], ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
   ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],
 ]) {
   const permanent = id === 'chat' || id === 'code';
-  const guarded = id === 'progress' || id === 'config' || id === 'mission';
+  const guarded = protectedTabs.includes(id);
   TABS[id] = {
     id, label, cached: true, group: 'workspace', minWidth: 200, minHeight: 150,
     title: guarded ? <GuardedLabel id={id} label={label} /> : <PanelLabel id={id} label={label} />,
@@ -82,7 +86,7 @@ function useGuards(call, notify) {
     ref.current = next;
     setFlags(next);
     call('ui.guard', {
-      dirty: Object.values(next.dirty).some(Boolean), writing: Object.values(next.writing).some(Boolean),
+      dirty: Object.values(next.dirty).some(Boolean), writing: Object.values(next.writing).some(Boolean), codeDirty: !!next.dirty.code,
     }).catch(error => notify(error.message));
   }, [call, notify]);
   const markDirty = useCallback((id, value) => mark('dirty', id, value), [mark]);
@@ -93,12 +97,12 @@ function useGuards(call, notify) {
 const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks', F8: 'git', F9: 'plan', F10: 'browser' };
 export default function App({ state, request }) {
   const dockRef = useRef(null);
-  const [initialLayout] = useState(() => restoreLayout(preference('layout'), Object.keys(TABS)));
+  const [initialLayout] = useState(() => restoreLayout(state.workspace.view.layout || preference('layout'), Object.keys(TABS)));
   const previousLayout = useRef(initialLayout);
   const [active, setActive] = useState(() => visiblePanels(initialLayout));
   const [undo, setUndo] = useState(null);
-  const [notice, setNotice] = useState('');
-  const [draft, setDraft] = useState('');
+  const [notice, setNotice] = useState(state.workspace.warning);
+  const [draft, setDraft] = useState(() => state.workspace.view.drafts?.[state.chat.id] || '');
   const [file, setFile] = useState(null);
   const [configPage, setConfigPage] = useState('chat');
   useLayoutEffect(() => { document.documentElement.dataset.skin = state.config?.['display.skin'] || 'default'; },
@@ -120,6 +124,7 @@ export default function App({ state, request }) {
     return () => clearTimeout(timeout);
   }, [undo]);
   const call = useCallback((name, args) => request(state.epoch, name, args), [request, state.epoch]);
+  useEffect(() => { call('ui.theme', { theme }).catch(() => {}); }, [call, theme]);
   useWorkspaceScale(call);
   const act = useCallback(async (name, args) => {
     try { return await call(name, args) !== false; }
@@ -127,6 +132,10 @@ export default function App({ state, request }) {
   }, [call]);
   const confirm = useCallback(message => act('ui.confirm', { message }), [act]);
   const pick = useCallback(() => act('project.pick'), [act]);
+  const newWindow = useCallback(() => act('workspace.new'), [act]);
+  const saveView = useCallback(fields => state.workspace.slot ? act('workspace.view', fields) : Promise.resolve(false),
+    [act, state.workspace.slot]);
+  useEffect(() => { if (state.workspace.warning) setNotice(state.workspace.warning); }, [state.workspace.warning]);
   const { dirty, writing, markDirty, markWriting, guards } = useGuards(call, setNotice);
   const mission = useMission(state.project, call, confirm, setNotice, markDirty, markWriting);
   const history = useElectronHistory(call);
@@ -167,7 +176,9 @@ export default function App({ state, request }) {
       if (event.defaultPrevented || event.altKey || event.isComposing || document.querySelector('dialog[open]')) return;
       const key = event.key.toLowerCase();
       if (event.ctrlKey || event.metaKey) {
-        if (key === 'p' && !event.shiftKey) codeAction('quick-open');
+        if (key === 'n' && event.shiftKey) {
+          if (!event.repeat) newWindow();
+        } else if (key === 'p' && !event.shiftKey) codeAction('quick-open');
         else if (key === ',' && !event.shiftKey) openTab('config');
         else if (key === 'f' && event.shiftKey) codeAction('search');
         else if (key === '`' && !event.shiftKey) {
@@ -182,7 +193,7 @@ export default function App({ state, request }) {
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [act, openTab, codeAction, state.chat.id, state.chat.version]);
+  }, [act, openTab, codeAction, newWindow, state.chat.id, state.chat.version]);
 
 
   function dragModule(id, event) {
@@ -213,19 +224,21 @@ export default function App({ state, request }) {
         setUndo(previousLayout.current);
       } else if (['middle', 'remove', 'move'].includes(direction)) setUndo(null);
       previousLayout.current = layout;
-      preference('layout', JSON.stringify({ dockbox: layout.dockbox }));
+      const raw = JSON.stringify({ dockbox: layout.dockbox });
+      if (state.workspace.slot) saveView({ layout: raw });
+      else preference('layout', raw);
     }
     setActive(visiblePanels(layout));
   }
 
   const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
   return <StudioContext.Provider value={{ state, call, act, confirm, pick, notify: setNotice, open: openTab,
-    draft, setDraft, mission, history, note: mission.note, setNote: mission.setNote,
+    draft, setDraft, saveView, mission, history, note: mission.note, setNote: mission.setNote,
     file, setFile, theme, toggleTheme, dirty, markDirty, writing, markWriting,
     closeGuarded, configPage, setConfigPage, resetLayout, visible: active }}>
     <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
-        theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick,
+        theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick, newWindow,
           routing: () => { setConfigPage('auto'); openTab('config'); },
           terminal: () => act('ui.terminal'), reveal: () => act('ui.reveal'),
           quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
@@ -234,7 +247,7 @@ export default function App({ state, request }) {
           <DockLayout ref={dockRef} defaultLayout={initialLayout} groups={groups} loadTab={loadTab}
             onLayoutChange={trackPanels} style={{ position: 'absolute', inset: 0 }} />
         </VisibleTabs.Provider>
-        {undo && !['progress', 'config', 'mission'].some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
+        {undo && !protectedTabs.some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
           <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
         </div>}
         {notice && <div className="layout-toast workspace-notice" role="status">{notice}

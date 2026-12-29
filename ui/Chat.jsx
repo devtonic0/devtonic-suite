@@ -1,11 +1,12 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
-  FileDiff, FolderOpen, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, Sparkles, Square, UserRound, X } from 'lucide-react';
+  FileDiff, FolderOpen, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, ShieldCheck, Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
 import WorkspaceSettings from './WorkspaceSettings.jsx';
 import { HistorySettings } from './History.jsx';
 import { matchingChats, nextChatIndex } from './chat-switcher.mjs';
+import { createDraftSaver } from './chat-drafts.mjs';
 import { UpdateSettings } from './AppUpdates.jsx';
 import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, openSetup, useCatalog } from './ModelFields.jsx';
 import { connected, routeArgs, routeLocked, validModel, validProfile } from './model-options.mjs';
@@ -298,6 +299,8 @@ function Activity({ chat }) {
       {expanded && <><div className="activity-body"><span className="dot busy" />{chat.status}
         {chat.tier && ` · Auto → ${chat.actualModel}`}
         {chat.received > 0 && ` · ${chat.received.toLocaleString()} characters received`}</div>
+        {config?.['display.tool_progress'] && chat.activity?.slice(-4).map((line, i) =>
+          <div className="activity-body" key={i}>{line}</div>)}
         {config?.['display.tool_progress'] && !!chat.plan?.length && <button type="button" className="activity-body plan-link"
           onClick={() => open('plan')}>{current?.content || 'View tasks'} <ArrowUpRight size={13}/></button>}</>}
     </div>
@@ -564,16 +567,21 @@ function ChatHeader({ hasDraft }) {
   </div>;
 }
 
-// The parent gets only the active text for Review. Inactive buffers and their dirty
-// guard stay in this mounted renderer, keyed by a non-reused conversation ID.
+// Only the active draft goes to Review. Workspace saves go to the native
+// profile, never browser storage, and are scoped to this mounted epoch.
 function useDrafts() {
-  const { state: { chat }, draft, setDraft, markDirty } = useStudio();
-  const drafts = useRef(new Map());
+  const { state: { chat, workspace }, draft, setDraft, markDirty, saveView } = useStudio();
+  const drafts = useRef(null);
+  if (!drafts.current) drafts.current = new Map(Object.entries(workspace?.view.drafts || {}).map(([id, text]) => [Number(id), text]));
   const active = useRef(chat.id);
+  const [saver] = useState(() => workspace?.slot ? createDraftSaver(
+    () => saveView({ drafts: Object.fromEntries(drafts.current) }), value => markDirty('chat', value),
+  ) : null);
   function remember(id, text) {
     if (text) drafts.current.set(id, text);
     else drafts.current.delete(id);
-    markDirty('chat', drafts.current.size > 0);
+    if (saver) saver.schedule(text ? 350 : 0);
+    else markDirty('chat', drafts.current.size > 0);
   }
   function edit(text, id = chat.id) {
     if (active.current === null) return;
@@ -592,14 +600,14 @@ function useDrafts() {
       remember(chat.id, draft);
     }
   }, [chat.id, draft]);
-  useLayoutEffect(() => () => { active.current = null; }, []);
-  return { input: active.current === chat.id ? draft : saved, edit, drafts };
+  useLayoutEffect(() => () => { saver?.dispose(); active.current = null; }, [saver]);
+  return { input: active.current === chat.id ? draft : saved, edit, drafts, saver };
 }
 
 export default function Chat() {
   const { state, act, open, notify, writing, markDirty, setConfigPage } = useStudio();
   const { project, review, chat, config } = state;
-  const { input, edit, drafts } = useDrafts();
+  const { input, edit, drafts, saver } = useDrafts();
   const auto = config?.routes?.[chat.provider]?.enabled;
   const predicted = auto && preview(config, chat, input);
   const interruptOnEnter = chat.busy && !chat.stopping && config?.['display.busy_input_mode'] === 'interrupt';
@@ -658,13 +666,18 @@ export default function Chat() {
     inFlight.current = true;
     setSending(true);
     composer.current?.focus();
-    const sent = await act('chat.send', { ...destination(chat), text: input, interrupt: chat.busy && interrupt });
-    // Keep rejected text and edits made while waiting for native admission. If the
-    // user has already typed a follow-up, remove just the acknowledged prefix.
-    const current = drafts.current.get(chat.id);
-    if (sent && current?.startsWith(input)) edit(current.slice(input.length), chat.id);
-    inFlight.current = false;
-    setSending(false);
+    saver?.pause();
+    try {
+      const sent = await act('chat.send', { ...destination(chat), text: input, interrupt: chat.busy && interrupt });
+      // Keep rejected text and edits made while waiting for native admission. If the
+      // user has already typed a follow-up, remove just the acknowledged prefix.
+      const current = drafts.current.get(chat.id);
+      if (sent && current?.startsWith(input)) edit(current.slice(input.length), chat.id);
+    } finally {
+      saver?.resume();
+      inFlight.current = false;
+      setSending(false);
+    }
   }
   function keyDown(event) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -685,6 +698,18 @@ export default function Chat() {
       {!chat.missing && !ready && <button className="chat-hint" data-action="setup" disabled={routeLocked(state, writing)}
         onClick={() => openSetup()}>Set up chat <ArrowUpRight size={13} /></button>}
       {review.locked && <button className="chat-hint" onClick={() => open('review')}>File review · Open review <ArrowUpRight size={13} /></button>}
+      {!!chat.contextPairs && <button type="button" className="chat-hint" disabled={routeLocked(state, writing)}
+        onClick={() => act('chat.context', scope(chat))}>Review saved context · {chat.contextPairs} {chat.contextPairs === 1 ? 'exchange' : 'exchanges'} · not sent by default</button>}
+      {chat.contextReady && <div className="route-prediction">Saved context included on your next turn with {chat.model} only.</div>}
+      {project && <div className="chat-access">
+        <button type="button" aria-label="Project tools" aria-pressed={!!chat.projectTools}
+          disabled={routeLocked(state, writing) || sending}
+          title={chat.projectTools ? 'Switch to chat only' : 'Let the agent request project access'}
+          onClick={() => act('chat.access', { ...scope(chat), enabled: !chat.projectTools })}>
+          <ShieldCheck size={13} />{chat.projectTools ? 'Ask first' : 'Chat only'}
+        </button>
+        <span>{chat.projectTools ? 'Approve reads per turn, edits and commands individually.' : 'Project tools off for this chat.'}</span>
+      </div>}
       <PromptQueue key={`queue-${chat.id}`} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
       <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
         placeholder={interruptOnEnter ? 'Enter interrupts & sends…' : queued && !review.locked ? 'Queue a follow-up…' : 'Message Devtonic…'} spellCheck={false} autoComplete="off"
@@ -752,7 +777,7 @@ export function Agents() {
         <ProfileButton />
         <p>Final replies appear in Chat. Saved project tasks live in <button className="agent-progress" onClick={() => open('progress')}>Progress</button>.</p>
         <p><button className="agent-progress" onClick={() => open('plan')}>Current tasks</button> shows the in-memory checklist.</p>
-        <p>{chat.missing ? 'Agent adapter not found.' : 'One turn at a time. No shell access or remote workers.'} File reviews use a separate session. Stop cannot recall data already sent to a provider.</p>
+        <p>{chat.missing ? 'Agent adapter not found.' : 'One turn per window. Use Ask first in Chat to review project access.'} File reviews use a separate session. Stop cannot undo completed actions or recall data sent to a provider.</p>
       </section>
     </div>
   </div>;

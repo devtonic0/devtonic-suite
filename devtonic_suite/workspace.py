@@ -1,5 +1,6 @@
 """One turn at a time. Tk stays on its main thread, including all error UI."""
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
@@ -25,6 +26,9 @@ class Workspace:
         self._session = None
         self._session_model = None
         self.options = {}
+        self.project = self.approve = None
+        self.project_access = False
+        self.resume_history = []
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
         self.turn_stats = None
@@ -76,6 +80,7 @@ class Workspace:
         self.pause_queue()
 
     def _retire_session(self):
+        self.resume_history = []
         if self._session is not None:
             with suppress(Exception):
                 self._session.close()
@@ -110,8 +115,10 @@ class Workspace:
             raise ValueError('Enter a question first.')
         key = (Path(root).resolve(), model.strip(), provider.strip())
         if key != self._key:
+            resume = self.resume_history if self._key is None else []
             self.reset()
             self._key = key
+            self.resume_history = resume
         self._start(prompt.strip())
 
     def send_review(self, request):
@@ -281,10 +288,15 @@ class Workspace:
                 if desktop:
                     from .studio_agent import StudioSession
                     self._session = StudioSession(project_root=root, model=model, provider=provider)
+                    if self.resume_history and model == self._key[1]:
+                        self._session.resume(self.resume_history)
+                    self.resume_history = []
                 else:
                     self._session = self.factory(project_root=root, model=model, provider=provider)
                 self._session_model = model
             if desktop:
+                if self.project_access and self.approve and self.project and self.project.root == root:
+                    self.plan.bind(self.project, partial(self.approve, self.plan), self._stop)
                 self._session.configure(self.options, self.plan)
             if not self._stop.is_set():
                 self._asking.set()

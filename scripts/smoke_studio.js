@@ -44,6 +44,16 @@
     await wait('save default', () => !action('save').disabled);
     action('save').click();
     await wait('setup complete', () => !q('.setup-tour[open]') && q('.chat-model')?.textContent.includes('suite-loopback'));
+    const access = () => q('.composer [aria-label="Project tools"]');
+    await wait('approval mode by default', () => access()?.getAttribute('aria-pressed') === 'true');
+    access().click();
+    await wait('chat only', () => access()?.getAttribute('aria-pressed') === 'false');
+    panel('workspaces');
+    await wait('saved workspace', () => q('.ws-current')?.textContent.includes('Window 1') && q('.ws-open'));
+    for (const [id, label] of [['gmail', 'Gmail'], ['calendar', 'Google Calendar']]) {
+      panel(id);
+      await wait(label, () => q(`.google-workspace[aria-label="${label}"] .google-setup .google-primary:enabled`)?.offsetWidth);
+    }
     q('.chat-model').click();
     await wait('chat picker', () => q('.chat-route-pop [aria-label="Show providers"]'));
     q('.chat-route-pop [aria-label="Show providers"]').click();
@@ -67,6 +77,9 @@
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
     await wait('verified update ready', () => q('.app-updates')?.textContent.includes('0.1.0a999999')
       && q('.update-ready') && q('.app-updates [role="switch"][aria-checked="true"]:enabled'));
+    await wait('update notification', () => q('.update-notice .update-restart:enabled') && q('.update-later'));
+    q('.update-later').click();
+    await wait('defer update', () => !q('.update-notice') && q('.app-updates .update-restart:enabled'));
     q('.app-updates [role="switch"]').click();
     await wait('opt out of update', () => q('.app-updates [role="switch"][aria-checked="false"]:enabled'));
     const scale = q('[aria-label="UI scale"]');
@@ -283,6 +296,27 @@
       throw Error('task did not complete');
     panel('secrets');
     await wait('masked entry handoff', () => q('.dock-tab-active') && q('[data-panel="secrets"][aria-pressed="true"]'));
+    panel('code');
+    await wait('return to saved file', () => q('.code-position')?.offsetWidth);
+    const switchTo = index => {
+      const menu = q('.session-select');
+      menu.selectedIndex = index;
+      menu.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    switchTo(1);
+    await wait('separate project permissions', () => access()?.getAttribute('aria-pressed') === 'true');
+    for (const [text, result] of [['Update the greeting.', 'Greeting updated.'], ['Read again.', 'Read declined.']]) {
+      input(q('.chat-input'), text);
+      await wait('project request', () => q('.composer .send-btn:enabled'));
+      q('.composer .send-btn').click();
+      await wait(result, () => q('.chat-scroll').textContent.includes(result) && q('.session-select:enabled'));
+    }
+    await wait('reload approved change', () => q('.cm-content')?.textContent.includes('Welcome'));
+    switchTo(0);
+    await wait('original chat only', () => access()?.getAttribute('aria-pressed') === 'false'
+      && q('.chat-scroll').textContent.includes('Cobalt.') && !q('.chat-scroll').textContent.includes('Greeting updated.'));
+    input(q('.chat-input'), 'Reopen this draft');
+    await wait('prepare restart', () => q('.chat-input').value === 'Reopen this draft');
     if (q('input[type="password"]')) throw Error('secret field in privileged webview');
     document.title = 'probe: passed';
   } catch (error) {

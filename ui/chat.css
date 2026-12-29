@@ -56,6 +56,10 @@
   background:none; font:500 12px/1.5 Inter,sans-serif;
 }
 .suite-chat .chat-hint:hover { text-decoration:underline }
+.suite-chat .chat-access { display:flex; align-items:center; gap:8px; margin:0 0 5px; color:var(--dim); font-size:11px; line-height:1.4 }
+.suite-chat .chat-access button { display:flex; align-items:center; gap:4px; flex:none; padding:3px 7px; border:1px solid var(--border2); border-radius:7px; background:var(--bg2); font:inherit; color:var(--text) }
+.suite-chat .chat-access button[aria-pressed=true] { color:var(--ink); background:var(--selected) }
+.suite-chat .chat-access button:enabled:hover { border-color:var(--accent) }
 .suite-chat .compose-tools .chat-model { display:flex; align-items:center; gap:5px; min-width:42px }
 .suite-chat .chat-model svg { flex:none }
 .suite-chat .chat-model span { min-width:0; overflow:hidden; text-overflow:ellipsis }

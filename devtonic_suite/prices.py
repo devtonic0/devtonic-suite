@@ -23,13 +23,21 @@ def money(value):
     return number if number.is_finite() and number >= 0 else None
 
 
-def parse_rate(text):
+def parse_amount(text):
     text = text.strip()
     if not text:
         return None
     if len(text) > 20 or not re.fullmatch(r'[0-9]+(?:\.[0-9]*)?|\.[0-9]+', text):
         raise ValueError('Enter a non-negative USD amount or leave blank.')
     return Decimal(text)
+
+
+def parse_rate(text):
+    # One cent per token. This guard is for manual unit prices, not budgets.
+    rate = parse_amount(text)
+    if rate is not None and rate > 10_000:
+        raise ValueError('Enter a price up to $10,000 per million tokens, not a token count.')
+    return rate
 
 
 def _object(value):

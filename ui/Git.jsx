@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { CheckCircle2, FileDiff, FolderOpen, GitBranch, LockKeyhole, RefreshCw, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { useWorkspaceSettings } from './workspace-settings.mjs';
 import './git.css';
 
 const groups = {
@@ -48,8 +49,7 @@ function Diff({ file, snapshot, close }) {
   </section>;
 }
 
-function Changes({ data }) {
-  const [chosen, choose] = useState(null);
+function Changes({ data, chosen, choose, reading }) {
   const { files, limited, skipped, snapshot } = data;
   return <div className={`git-content${chosen ? ' comparing' : ''}`}>
     <div className="git-scroll">
@@ -66,7 +66,7 @@ function Changes({ data }) {
           <h3>{label}<small>{rows.length}</small></h3>
           {rows.map(file => {
             const slash = file.path.lastIndexOf('/');
-            return <button key={file.path} className="git-file" title={`${labels[file.status]} · ${file.path}`}
+            return <button key={file.path} className="git-file" disabled={reading} title={`${labels[file.status]} · ${file.path}`}
               aria-label={`${label}: ${file.path}`} aria-pressed={file === chosen} onClick={() => choose(file)}>
               <b data-status={file.status}>{file.status}</b>
               <span>{file.path.slice(slash + 1)}</span>
@@ -81,30 +81,58 @@ function Changes({ data }) {
   </div>;
 }
 
+// git.status retires the previous snapshot on the host. Wait for each read to
+// finish, and never start one while a preview owns that snapshot.
+export function scheduleGitPoll({ manual, visible, busy, chosen, reading, status, seconds }, refresh) {
+  if (!manual || !visible || !busy || chosen || reading || status !== 'ready') return;
+  const timer = setTimeout(refresh, seconds * 1000);
+  return () => clearTimeout(timer);
+}
+
 function Repository({ project }) {
-  const { call, pick } = useStudio();
+  const { call, pick, state, visible = [] } = useStudio();
+  const seconds = useWorkspaceSettings('diffPollSec');
+  const active = visible.includes('git');
+  const busy = state.chat.busy && !state.chat.reviewing;
   const [data, setData] = useState(null);
-  const [version, refresh] = useState(0);
-  useEffect(() => {
-    if (!project) return;
-    let active = true;
-    call('git.status').then(response => { if (active) setData(response); },
-      () => { if (active) setData({ state: 'failed' }); });
-    return () => { active = false; };
-  }, [call, project, version]);
+  const [chosen, choose] = useState(null);
+  const [reading, setReading] = useState(true);
+  const [manual, setManual] = useState(false);
   const status = project ? data?.state : 'empty';
+  useLayoutEffect(() => scheduleGitPoll({ manual, visible: active, busy, chosen, reading, status, seconds },
+    () => setReading(true)), [manual, active, busy, chosen, reading, status, seconds]);
+  useEffect(() => {
+    const closed = event => { if (event.detail === 'git') setManual(false); };
+    window.addEventListener('studio:tab-closed', closed);
+    return () => window.removeEventListener('studio:tab-closed', closed);
+  }, []);
+  useEffect(() => {
+    if (!project || !reading || chosen) return;
+    let current = true;
+    function receive(response) {
+      if (!current) return;
+      setData(response);
+      setReading(false);
+    }
+    call('git.status').then(receive, () => receive({ state: 'failed' }));
+    return () => { current = false; };
+  }, [call, project, reading, chosen]);
   const message = messages[status];
   return <div className="panel-body studio-git">
     <div className="studio-bar git-head">
       <GitBranch size={16}/><strong className="git-branch" title={data?.branch}>{data?.branch || 'Git'}</strong>
       <small title="Read only · No network access"><LockKeyhole size={12}/>Read only</small>
-      {project && <button className="icon-action" aria-label="Refresh Git" title="Refresh Git" disabled={!data}
-        onClick={() => { setData(null); refresh(v => v + 1); }}><RefreshCw/></button>}
+      {project && <button className="icon-action" aria-label="Refresh Git" title="Refresh Git" disabled={reading}
+        onClick={() => { choose(null); setManual(true); setReading(true); }}><RefreshCw/></button>}
     </div>
     {message ? <div className="editor-start"><h2>{message[0]}</h2><p>{message[1]}</p>
       {status !== 'missing-git' && <button className="tb-btn" onClick={pick}><FolderOpen size={15}/>Open project</button>}
-    </div> : status === 'ready' ? <Changes data={data}/> : <div className="git-empty" role="status">Reading local changes…</div>}
-    {status === 'ready' && <footer>Saved files only · Private and unsupported files excluded</footer>}
+    </div> : status === 'ready' ? <Changes data={data} chosen={chosen} choose={choose} reading={reading}/> :
+      <div className="git-empty" role="status">Reading local changes…</div>}
+    {status === 'ready' && <footer>Saved files only · Private and unsupported files excluded<br />
+      {reading ? 'Refreshing…' : !manual ? 'Refresh Git to follow changes while Chat works.'
+        : chosen ? 'Auto-refresh paused while viewing a diff.' : `Auto-refresh every ${seconds}s while Chat works.`}
+    </footer>}
   </div>;
 }
 

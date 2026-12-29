@@ -4,8 +4,9 @@ from secrets import token_hex
 from threading import Lock
 
 from . import prices, usage
+from .mission import Mission
 from .progress import Item, MAX_ITEMS, load_progress
-from .project import ProjectError
+from .project import PROGRESS_FILE, ProjectError
 
 
 _INVALID = 'Invalid panel request. Reopen the panel and try again.'
@@ -33,12 +34,12 @@ def _stats(stats):
     }
 
 
-def _parse(value):
+def _parse(value, parser=prices.parse_amount):
     if isinstance(value, str) and len(value) <= 20:
         try:
-            return prices.parse_rate(value)
-        except ValueError:
-            pass
+            return parser(value)
+        except ValueError as exc:
+            raise ProjectError(str(exc)) from None
     raise ProjectError('Enter a non-negative USD amount or leave blank.')
 
 
@@ -57,6 +58,8 @@ class InsightsController:
 
     def __init__(self, project):
         self.project = project
+        self.mission = Mission(project)
+        self._explicit_suite = False
         self._backlog = None
         self._revision = None
         self._lock = Lock()
@@ -91,14 +94,28 @@ class InsightsController:
     def _progress(self, name, args):
         if self.project is None:
             raise ProjectError('Open a project folder first.')
-        if name == 'progress.load' and not args:
+        if name == 'progress.load' and (not args or args == {'source': 'suite'}):
+            if not args:
+                shared = self.mission.progress()
+                if shared is not None:
+                    self._revision = shared['revision']
+                    self._backlog = None
+                    return shared
             backlog = load_progress(self.project)
-        elif name == 'progress.title' and args.keys() == {'title'} and self._backlog is not None:
+            self._explicit_suite = bool(args)
+        elif name == 'progress.title' and args.keys() == {'title'} and self._revision is not None:
+            if self._backlog is None:
+                return {'title': self.mission.title(args['title'])}
             return {'title': Item(args['title']).title}
         elif name == 'progress.save' and args.keys() == {'revision', 'items'}:
-            if (self._backlog is None or not isinstance(args['revision'], str)
-                    or args['revision'] != self._revision):
+            if not isinstance(args['revision'], str) or args['revision'] != self._revision:
                 raise ProjectError('Progress changed. Copy your edits before using Reload.')
+            if self._backlog is None:
+                shared = self.mission.progress(args)
+                self._revision = shared['revision']
+                return shared
+            if not self._explicit_suite and self.project.read_mission():
+                raise ProjectError('Project config appeared. Copy your edits before using Reload.')
             rows = args['items']
             if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
                 raise ProjectError('Progress supports a list of up to 1,000 tasks.')
@@ -108,7 +125,8 @@ class InsightsController:
         # Failed loads and conflicts never replace the original document.
         self._backlog = backlog
         self._revision = token_hex(16)
-        return {'revision': self._revision, 'exists': backlog.document is not None, 'maxItems': MAX_ITEMS,
+        return {'source': PROGRESS_FILE, 'hasSuite': self._explicit_suite,
+                'revision': self._revision, 'exists': backlog.document is not None, 'maxItems': MAX_ITEMS,
                 'items': [{'title': item.title, 'done': item.done} for item in backlog.items]}
 
     def _clear_usage(self):
@@ -147,7 +165,8 @@ class InsightsController:
             raise ProjectError('Choose a model from the loaded usage report.')
         if not isinstance(rates, dict) or not rates.keys() <= set(prices.FIELDS):
             raise ProjectError('Use only input, output and cache token rates.')
-        self._manual[route] = {k: value for k, text in rates.items() if (value := _parse(text)) is not None}
+        self._manual[route] = {k: value for k, text in rates.items()
+                               if (value := _parse(text, prices.parse_rate)) is not None}
 
     def _report(self):
         snapshot = self._snapshot

@@ -168,6 +168,62 @@ class UpdateTests(unittest.TestCase):
         with patch.dict(os.environ, TMPDIR=str(self.user)):
             self.phase(self.service())
 
+    def test_missing_feed_is_distinct_from_missing_installer_and_trust_failure(self):
+        self.replies[FEED] = lambda: response(status=404)
+        updater = self.service()
+        status = self.phase(updater, 'unpublished')
+        self.assertIn('signed', status['message'])
+        self.assertEqual(self.urls, [FEED])
+        self.assertFalse((self.cache / NAME).exists())
+        self.verify.assert_not_called()
+        self.replies[FEED] = envelope(manifest())
+        self.replies[ASSET] = lambda: response(status=404)
+        updater.action('check')
+        self.assertIn('installer', self.phase(updater, 'error')['message'])
+        self.assertFalse((self.cache / NAME).exists())
+        self.replies[ASSET] = BODY
+        self.verify.return_value = False
+        updater.action('check')
+        self.assertIn('verify', self.phase(updater, 'error')['message'])
+        self.verify.return_value = True
+        updater.action('check')
+        self.phase(updater)
+        self.replies[FEED] = lambda: response(status=404)
+        updater.action('check')
+        self.assertEqual(self.phase(updater)['version'], VERSION)
+
+    def test_offline_diagnostic_is_safe_and_distinct_from_an_invalid_signature(self):
+        self.replies[FEED] = Mock(side_effect=ConnectionError('private detail'))
+        message = self.phase(self.service(), 'error')['message']
+        self.assertIn('connection', message)
+        self.assertNotIn('private', message)
+
+    def test_deadline_during_transfer_reports_connection_failure_not_bad_signature(self):
+        def slow(data, elapsed):
+            stream = response(data)
+            read = stream.read1
+
+            def read_chunk(size):
+                chunk = read(min(size, 5))
+                self.now += elapsed
+                return chunk
+
+            stream.read1 = read_chunk
+            return stream
+
+        feed = self.replies[FEED]
+        self.replies[FEED] = lambda: slow(feed, 31)
+        updater = self.service()
+        self.assertIn('connection', self.phase(updater, 'error')['message'])
+        self.verify.assert_not_called()
+        self.replies[FEED] = feed
+        self.replies[ASSET] = lambda: slow(BODY, 901)
+        updater.action('check')
+        self.assertIn('connection', self.phase(updater, 'error')['message'])
+        self.assertFalse((self.cache / NAME).exists())
+        updater.finish(self.lease, self.install)
+        self.install.assert_not_called()
+
     def test_untrusted_envelope_rejected_before_payload_parse(self):
         self.verify.return_value = False
         self.replies[FEED] = envelope(b'not even JSON')
@@ -570,7 +626,7 @@ class HostTests(unittest.TestCase):
         self.window = desktop.Desktop.__new__(desktop.Desktop)
         self.window.__dict__.update(closed=False, ready=True, entry=self.root / 'index.html', token='window',
                                     pending=set(), signing_in=None, dirty=False, writing=False, modal=False,
-                                    view=Mock(), updates=Mock(), reply=Mock(), worker=Mock(), frame=Mock(),
+                                    view=Mock(), updates=Mock(), reply=Mock(), worker=Mock(), frame=Mock(), browser=Mock(),
                                     normal_close=False, state=dict(epoch=1, chat=dict(busy=False, pending=[]),
                                                                   review=dict(locked=False)))
         self.window.view.GetCurrentURL.return_value = self.window.entry.as_uri()
@@ -615,9 +671,11 @@ class HostTests(unittest.TestCase):
         window.pending.add(1)
         window.close(event)
         event.Veto.assert_called_once()
+        window.browser.close.assert_not_called()
         self.assertFalse(window.closed or window.normal_close)
         event.CanVeto.return_value = False
         window.close(event)
+        window.browser.close.assert_called_once()
         self.assertTrue(window.closed)
         self.assertFalse(window.normal_close)
         window.updates.finish.assert_not_called()

@@ -2,16 +2,54 @@
 // drawing smaller still, without making later entries unreachable by name.
 export const PAGE_SIZE = 12;
 export const PREVIEW_SIZE = 5;
+export const FOLDER_LIMIT = 32, MATCH_LIMIT = 120;
+const termFor = query => query.trim().toLowerCase().replaceAll('\\', '/');
 
-export function mapView(entries, { expanded, query = '', page = 0 }, children = []) {
-  const term = query.trim().toLowerCase().replaceAll('\\', '/');
+// Only the explicit Search subfolders action walks below the loaded nodes.
+// Use paths returned by the selected project's filtered listings, never the
+// search text. One request at a time keeps cancellation and host work bounded.
+export async function searchSubfolders(call, { entries, branch, depth, query }, signal) {
+  const term = termFor(query);
+  if (!term || signal.aborted) return null;
+  const queue = [], matches = [];
+  let limited = false, scanned = 0;
+  function enqueue(items, level) {
+    if (level > depth) return;
+    for (const item of items) {
+      if (!item.folder || !item.path) continue;
+      if (queue.length === FOLDER_LIMIT) { limited = true; break; }
+      queue.push({ path: item.path, level });
+    }
+  }
+  enqueue(entries, 2); // The current listing is the first level.
+  for (const { path, level } of queue) {
+    let listing;
+    try { listing = branch?.path === path ? branch : await call('files.list', { path }); }
+    catch { limited = true; }
+    if (signal.aborted) return null;
+    if (!listing?.entries) { limited = true; continue; }
+    scanned++;
+    if (listing.limited) limited = true;
+    enqueue(listing.entries, level + 1);
+    if (listing === branch) continue; // Already included in the live filter.
+    for (const item of listing.entries) {
+      if (!item.path.toLowerCase().includes(term)) continue;
+      if (matches.length === MATCH_LIMIT) return { matches, scanned, limited: true };
+      matches.push(item);
+    }
+  }
+  return { matches, scanned, limited };
+}
+
+export function mapView(entries, { expanded, query = '', page = 0 }, children = [], extra = []) {
+  const term = termFor(query);
   let matches = entries;
   if (term) {
     const rank = ({ name }) => {
       const base = name.toLowerCase();
       return base === term ? 0 : base.startsWith(term) ? 1 : base.includes(term) ? 2 : 3;
     };
-    matches = (expanded ? entries.concat(children) : entries)
+    matches = entries.concat(expanded ? children : [], extra)
       .filter(item => item.path.toLowerCase().includes(term)).sort((a, b) => rank(a) - rank(b));
   }
   // Search pages are independent of the page that owns the expanded folder.

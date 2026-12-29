@@ -3,7 +3,7 @@ from datetime import date, datetime
 import tkinter as tk
 from tkinter import ttk
 
-from .prices import FIELDS, find_prices, parse_rate
+from .prices import FIELDS, find_prices, parse_amount, parse_rate
 from .usage import PERIODS, UsageError, read_usage, usage_path
 from .widgets import BG, BLUE, FIELD, GREEN, MUTED, PANEL, TEXT, WindowJob, button, checkbutton
 
@@ -117,8 +117,8 @@ class UsageWindow:
     def _rate_controls(self):
         box = tk.Frame(self.window, bg=PANEL, padx=10, pady=7)
         box.pack(fill='x', pady=8)
-        tk.Label(box, bg=PANEL, fg=MUTED, text='USD per million tokens · Blank uses listed rate · '
-                 'Recorded costs win · This window only').grid(row=0, column=0, columnspan=5, sticky='w')
+        tk.Label(box, bg=PANEL, fg=MUTED, text='USD per million tokens, not counts · Blank uses listed rate · '
+                 'This window only').grid(row=0, column=0, columnspan=5, sticky='w')
         self.rates, self.prices = {}, {}
         for col, (key, label) in enumerate(zip(FIELDS, _LABELS)):
             box.columnconfigure(col, weight=1)
@@ -192,7 +192,7 @@ class UsageWindow:
 
     def set_alerts(self):
         try:
-            self.thresholds = parse_rate(self.warn.get()), parse_rate(self.limit.get())
+            self.thresholds = parse_amount(self.warn.get()), parse_amount(self.limit.get())
         except ValueError as exc:
             self.status.set(str(exc))
         else:

@@ -591,6 +591,11 @@ class WorkspaceTests(unittest.TestCase):
             panel.apply_button.invoke()
             self.assertIn('≈$11.50', panel.summary.get())
             self.assertFalse(panel.alert.get())  # Do not add $2 of subscription equivalent.
+            panel.rates['output'].insert(0, '2000000')
+            panel.apply_button.invoke()
+            self.assertIn('per million', panel.status.get())
+            self.assertIn('≈$11.50', panel.summary.get())
+            panel.rates['output'].delete(0, 'end')
             panel.rates['output'].insert(0, '-1')
             panel.apply_button.invoke()
             self.assertIn('non-negative', panel.status.get())

@@ -48,6 +48,9 @@
 .map-footer > div { gap:0 }
 .studio-notes .studio-bar { flex:none; overflow:auto; max-height:48% }
 .studio-notes .studio-bar [aria-pressed=true] { color:var(--ink); background:var(--selected); border-color:var(--accent) }
+.studio-notes .note-toolbar { display:flex; flex:none; flex-wrap:wrap; align-items:center; gap:5px; padding:6px 10px; max-height:32%; overflow:auto; overflow-wrap:anywhere }
+.note-toolbar .tb-btn { flex:none }
+.note-alerts { flex:none; max-height:26%; overflow:auto; overflow-wrap:anywhere; padding:2px 10px; font-size:12px; line-height:1.35 }
 .note-formats { order:-1; gap:0; margin-right:auto }
 .note-content { display:flex; flex:1; min-height:0 }
 .studio-notes .note-content > * { min-width:0; flex:1 1 0 }
@@ -66,10 +69,19 @@
   .studio-notes .studio-bar { gap:3px; padding:5px 7px }
   .studio-notes .studio-bar .tb-btn { padding:5px 7px }
   .studio-notes .studio-bar span { display:none }
+  .studio-notes .note-toolbar { padding:4px; gap:3px }
+  .note-toolbar .tb-btn { padding:3px 5px; font-size:11px }
   .studio-notes .note-content > * { padding:12px }
 }
+@container (max-width: 250px) {
+  .note-unsaved { font-size:0 }
+  .note-unsaved::before { content:'●'; color:var(--warn); font-size:11px }
+}
 @container (max-height: 270px) {
-  .studio-notes small { display:none }
+  .studio-notes .studio-bar { min-height:32px; max-height:32%; padding-block:3px }
+  .studio-notes .note-content > * { padding-block:4px }
+  .studio-notes .note-toolbar { padding-block:3px }
+  .note-toolbar .note-file { display:none }
   .studio-map .map-tools { max-height:40%; overflow:auto; min-height:34px; padding-block:2px }
   .studio-map .map-path, .studio-map .map-preview { padding-block:2px; max-height:24%; overflow:auto }
   .studio-map .map-footer { min-height:22px; padding-block:0 }

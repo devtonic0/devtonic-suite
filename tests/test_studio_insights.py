@@ -136,6 +136,18 @@ class InsightsTests(unittest.TestCase):
             self.assertEqual(stale['alert'], '')
             catalog.assert_called_once_with()
 
+    def test_rate_guard_does_not_cap_alerts_or_replace_good_prices(self):
+        self.seed()
+        self.call('usage.load', {})
+        self.call('usage.alerts', {'warn': '25000', 'limit': '50000'})
+        route = {'provider': 'openai', 'model': 'demo'}
+        before = self.call('usage.rates', {**route, 'rates': {'input': '0', 'cache_read': '.5'}})
+        with self.assertRaisesRegex(ProjectError, 'per million'):
+            self.call('usage.rates', {**route, 'rates': {'input': '1', 'cache_read': '100000000'}})
+        self.assertEqual(self.call('usage.report', {}), before)
+        self.assertEqual(before['warn'], '25000')
+        self.assertEqual(before['limit'], '50000')
+
     def test_offline_rates_validate_before_changing_any_override_or_threshold(self):
         self.seed()
         self.call('usage.load', {})

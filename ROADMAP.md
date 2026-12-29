@@ -28,6 +28,9 @@ The first milestone is an installable developer preview. A working chat window a
   - Local preview: Linux Tk and disposable project files. This backlog is independent of current-turn progress.
 - [x] Add bounded, on-demand project text search and Quick Open, including fresh validation before jumping to a result.
 - [x] Add a project map with search, focus, zoom and return, plus split Markdown notes.
+- [x] Share Desktop project tasks, phases and notes, browse architecture and features, and link project-specific Electron chat history read-only.
+- [x] Add profile Config, opt-in model tiers, current-turn checklists, workspace preferences, isolated web preview and native project variable prompts on supported Linux systems.
+- [ ] Verify preview isolation and protected variable editing on other native backends before enabling unsupported paths.
 - [x] Verify usage counters and project progress in the installed desktop with a loopback provider and a disposable project.
 - [ ] Attribute Git changes to specific runs. F8 shows current staged, unstaged and untracked changes. F6 stores verified per-turn saves but does not attribute other edits.
 - [ ] Add a docked terminal and external worker management. The desktop currently opens a separate system terminal after confirmation.

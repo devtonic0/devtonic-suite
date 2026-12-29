@@ -24,6 +24,12 @@ class PriceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_rate(value)
 
+    def test_token_counts_are_not_unit_prices(self):
+        self.assertEqual(parse_rate('10000'), Decimal('10000'))
+        for value in ('10000.01', '2000000', '100000000'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'per million'):
+                parse_rate(value)
+
     def test_fixed_public_get_local_route_matching_and_no_redirects(self):
         codex = ('openai-codex', 'demo-900k')
         direct = ('openai-api', 'openai/demo')

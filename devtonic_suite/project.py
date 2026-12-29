@@ -15,6 +15,8 @@ import unicodedata
 MAX_ENTRIES = 500
 MAX_BYTES = 256 * 1024
 PROGRESS_FILE = 'devtonic-progress.json'
+MISSION_FILE = 'devtonic.config.json'
+LEGACY_MISSION = Path('.hermes/mission.json')
 _LIMIT = 'The editor limit is 256 KiB per file.'
 _UNSAFE = 'Choose a regular, non-private file or folder inside this project.'
 _ROOT = 'Choose a trusted local project, not a home, system, private or linked folder.'
@@ -129,6 +131,21 @@ def _plain_file(fd):
     raise ProjectError('Cannot preserve special file metadata. Use a separate editor.')
 
 
+def _lock_save(fd):
+    """Lock a stable directory (Windows: lock file) until the caller closes its descriptor."""
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    except (ImportError, OSError):
+        pass
+    raise ProjectError('Cannot lock this destination. Check for another window and try again.')
+
+
 @dataclass(frozen=True)
 class Document:
     path: Path
@@ -168,7 +185,7 @@ class _Folder:
         return os.stat(self.child(name), dir_fd=self.fd, follow_symlinks=False)
 
     @contextmanager
-    def stage(self, raw, original, *, reviewed=False):
+    def stage(self, raw, original, *, reviewed=False, private=False):
         """Keep failed writes off the live file. Clean up only our own inode."""
         name = '.suite-' + secrets.token_hex(16)
         access = os.O_RDWR if reviewed else os.O_WRONLY
@@ -178,7 +195,10 @@ class _Folder:
         try:
             with os.fdopen(fd, 'w+b' if reviewed else 'wb') as file:
                 created = os.fstat(fd)
-                if reviewed:
+                if private and (not stat.S_ISREG(created.st_mode) or created.st_nlink != 1
+                                or stat.S_IMODE(created.st_mode) != 0o600 or created.st_uid != os.geteuid()):
+                    raise ProjectError('Cannot verify owner-only file permissions. Use a secure editor.')
+                if reviewed or private:
                     _plain_file(fd)
                 file.write(raw)
                 file.flush()
@@ -285,6 +305,23 @@ class Project:
         path = _relative(name)
         if not path.name:
             raise ProjectError(_UNSAFE)
+        return self._read_document(path, missing_ok)
+
+    def read_mission(self, *, legacy=False):
+        # Only this fixed project document can bypass _relative. Never expose
+        # it through Code, search, Git, Review or a renderer-supplied path.
+        path = LEGACY_MISSION if legacy else Path(MISSION_FILE)
+        if self._in_profile(self.root / path):
+            raise ProjectError(_UNSAFE)
+        if legacy:
+            with self._folder(Path()) as folder:
+                try:
+                    folder.stat(path.parent.name)
+                except FileNotFoundError:
+                    return None
+        return self._read_document(path, True)
+
+    def _read_document(self, path, missing_ok):
         with self._folder(path.parent) as folder:
             try:
                 original = folder.stat(path.name)
@@ -315,7 +352,8 @@ class Project:
 
     def _unchanged(self, document):
         try:
-            if self.read(document.path) == document:
+            current = self.read_mission() if document.path == Path(MISSION_FILE) else self.read(document.path)
+            if current == document:
                 return
         except ProjectError:
             pass  # A missing, replaced or newly unsafe file is a conflict too.
@@ -323,6 +361,7 @@ class Project:
 
     def save(self, document, text, *, reviewed=False):
         """Replace only a previously loaded, still-matching regular file."""
+        _relative(document.path)
         if reviewed and not review_writes_supported():
             raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         with self._writes:
@@ -371,13 +410,26 @@ class Project:
                     raise ProjectError(_CHANGED)
                 os.replace(folder.child(tmp), folder.child(path.name),
                            src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
-        saved = self.read(path)
-        if saved.text != text or saved.version[:2] != _identity(written):
+        saved = self.read_mission() if path == Path(MISSION_FILE) else self.read(path)
+        if not saved or saved.text != text or saved.version[:2] != _identity(written):
             raise ProjectError(_CHANGED)
         return saved
 
+    def save_mission(self, document, text):
+        if document is None:
+            return self._create(MISSION_FILE, text)
+        if document.path != Path(MISSION_FILE):
+            raise ProjectError(_UNSAFE)
+        with self._writes:
+            return self._save(document, text, reviewed=False)
+
     def create_progress(self, text):
         """Publish a complete new backlog without ever replacing an existing path."""
+        return self._create(PROGRESS_FILE, text)
+
+    def _create(self, name, text):
+        if self._in_profile(self.root / name):
+            raise ProjectError(_UNSAFE)
         raw = text.encode('utf-8')
         if _decode(raw)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
@@ -389,14 +441,14 @@ class Project:
                             or staged.st_size != len(raw)):
                         raise ProjectError(_CHANGED)
                     try:
-                        os.link(current.child(tmp), current.child(PROGRESS_FILE),
+                        os.link(current.child(tmp), current.child(name),
                                 src_dir_fd=current.fd, dst_dir_fd=current.fd)
                     except FileExistsError:
                         raise ProjectError(_CHANGED) from None
                     except (OSError, NotImplementedError):
-                        raise ProjectError('Cannot create Progress. Check permissions and hard-link support.') from None
-            saved = self.read(PROGRESS_FILE)
-            if saved.text != text or saved.version[:2] != _identity(written):
+                        raise ProjectError('Cannot create project file. Check permissions and hard-link support.') from None
+            saved = self.read_mission() if name == MISSION_FILE else self.read(name)
+            if not saved or saved.text != text or saved.version[:2] != _identity(written):
                 raise ProjectError(_CHANGED)
             return saved
 

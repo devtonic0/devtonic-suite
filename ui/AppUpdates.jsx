@@ -73,7 +73,8 @@ const fallback = {
 };
 
 function installHint({ enabled, phase, version }) {
-  if (enabled == null || phase === 'unsupported') return '';
+  if (enabled == null || phase === 'unsupported' || phase === 'error') return '';
+  if (phase === 'unpublished') return enabled ? 'Suite will check again automatically.' : 'Use Check now to retry.';
   if (phase === 'ready') return enabled && /Linux/i.test(globalThis.navigator?.platform)
     ? 'Linux may ask for system authorization.' : '';
   if (enabled) return 'Updates download in the background and install when you quit.';

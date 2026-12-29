@@ -11,6 +11,8 @@ from threading import Thread
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
+from . import project_env
+from .browser import Browser
 from .desktop_actions import open_action, valid_action
 from .home import current_profile, notify_started, startup_signal
 from .local_models import Library
@@ -23,12 +25,13 @@ from .updates import Updater
 
 class Worker:
     """Serialize project/session actions away from the GUI. Never block it on model I/O."""
-    def __init__(self, studio, deliver, updates, confirm=None):
+    def __init__(self, studio, deliver, updates, confirm=None, ask_env=None):
         self.studio = studio
         self.deliver = deliver
         self.updates = updates
         self.library = Library()
         self.confirm = confirm
+        self.ask_env = ask_env
         self.lookups = {}
         self.jobs = Queue()
         self.thread = Thread(target=self.run, name='workspace', daemon=True)
@@ -71,6 +74,12 @@ class Worker:
                     studio.check_epoch(request.epoch)
                     if request.name == 'project.pick':
                         studio.choose(path)
+                    elif request.name == 'env.prompt':
+                        args = request.args
+                        studio.chat.check_env(args['id'], args['version'])
+                        if studio.review.state(studio.chat)['locked']:
+                            raise ProjectError('Finish or cancel the file review first.')
+                        reply['data'] = self.ask_env(studio.project, args['key'], args['target'])
                     elif request.name == 'app.updates':
                         reply['data'] = self.updates.action(request.args['action'])
                     elif request.name == 'usage.prices' and not request.args:
@@ -94,11 +103,19 @@ class Worker:
                         reply['data'] = studio.handle(request.epoch, request.name, request.args)
                 except Exception as error:
                     reply['error'] = public_error(error)
-                if request.name.startswith(('chat.', 'review.', 'project.', 'setup.')):
+                if request.name.startswith(('chat.', 'review.', 'project.', 'setup.')) or request.name == 'config.save':
                     reply['state'] = studio.state()
                 self.deliver(**reply)
             if studio.chat.workspace.busy and studio.tick():
                 self.deliver(state=studio.state())
+                offer = studio.chat.take_request()
+                if offer and self.ask_env:
+                    # Still on the serialized worker. A project switch or queued
+                    # send cannot cross the native prompt's check/write window.
+                    try:
+                        self.ask_env(studio.project, *offer, automatic=True)
+                    except Exception:
+                        self.deliver(envError=True)
 
 
 class Desktop:
@@ -117,7 +134,8 @@ class Desktop:
         self.pending = set()
         self.signing_in = None
         self.setup = Setup(self.ask_key, self.open_browser, self.launch_profile)
-        studio = Studio(agent=agent_revision(root / 'launch.py') or '', setup=self.setup)
+        studio = Studio(agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
+                        confirm_history=self.confirm_model)
         if project is not None:
             studio.choose(project)
         self.state = studio.state()
@@ -125,6 +143,7 @@ class Desktop:
         if not self.entry.is_file() or not html.WebView.IsBackendAvailable(backend):
             raise RuntimeError('System webview unavailable')
         frame = self.frame = wx.Frame(None, title=f'Devtonic Suite · {current_profile()}')
+        self.browser = Browser(frame)
         frame.SetBackgroundColour('#101116')
         frame.SetMinSize(frame.FromDIP((800, 560)))
         area = wx.GetClientDisplayRect()
@@ -146,7 +165,7 @@ class Desktop:
         if not view.AddScriptMessageHandler('suite'):
             frame.Destroy()
             raise RuntimeError('Native messaging unavailable')
-        self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model)
+        self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model, self.ask_env)
         frame.Bind(wx.EVT_CLOSE, self.close)
         frame.Show()
         view.LoadURL(self.entry.as_uri())
@@ -175,11 +194,16 @@ class Desktop:
     def reply(self, **reply):
         if self.closed:
             return
+        if reply.get('envError'):
+            self.wx.MessageBox('Could not open the project variable editor. Try Secrets.',
+                               'Devtonic Suite', self.wx.OK | self.wx.ICON_WARNING, self.frame)
+            return
         self.pending.discard(reply.get('id'))
         if reply.get('id') == self.signing_in:
             self.signing_in = None
         if 'state' in reply:
             if reply['state']['epoch'] != self.state['epoch']:
+                self.browser.close()
                 self.dirty = self.writing = False
             self.state = reply['state']
         self.send('receiveStudio', reply)
@@ -198,6 +222,8 @@ class Desktop:
         def run():
             try:
                 result.set_result(None if self.closed else action())
+            except ProjectError as exc:
+                result.set_exception(exc)
             except Exception:
                 result.set_exception(RuntimeError('Native dialog unavailable.'))
 
@@ -209,6 +235,20 @@ class Desktop:
             self.modal = True
             try:
                 return self.confirm(text)
+            finally:
+                self.modal = False
+        return self._native(prompt)
+
+    def ask_env(self, project, key, target, *, automatic=False):
+        def prompt():
+            if (self.modal or self.writing or self.signing_in is not None or not project
+                    or automatic and self.pending):
+                if automatic:
+                    return False  # Still available in Secrets, never stack a dialog.
+                raise ProjectError('Finish the current action first.')
+            self.modal = True
+            try:
+                return project_env.ask(self.frame, project, key, target)
             finally:
                 self.modal = False
         return self._native(prompt)
@@ -252,6 +292,19 @@ class Desktop:
                 sleep(.05)
         return False
 
+    def _browser_ack(self, request, ready):
+        if self.closed:
+            return
+        if request.epoch != self.state['epoch']:
+            self.reply(id=request.id, error='The workspace changed. Please try again.')
+            return
+        try:
+            accepted = ready.result(timeout=0)
+        except Exception as error:
+            self.reply(id=request.id, error=public_error(error))
+        else:
+            self.reply(id=request.id, data=accepted)
+
     def message(self, event):
         if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
             return
@@ -265,6 +318,18 @@ class Desktop:
         if name == 'app.updates' and args['action'] == 'status':
             self.reply(id=request.id, data=self.updates.action('status'))
             return
+        if name in ('ui.scale', 'browser.open'):
+            try:
+                if name == 'ui.scale':
+                    self.view.SetZoomFactor(args['percent'] / 100)
+                    self.reply(id=request.id, data=True)
+                else:
+                    self.pending.add(request.id)
+                    ready = self.browser.open(args['url'])
+                    ready.add_done_callback(lambda result: self._browser_ack(request, result))
+            except Exception as error:
+                self.reply(id=request.id, error=public_error(error))
+            return
         if name == 'ui.guard':
             if args.keys() == {'dirty', 'writing'} and all(type(x) is bool for x in args.values()):
                 self.dirty, self.writing = args['dirty'], args['writing']
@@ -277,7 +342,7 @@ class Desktop:
             return
         if self.signing_in is not None or (self.writing and (
                 name.startswith('setup.') and name not in ('setup.catalog', 'setup.refresh')
-                or name in ('local.start', 'local.pull', 'local.run'))):
+                or name in ('local.start', 'local.pull', 'local.run', 'env.prompt'))):
             self.reply(id=request.id, error='Finish the current action first.')
             return
         if valid_action(name, args):
@@ -342,6 +407,7 @@ class Desktop:
                     self.modal = False
         self.normal_close = ordinary
         self.closed = True
+        self.browser.close()
         self.worker.jobs.put(None)
         self.worker.thread.join(timeout=1)
         self.frame.Destroy()

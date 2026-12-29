@@ -2,6 +2,9 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'reac
 import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
   FileDiff, FolderOpen, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { preview, tiers } from './config-options.mjs';
+import WorkspaceSettings from './WorkspaceSettings.jsx';
+import { HistorySettings } from './History.jsx';
 import { matchingChats, nextChatIndex } from './chat-switcher.mjs';
 import { UpdateSettings } from './AppUpdates.jsx';
 import { CatalogNotice, EndpointField, ModelField, ProviderField, modelDraft, openSetup, useCatalog } from './ModelFields.jsx';
@@ -142,7 +145,7 @@ function Profiles({ disabled, setSaving }) {
 }
 
 export function ModelSettings({ onApplied }) {
-  const { state, open, writing } = useStudio();
+  const { state, open, writing, setConfigPage } = useStudio();
   const { chat, setup } = state;
   const [saving, setSaving] = useState(false);
   const locked = routeLocked(state, writing);
@@ -153,6 +156,7 @@ export function ModelSettings({ onApplied }) {
   return <section className="panel-body suite-model-settings">
     <header className="studio-bar"><strong>Settings</strong>
       <button className="tb-btn" data-action="setup" disabled={disabled} onClick={() => openSetup()}>Set up chat</button>
+      <button className="tb-btn" onClick={() => { setConfigPage('chat'); open('config'); }}>Agent Config</button>
       <button className="icon-action" onClick={() => open('chat')}>Open chat <ArrowUpRight /></button>
     </header>
     <div className="route-scroll">
@@ -166,6 +170,8 @@ export function ModelSettings({ onApplied }) {
         {form}
         {!chat.turn && setup.model && <ProfileButton disabled={saving} />}
       </div>
+      <WorkspaceSettings />
+      <HistorySettings />
     </div>
   </section>;
 }
@@ -235,7 +241,7 @@ async function copyText(text, button) {
   }
 }
 
-const Message = React.memo(function Message({ who, text, notify }) {
+const Message = React.memo(function Message({ who, text, notify, model, tier, elapsed, stats, showStats, showCost }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -249,6 +255,9 @@ const Message = React.memo(function Message({ who, text, notify }) {
     timer.current = setTimeout(() => setCopied(false), 1500);
   }
   if (who === 'system') return <div className="msg-system">{text}</div>;
+  const details = model && [tier ? `Auto · ${tiers[tier]} → ${model}` : model,
+    showStats && clock(elapsed), showStats && stats?.tokens != null && `${stats.tokens.toLocaleString()} tokens`,
+    showCost && stats?.cost].filter(Boolean).join(' · ');
   return <div className={`msg ${who}`}>
     <div className="who">{who === 'user' ? 'You' : 'Devtonic'}
       <button className="icon-action" aria-label="Copy message" title={copied ? 'Copied' : 'Copy message'} onClick={copy}>
@@ -256,6 +265,7 @@ const Message = React.memo(function Message({ who, text, notify }) {
       </button>
     </div>
     <Markdown className="bubble" text={text} />
+    {details && <small className="turn-details">{details}</small>}
   </div>;
 });
 
@@ -276,6 +286,8 @@ function Welcome({ suggest }) {
 
 function Activity({ chat }) {
   const [expanded, setExpanded] = useState(true);
+  const { state: { config }, open } = useStudio();
+  const current = chat.plan?.find(row => row.status === 'in_progress');
   return <div className="msg hermes">
     <div className="who">Devtonic</div>
     <div className="activity-box turn-feed">
@@ -283,13 +295,17 @@ function Activity({ chat }) {
         <ChevronRight size={13} /><span className="dot busy" />
         {chat.stopping ? 'Stopping' : chat.reviewing ? 'File review' : 'Working'} · Turn {chat.turn} · {clock(chat.elapsed)}
       </button>
-      {expanded && <div className="activity-body"><span className="dot busy" />{chat.status}</div>}
+      {expanded && <><div className="activity-body"><span className="dot busy" />{chat.status}
+        {chat.tier && ` · Auto → ${chat.actualModel}`}
+        {chat.received > 0 && ` · ${chat.received.toLocaleString()} characters received`}</div>
+        {config?.['display.tool_progress'] && !!chat.plan?.length && <button type="button" className="activity-body plan-link"
+          onClick={() => open('plan')}>{current?.content || 'View tasks'} <ArrowUpRight size={13}/></button>}</>}
     </div>
   </div>;
 }
 
 function Transcript({ suggest }) {
-  const { state: { chat, review }, act, notify } = useStudio();
+  const { state: { chat, review, config }, act, notify, open } = useStudio();
   const ready = useChatReady();
   const scroll = useRef(null);
   const follow = useRef(true);
@@ -309,7 +325,10 @@ function Transcript({ suggest }) {
     if (el.clientHeight) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   }}>
     {!chat.messages.length && <Welcome suggest={suggest} />}
-    {chat.messages.map((message, index) => <Message key={index} {...message} notify={notify} />)}
+    {chat.messages.map((message, index) => <Message key={index} {...message} notify={notify}
+      showCost={config?.['display.show_cost']} showStats={config?.['suite.show_stats']} />)}
+    {!!chat.requests?.length && <button className="tb-btn env-hint" onClick={() => open('secrets')}>
+      Open Secrets · {chat.requests.join(', ')} <ArrowUpRight size={13}/></button>}
     {chat.busy && <Activity key={chat.turn} chat={chat} />}
     {chat.canRetry && <button className="tb-btn chat-retry" disabled={review.locked || !ready}
       onClick={() => act('chat.retry', destination(chat))} title="Retry the last prompt without resuming the queue">
@@ -319,7 +338,7 @@ function Transcript({ suggest }) {
 }
 
 function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }) {
-  const { state: { chat, review }, act, notify } = useStudio();
+  const { state: { chat, review, config }, act, notify } = useStudio();
   const ready = useChatReady();
   const { pending, paused, busy, stopping } = chat;
   const actions = busy && !summary && !review.locked;
@@ -400,7 +419,8 @@ function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing }
     {actions && <div className="queue-actions">
       {stopping ? <span role="status">Stopping…</span> : <button className="queue-interrupt" disabled={!canSubmit}
         onClick={() => submit(true)} title="Stop this turn and run your prompt next (Ctrl or Cmd + Enter)">Interrupt &amp; send</button>}
-      <button className="queue-add" disabled={!canSubmit} onClick={() => submit()} title="Send after the current turn (Enter)">Queue</button>
+      <button className="queue-add" disabled={!canSubmit} onClick={() => submit()}
+        title={`Send after the current turn${config?.['display.busy_input_mode'] === 'interrupt' ? '' : ' (Enter)'}`}>Queue</button>
     </div>}
   </div>;
 }
@@ -577,9 +597,12 @@ function useDrafts() {
 }
 
 export default function Chat() {
-  const { state, act, open, notify, writing, markDirty } = useStudio();
-  const { project, review, chat } = state;
+  const { state, act, open, notify, writing, markDirty, setConfigPage } = useStudio();
+  const { project, review, chat, config } = state;
   const { input, edit, drafts } = useDrafts();
+  const auto = config?.routes?.[chat.provider]?.enabled;
+  const predicted = auto && preview(config, chat, input);
+  const interruptOnEnter = chat.busy && !chat.stopping && config?.['display.busy_input_mode'] === 'interrupt';
   // An original prompt can start while the user is editing it. Keep the
   // unsent replacement with that conversation, never with a reused row.
   const [queueDrafts, setQueueDrafts] = useState(() => new Map());
@@ -651,7 +674,7 @@ export default function Chat() {
       if (!event.repeat) act('chat.stop', scope(chat));
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      if (!event.repeat) submit(event.ctrlKey || event.metaKey);
+      if (!event.repeat) submit(interruptOnEnter || event.ctrlKey || event.metaKey);
     }
   }
   return <div className="panel-body conversation suite-chat">
@@ -664,10 +687,15 @@ export default function Chat() {
       {review.locked && <button className="chat-hint" onClick={() => open('review')}>File review · Open review <ArrowUpRight size={13} /></button>}
       <PromptQueue key={`queue-${chat.id}`} submit={submit} canSubmit={canSubmit} editing={editing} setEditing={setEditing} />
       <textarea key={chat.id} ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Devtonic"
-        placeholder={queued && !review.locked ? 'Queue a follow-up…' : 'Message Devtonic…'} spellCheck={false} autoComplete="off"
+        placeholder={interruptOnEnter ? 'Enter interrupts & sends…' : queued && !review.locked ? 'Queue a follow-up…' : 'Message Devtonic…'} spellCheck={false} autoComplete="off"
         onChange={e => edit(e.target.value)} onKeyDown={keyDown} />
+      {predicted && <div className="route-prediction" role="status">{tiers[predicted.tier]} → {predicted.model}
+        {!!chat.turn && predicted.model !== chat.sessionModel && ' · fresh session'}</div>}
       <div className="compose-tools">
         <ModelPicker key={chat.id} />
+        <button type="button" className={`chat-router auto-mode${auto ? ' enabled' : ''}`} aria-label="Configure Auto routing"
+          title={auto ? 'Auto routing enabled · Edit tiers' : 'Configure automatic model switching'}
+          onClick={() => { setConfigPage('auto'); open('config'); }}>Auto{auto && ' on'}</button>
         <button className="icon-action chat-review" aria-label="Review files" disabled={!project}
           title="Review files · Preview selected files with this draft" onClick={() => open('review')}>
           <FileDiff /><span>Review files</span>
@@ -711,7 +739,7 @@ export function Agents() {
           {working && <div className="agent-track" aria-hidden><div /></div>}
           <dl className="agent-route" aria-label="Selected route">
             <dt>Provider</dt><dd>{chat.provider || 'Not selected'}</dd>
-            <dt>Model</dt><dd>{chat.model || 'Not selected'}</dd>
+            <dt>Model</dt><dd>{chat.actualModel || chat.model || 'Not selected'}{chat.tier && ` · Auto · ${tiers[chat.tier]}`}</dd>
           </dl>
           {chat.canRetry && <p>Retry available in chat.</p>}
         </article>
@@ -723,7 +751,8 @@ export function Agents() {
         <dl><dt>Agent SHA</dt><dd>{agent || 'Source / unknown'}</dd></dl>
         <ProfileButton />
         <p>Final replies appear in Chat. Saved project tasks live in <button className="agent-progress" onClick={() => open('progress')}>Progress</button>.</p>
-        <p>{chat.missing ? 'Agent adapter not found.' : 'One turn at a time. Text only, no tools or remote workers.'} File reviews use a separate session. Stop cannot recall data already sent to a provider.</p>
+        <p><button className="agent-progress" onClick={() => open('plan')}>Current tasks</button> shows the in-memory checklist.</p>
+        <p>{chat.missing ? 'Agent adapter not found.' : 'One turn at a time. No shell access or remote workers.'} File reviews use a separate session. Stop cannot recall data already sent to a provider.</p>
       </section>
     </div>
   </div>;

@@ -41,6 +41,17 @@ test('Settings keeps the installed version, progress, errors and opt-out visible
   }
 });
 
+test('an unpublished feed or verification failure does not promise an install on quit', () => {
+  for (const phase of ['unpublished', 'error']) {
+    const status = { ...installed, phase, message: 'No signed feed available.' };
+    const html = show(UpdateSettings, status);
+    assert.match(html, /No signed feed available/);
+    assert.match(html, /Check now/);
+    assert.doesNotMatch(html, /install when you quit|up to date/i);
+    assert.equal(show(UpdateIndicator, status), '');
+  }
+});
+
 test('only action crosses the bridge; one poller follows manual checks without enabling or accepting stale results', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];

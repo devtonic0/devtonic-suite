@@ -12,6 +12,8 @@ The installed UI turns sanitized HTTP(S) and simple mail addresses into keyboard
 
 `studio_git.py` compares a bounded local Git snapshot with saved text from `Project`. The controller uses Git plumbing against a disposable index and isolated configuration. No credentials, fetch, writes to the user's index, custom filters or arbitrary Git options are exposed. Diff requests identify an entry by group, relative path and snapshot ID; opening another folder replaces the controller. This view is independent of verified Review saves.
 
+The isolated Browser has no Suite handler. Where wx lacks its private webview factory, supported platforms use a separate process with disposable storage and a filtered environment. The parent sends only validated HTTP(S) addresses with request IDs and expects a matching native acknowledgement within ten seconds. Acceptance means a preview opened, not that the site loaded. It is not an authenticated browser or a model tool. Unsupported backends refuse to open. `project_env.py` accepts names and one of two fixed targets, not arbitrary paths. Values stay in the native dialog and file writer. Unverifiable permissions, ambiguous edits and linked targets fail closed.
+
 ## First run
 
 Before importing Agent, `home.initialize` selects `~/.devtonic` or `~/.devtonic/accounts/<name>`, drops inherited provider settings and sets `HERMES_HOME` in this process only. Using `accounts/` rather than the Agent's `profiles/` layout avoids fallback to the default profile's auth store. The Suite-owned `config.yaml` is a bounded JSON subset of YAML with external login adoption disabled. It contains setup completion, public IDs and, for a local model, a loopback endpoint. Two optional launch hints, `DEVTONIC_SUITE_PROVIDER` and `DEVTONIC_SUITE_MODEL`, are validated as a pair. ID checks guard against common mistakes, not arbitrary secret detection.
@@ -28,7 +30,11 @@ The shared picker opens immediately with the bundled suggestions and validated p
 
 When using the default factory, one top-level `devtonic` module lookup can warn that the package is missing. Presence alone does not prove a working adapter or configured provider. Only a sent turn exercises the actual import and session. Import, access and other failures use fixed guidance, never exception contents.
 
+Profile-local `studio.json` stores only validated `preferences.py` fields, personalities and provider-specific Auto tiers. A revision check rejects stale changes. Only live settings affect the desktop runtime; portable fields are inert. Webview storage is limited to layout, appearance and numeric/boolean workspace preferences. No transcript or draft is persisted there.
+
 ## Turn lifecycle
+
+The installed desktop chooses a same-provider tier when a prompt actually starts. A model change retires the previous session; the visible transcript is not replayed. Review is separate. `studio_agent.py` adapts the pinned session only for ordinary desktop chat. Planning offers only `todo_list`, handled locally by `turn_plan.py`, never the generic tool executor. Streaming indicators count received text without publishing raw chunks. A recognized variable request in a final reply pauses queued work; a masked prompt does not authorize a retry.
 
 `navigation.Chat` keeps a separate `Workspace`, route, in-memory transcript, draft, last validated review answer and review receipts per chat. Restoring an answer never restores a proposal or consent. No more than eight chats share the project editor. Switching is blocked while running, queued, comparing files or deciding edits. Restore clears the composer's undo history and suppresses route-change side effects. Project switches and exit check all drafts and close inactive sessions as well. F7 reuses the current turn poll; queue labels include character counts, not prompt bodies. The panel finder offers only local actions and rechecks availability before dispatch.
 
@@ -69,6 +75,12 @@ One explicit **Accept & save** applies one visible proposal. The UI pins the pro
 `tests/test_review.py`, the project tests and the shared Tk fixture in `tests/test_workspace.py` exercise this boundary with disposable files and injected sessions. They do not verify the installed Agent, provider routing or a standalone native package.
 
 ## Project progress
+
+The native desktop's `mission.py` reads fixed `devtonic.config.json` and legacy `.hermes/mission.json` paths outside the general file bridge. It projects known fields only. Saves merge one section into a fresh snapshot, using a per-project section revision including row metadata and stable source indices. Unknown fields and IDs survive. The writer rechecks the full document before replacement. Only an explicit create copies a legacy document or a saved Suite backlog. Both originals stay separate. A malformed shared file never silently falls back to creating a backlog.
+
+`electron_history.py` checks a profile-specific opt-in before accessing `~/.hermes-mission-control.json` (64 MiB maximum). The file also contains settings, which never cross the bridge. Only exact project-path slots are selected. Version-bound opaque handles page through user and assistant text without tool events or message metadata. Common credential and hidden-channel patterns are filtered, not a guarantee of redaction. Disconnect revokes the current listing. History never initializes a provider session or executes markup.
+
+### Classic and Suite-only backlog
 
 `progress_view.ProgressWindow` owns an editable list for the chosen `Project`. It has no session, prompt or queue access. The original document and items are immutable snapshots. `progress.visible_indices` filters and stably sorts **indices**, so toggling or removing one of two identical titles still edits the correct item. The view settings aren't saved. The only supported file is `devtonic-progress.json` at the root, for example:
 

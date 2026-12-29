@@ -61,6 +61,7 @@ def _check(path, *, directory=False):
         raise ProjectError(_UNSAFE)
     if os.name == 'posix' and path.is_relative_to(_root()) and info.st_uid != os.getuid():
         raise ProjectError(_UNSAFE)
+    return info
 
 
 def _private(path, *, create=False):
@@ -77,7 +78,7 @@ def _write(path, text):
         _check(path)
     except FileNotFoundError:
         pass
-    stream = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False)
+    stream = tempfile.NamedTemporaryFile('w', encoding='utf-8', newline='\n', dir=path.parent, delete=False)
     tmp = Path(stream.name)
     try:
         with stream:

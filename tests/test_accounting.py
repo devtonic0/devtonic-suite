@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from devtonic_suite.accounting import record, sample
+from devtonic_suite.accounting import record, sample, turn_stats
 from devtonic_suite.usage import read_usage, usage_path
 
 
@@ -30,6 +30,17 @@ class AccountingTests(unittest.TestCase):
 
     def save(self):
         return record('openai', 'demo', self.initial, self.one)
+
+    def test_per_turn_badge_never_adds_partial_data_or_bills_included_usage(self):
+        start = snapshot(session_input_tokens=2, session_output_tokens=1, session_cache_read_tokens=5,
+                         session_cache_write_tokens=0, session_api_calls=1, session_estimated_cost_usd=.25)
+        end = snapshot(session_input_tokens=4, session_output_tokens=2, session_cache_read_tokens=6,
+                       session_cache_write_tokens=0, session_api_calls=2, session_estimated_cost_usd=.5)
+        self.assertEqual(turn_stats('openai-codex', start, end), {'tokens': 4, 'calls': 1, 'cost': 'Included'})
+        self.assertEqual(turn_stats('openai-api', start, end)['cost'], '≈$0.25')
+        self.assertIsNone(turn_stats('openai-api', None, end))
+        self.assertIsNone(turn_stats('openai-api', self.initial, self.one)['tokens'])
+        self.assertEqual(turn_stats('custom', self.initial, self.one)['cost'], 'Unknown')
 
     def test_lazy_then_reused_session_only_stores_turn_deltas(self):
         self.assertEqual(usage_path(), self.path)

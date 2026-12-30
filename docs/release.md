@@ -2,6 +2,8 @@
 
 **Mobile companion** remembers a phone across app and desktop restarts. Update both devices and pair once in a saved workspace. Reopen that window to reconnect; use **Settings → Mobile companion → Unlink phone** to revoke access. Keep the same relay address. If hosting the app, deploy the latest commit and compare **Phone build** on the relay page and in the companion’s Settings.
 
+In the phone menu, **Workers** lets you pause, resume or stop a chain you approved on the computer. **Tasks** shows the current checklist and saved project progress. **Stop turn** in Chat cancels only the reply. If your existing link predates worker controls, copy unsent drafts, unlink and pair again to grant access. Starting chains and approving tools still require the computer.
+
 **Ask first** lets a project chat request access as it works. Review what you share, file diffs, commands and output in Suite’s review panel. Only run commands in trusted projects: they run as your OS user. Choose **Chat only** to disable project tools.
 
 **Workspaces** can remember your chats, drafts, panes, file and cursor locally. Use **New window** for a parallel session. Review saved context before including it in a new prompt. Queued work and approvals never restart. **Gmail** and **Google Calendar** share a separate sign-in; see [Google setup](https://github.com/devtonic0/devtonic-suite/blob/main/docs/google-workspace.md).

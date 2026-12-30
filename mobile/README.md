@@ -16,7 +16,9 @@ Once linked, tap the **menu** at the top left to open Chat, History, Agents, Wor
 
 **Workers** shows progress for chains already authorized on the computer. Pause after a stage, resume, recheck an external gate or confirm a stop for that run. Resume may incur model charges. **Stop turn** in Chat does not stop a worker. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. Worker instructions, reports, files and tool approvals stay on the computer. If the link predates these controls, update both apps, unlink and pair again to confirm the new scope.
 
-![Chat before and after moving the bottom tabs into the side menu](../docs/images/phone-navigation.png)
+![The phone menu before and after adding Workers and Tasks, followed by both screens in a sample project](../docs/images/phone-controls.png)
+
+While a project approval is open, you can still pause or stop work. Answer the prompt on the computer before sending a message or resuming a chain. If you see **Delivery is unconfirmed**, check the conversation before sending again. A worker action does not confirm message delivery.
 
 ## Build the Home Screen app
 

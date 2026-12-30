@@ -5,7 +5,10 @@ const closed = 'That workspace window closed or is no longer available. Review t
 const offline = 'Check your connection and reopen the same linked workspace window in Suite. Your phone reconnects automatically. Only unlink here and scan again if Suite no longer lists this phone.';
 const publicError = error => ['invitation', 'expired', 'pair', 'storage', 'desktop', 'invalid'].includes(error?.code)
   ? error.message : offline;
-const windowKey = data => data.window ?? JSON.stringify([data.slot, data.project]);
+// Only data.window is routable. Keep single-window identities outside the
+// namespace of window IDs, and use display metadata only for legacy snapshots.
+const liveKey = data => data.window ?? (data.draftScope && `single:${data.draftScope}`);
+const windowKey = data => liveKey(data) ?? JSON.stringify([data.slot, data.project]);
 const draftKey = data => JSON.stringify([windowKey(data), data.chat.id]);
 const listed = (data, id) => data.windows?.some(row => row.id === id);
 const isPrompt = name => name === 'send' || name === 'work';
@@ -15,6 +18,21 @@ const workerActions = { workerPause: 'canPause', workerResume: 'canResume', work
 // The link limits Unicode code points, not the UTF-16 units of maxLength.
 const messageLimit = 8000;
 const overflow = `Edit not applied. Messages are limited to ${messageLimit} characters.`;
+const workerOverflow = 'Edit not applied. Use up to 32 text stages and reduce the size of the worker draft.';
+const hasWorkerDraft = form => form && (form.queue || form.steps.some(Boolean));
+
+// Keep invalid stages editable. Bound retained text in UTF-16 units without
+// encoding a large paste or trimming it to the stricter launch limits.
+function editableWorker(form) {
+  if (!Array.isArray(form?.steps) || form.steps.length > 32 || typeof form.queue !== 'boolean') return false;
+  let units = 0;
+  for (const step of form.steps) {
+    if (typeof step !== 'string') return false;
+    units += step.length;
+  }
+  return units <= 200000;
+}
+
 function countCodePoints(text) {
   let count = 0;
   for (const _ of text) count++;
@@ -44,9 +62,13 @@ export function draftLabel(draft, model) {
 }
 
 // Distinguish namesakes without sending full project paths to the phone.
-export function windowTitle({ windows }, row) {
-  const duplicate = windows.some(item => item.id !== row.id && item.project === row.project && item.slot === row.slot);
-  return `${row.project} · Window ${row.slot}${duplicate ? ' · ' + row.id.slice(0, 6) : ''}`;
+export function windowTitle({ windows = [] }, row) {
+  const title = `${row.project} · Window ${row.slot}`;
+  const peers = windows.filter(item => item.id !== row.id && item.project === row.project && item.slot === row.slot);
+  if (!peers.length) return title;
+  let length = 6;
+  while (length < row.id.length && peers.some(item => item.id.startsWith(row.id.slice(0, length)))) length++;
+  return `${title} · ${row.id.slice(0, length)}`;
 }
 
 export function createSession(link) {
@@ -60,7 +82,7 @@ export function createSession(link) {
   let scope = {};
   function belongs(chat) {
     return state.status === 'online' && chat && (origins.get(chat) === scope ||
-      (!state.data.window && !origins.has(chat))); // legacy callers may pass a chat by value
+      (!scope.key && !origins.has(chat))); // legacy callers may pass a chat by value
   }
   function warning(data, message = '') {
     return [prompts.has(draftKey(data)) && uncertain, launches.has(windowKey(data)) && uncertainLaunch,
@@ -78,7 +100,7 @@ export function createSession(link) {
     token++;
     invitation = refreshing = undefined;
     unconfirmed();
-    if (selected) scope = {};
+    if (scope.key) scope = { key: scope.key }; // same selection, new control owner
   }
   function forget() {
     drafts.clear();
@@ -87,17 +109,61 @@ export function createSession(link) {
     selected = undefined;
     scope = {};
   }
+  function remember(data, draft, workerDraft) {
+    const key = draftKey(data);
+    if (!draft && !workerDraft) return drafts.delete(key);
+    const { project, slot, window, chat } = data;
+    const name = chat.chats?.find(row => row.id === chat.id)?.name;
+    const label = `${project} · Window ${slot}${window ? ' · ' + window : ''} · Chat ${chat.id}${name ? ' · ' + name : ''}`;
+    drafts.set(key, { window: windowKey(data), chat: chat.id, label, draft, workerDraft });
+  }
+  function unavailable(data) {
+    // Only the selected window supplies a chat list. An absent or incomplete
+    // list is not evidence that a chat was closed.
+    const current = windowKey(data), ids = new Set(data.chat.chats?.map(row => row.id));
+    return [...drafts].filter(([, entry]) => entry.window === current
+      ? ids.has(data.chat.id) && !ids.has(entry.chat) : !listed(data, entry.window));
+  }
+  function recovery(data) {
+    const items = [];
+    for (const [key, { label, draft, workerDraft }] of unavailable(data)) {
+      if (draft) items.push(Object.freeze({ key: `${key}:chat`, label, text: draft }));
+      if (hasWorkerDraft(workerDraft)) {
+        const { steps, queue } = workerDraft;
+        const parts = queue ? ['Project queue'] : [];
+        if (steps.some(Boolean)) steps.forEach((step, i) => parts.push(`Stage ${i + 1}:\n${step}`));
+        items.push(Object.freeze({ key: `${key}:worker`, label: `${label} · Worker`, text: parts.join('\n\n') }));
+      }
+    }
+    return Object.freeze(items);
+  }
+  async function discardUnavailable() {
+    if (state.status !== 'online' || state.action) return;
+    const reviewed = unavailable(state.data);
+    if (refreshing) {
+      // A poll can restore a draft or replace the entire list mid-confirmation.
+      const owner = token;
+      try { await refreshing; } catch { return; }
+      if (owner !== token || state.status !== 'online' || state.action) return;
+      const current = new Map(unavailable(state.data));
+      if (current.size !== reviewed.length || reviewed.some(([key, entry]) => current.get(key) !== entry)) return;
+    }
+    for (const [key] of reviewed) drafts.delete(key);
+    show({ ...state, unavailableDrafts: [] });
+  }
   function welcome(notice = unlinkNotice) {
     forget();
     show({ status: 'welcome', notice });
   }
   function online(data, notice = warning(data), action) {
     unlinkNotice = '';
-    if (data.window !== selected) scope = {};
+    const key = liveKey(data);
+    if (key !== scope.key) scope = { key };
     selected = data.window;
     if (origins.has(data.chat) && origins.get(data.chat) !== scope) data = { ...data, chat: { ...data.chat } };
     origins.set(data.chat, scope);
-    show({ status: 'online', data, host: link.host, draft: drafts.get(draftKey(data)) ?? '', notice, action });
+    const { draft = '', workerDraft = null } = drafts.get(draftKey(data)) ?? {};
+    show({ status: 'online', data, host: link.host, draft, workerDraft, unavailableDrafts: recovery(data), notice, action });
   }
   function refused(message) {
     // Keep the delivery warning, not a history of previous refusals.
@@ -122,12 +188,12 @@ export function createSession(link) {
       const anchor = await link.resume();
       if (owner !== token) return;
       if (!anchor) return welcome();
-      if (!selected || selected === anchor.window) return online(anchor);
+      if (!scope.key || scope.key === liveKey(anchor)) return online(anchor);
       // The handshake reads the anchor. Never expose it briefly, or replay a
       // write, while restoring a different selection on the same pairing.
-      const data = listed(anchor, selected) ? await link.request('state', { window: selected }) : anchor;
+      const data = selected && listed(anchor, selected) ? await link.request('state', { window: selected }) : anchor;
       if (owner !== token) return;
-      if (data.window === selected) return online(data);
+      if (liveKey(data) === scope.key) return online(data);
       const fallback = data.window === anchor.window ? data : anchor;
       online(fallback, warning(fallback, closed));
     } catch (error) { if (owner === token) disconnected(error); }
@@ -173,7 +239,7 @@ export function createSession(link) {
       refreshing = selected ? link.request('state', { window: selected }) : link.request('state');
       const data = await refreshing;
       if (owner !== token) return;
-      if (data.window !== selected) return online(data, warning(data, closed));
+      if (liveKey(data) !== scope.key) return online(data, warning(data, closed));
       const notice = draftKey(data) === draftKey(state.data) ? state.notice : warning(data);
       online(data, notice, state.action);
     } catch (error) {
@@ -193,7 +259,7 @@ export function createSession(link) {
   }
   async function switchWindow(row) {
     const id = row?.id;
-    if (state.status !== 'online' || state.action || !listed(state.data, id)) return false;
+    if (state.status !== 'online' || state.action || !selected || !listed(state.data, id)) return false;
     const owner = token, origin = scope;
     if (refreshing) {
       try { await waitForPoll(); } catch { return false; }
@@ -226,9 +292,19 @@ export function createSession(link) {
       show({ ...state, notice: state.notice || overflow });
       return;
     }
-    const key = draftKey(state.data);
-    if (text) drafts.set(key, text); else drafts.delete(key);
+    remember(state.data, text, state.workerDraft);
     show({ ...state, draft: text, notice: state.notice === overflow ? '' : state.notice });
+  }
+  function editWorker(chat, form) {
+    if (!belongs(chat) || state.data.chat.id !== chat.id || state.action) return;
+    if (form !== null && !editableWorker(form)) {
+      show({ ...state, notice: state.notice || workerOverflow });
+      return;
+    }
+    // Review and confirmation belong to the current UI only, not the draft.
+    const workerDraft = form && Object.freeze({ steps: Object.freeze([...form.steps]), queue: form.queue });
+    remember(state.data, state.draft, workerDraft);
+    show({ ...state, workerDraft, notice: state.notice === workerOverflow ? '' : state.notice });
   }
   async function act(name, chat, target) {
     if (!belongs(chat) || state.action) return false;
@@ -283,22 +359,33 @@ export function createSession(link) {
     try {
       const data = await link.request(name, args);
       if (owner !== token) return false;
-      if (data.window !== args.window) {
+      if (liveKey(data) !== origin.key) {
         unconfirmed();
         return refused('The workspace window changed. Check the desktop before continuing.');
       }
+      const saved = drafts.get(key);
       if (isPrompt(name)) {
-        if (drafts.get(key)?.trim() === args.text) drafts.delete(key);
+        if (saved?.draft.trim() === args.text) remember(state.data, '', saved.workerDraft);
         prompts.delete(key);
+      } else if (isLaunch(name) && saved?.workerDraft) {
+        const { steps, queue } = saved.workerDraft;
+        if (name === 'workerQueue' && queue) {
+          remember(state.data, saved.draft, steps.some(Boolean) ? Object.freeze({ steps, queue: false }) : null);
+        } else if (name === 'workerStart' && !queue && steps.length === args.steps.length &&
+            steps.every((step, i) => step === args.steps[i])) {
+          remember(state.data, saved.draft, null);
+        }
       }
       online(data);
       return true;
     } catch (error) {
       if (owner !== token) return false;
+      // A desktop error can come from the snapshot *after* admission. Only
+      // an explicit validation refusal rules out dispatch.
+      if (error?.code !== 'invalid') unconfirmed();
       if (error?.code === 'desktop' || error?.code === 'invalid') {
         refused(publicError(error));
       } else {
-        unconfirmed();
         disconnected(error);
       }
       return false;
@@ -330,7 +417,8 @@ export function createSession(link) {
     if (state.status !== 'paused') welcome();
   });
   return { read: () => state, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    pause, resume, review, confirm, cancel, poll, switchWindow, edit, act, unlink, hasDrafts: () => drafts.size > 0,
+    pause, resume, review, confirm, cancel, poll, switchWindow, edit, editWorker, discardUnavailable, act, unlink,
+    hasDrafts: () => [...drafts.values()].some(({ draft, workerDraft }) => draft || hasWorkerDraft(workerDraft)),
     dismiss() {
       if (state.data) {
         prompts.delete(draftKey(state.data));

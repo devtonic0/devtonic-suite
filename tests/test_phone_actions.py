@@ -74,6 +74,41 @@ class PhoneActionTests(unittest.TestCase):
         changed = link.call('new', dict(id=fresh['id'], version=fresh['version']), admission=nullcontext())
         self.assertNotEqual(changed['chat']['id'], fresh['id'])
 
+    def test_single_window_draft_scope_changes_when_a_reopened_desktop_reuses_a_chat_id(self):
+        host = Desktop.__new__(Desktop)
+        host.phone = PhoneLink('wss://example.test', bool, dict)
+        host.phone.work = self.channel.work = True
+        host._phone_windows = None
+        host._submit_phone = lambda link, actions, name, args: actions.call(name, args)
+
+        def read(actions):
+            data = host._dispatch_phone(host.phone, actions, 'state', {})
+            self.assertNotIn('window', data)
+            self.assertNotIn('windows', data)
+            self.assertIn('work', data)
+            return data
+
+        initial = read(self.channel)
+        for _ in range(2):
+            self.chat.handle('chat.new', {'id': self.chat.active})
+        before = read(self.channel)
+        for _ in range(2):
+            self.chat.handle('chat.close', {'id': self.chat.active})
+
+        restored = ChatController(Mock(), approve=Mock(return_value=True))
+        studio = Studio(restored)
+        self.addCleanup(studio.close)
+        studio.choose(self.project)
+        restored.restore(self.chat.snapshot())
+        restored.handle('chat.new', {'id': restored.active})
+        channel = PhoneActions(studio, controls=True, work=True)
+        after = read(channel)
+        self.assertEqual(before['chat']['id'], after['chat']['id'])
+        self.assertRegex(before.get('draftScope', ''), '^[0-9a-f]{32}$')
+        self.assertEqual(initial['draftScope'], before['draftScope'])
+        self.assertNotEqual(after['draftScope'], before['draftScope'])
+        self.assertEqual(read(channel)['draftScope'], after['draftScope'])
+
     def test_chat_send_is_tool_free_and_preserves_desktop_drafts(self):
         self.studio.view['drafts'] = {str(self.chat.active): 'Hi there'}
         self.assertTrue(self.chat.workspace.project_access)

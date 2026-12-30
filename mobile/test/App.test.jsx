@@ -1,6 +1,6 @@
 import React from 'react';
 import { AccessibilityInfo, BackHandler, FlatList, Keyboard } from 'react-native';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { Camera } from 'expo-camera';
 import { Companion } from '../App';
 import { createSession } from '../session.mjs';
@@ -255,6 +255,23 @@ const windows = [1, 2].map(slot => ({ project: snapshot.project, slot, id: Strin
 const workspace = { ...snapshot, windows, window: windows[1].id, workers: [],
   work: { canPrompt: true, canStart: true, promptReason: '', startReason: '' } };
 
+test('reopening a single window retires the composer even for the same chat number', async () => {
+  const single = { ...snapshot, work: workspace.work, draftScope: 'a'.repeat(32) };
+  const { phone, link } = await mount(single);
+  const input = screen.getByLabelText('Message');
+  await fireEvent.changeText(input, 'Only for the original chat');
+  await press('Project work');
+  await act(async () => phone.poll());
+  expect(input).toBeOnTheScreen();
+  expect(input.props.value).toBe('Only for the original chat');
+  link.request.mockResolvedValueOnce({ ...single, draftScope: 'b'.repeat(32) });
+  await act(async () => phone.poll());
+  expect(input).not.toBeOnTheScreen();
+  expect(screen.getByLabelText('Message').props.value).toBe('');
+  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
+  expect(link.request.mock.calls).toEqual([['state'], ['state']]);
+});
+
 test('open windows switch only on request, clear mode and retire controls even for matching chats', async () => {
   const { phone, link } = await mount(workspace);
   const control = jest.spyOn(phone, 'act').mockResolvedValue(true);
@@ -322,7 +339,7 @@ test('project work refusal explains both actions without hiding the worker list'
 
 test('worker launch reviews exact stages and route again after a revision; queue is a separate choice', async () => {
   const { phone, link } = await mount(workspace);
-  const control = jest.spyOn(phone, 'act').mockResolvedValue(true);
+  const control = jest.spyOn(phone, 'act');
   await visit('Workers');
   await press('New worker');
   const review = () => screen.getByLabelText('Review launch');
@@ -341,7 +358,7 @@ test('worker launch reviews exact stages and route again after a revision; queue
   }
   const held = screen.getByLabelText('Confirm start');
   const chat = { ...workspace.chat, version: 9, model: 'Different' };
-  link.request.mockResolvedValueOnce({ ...workspace, chat });
+  link.request.mockResolvedValue({ ...workspace, chat });
   await act(async () => phone.poll());
   expect(held).not.toBeOnTheScreen();
   expect(screen.queryByLabelText('Confirm start')).toBeNull();
@@ -351,6 +368,7 @@ test('worker launch reviews exact stages and route again after a revision; queue
   expect(control).not.toHaveBeenCalled();
   await press('Confirm start');
   expect(control.mock.calls).toEqual([['workerStart', chat, ['Inspect', 'Fix']]]);
+  expect(phone.read().workerDraft).toBeNull();
   await press('New worker');
   await press('Project queue');
   await press('Review launch');
@@ -358,6 +376,155 @@ test('worker launch reviews exact stages and route again after a revision; queue
   expect(control).toHaveBeenCalledTimes(1);
   await press('Confirm start');
   expect(control.mock.calls[1]).toEqual(['workerQueue', chat]);
+  expect(phone.read().workerDraft).toBeNull();
+  const base = { id: chat.id, version: chat.version, window: workspace.window };
+  expect(link.request.mock.calls).toEqual([
+    ['state', { window: workspace.window }], ['workerStart', { ...base, steps: ['Inspect', 'Fix'] }], ['workerQueue', base],
+  ]);
+});
+
+const field = name => within(screen.getByText(name).parent);
+
+test('worker drafts survive navigation, pause and temporary refusal without restoring confirmation', async () => {
+  const single = { ...snapshot, work: workspace.work, workers: [] };
+  const { phone, link } = await mount(single);
+  const steps = ['Trace the failure', 'Verify the fix'];
+  await visit('Workers');
+  await press('New worker');
+  await fireEvent.changeText(screen.getByLabelText('Stage 1'), steps[0]);
+  await press('Add stage');
+  await fireEvent.changeText(screen.getByLabelText('Stage 2'), steps[1]);
+  await press('Review launch');
+  await visit('Tasks');
+  await visit('Workers');
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  expect(screen.getByLabelText('Stage 2').props.value).toBe(steps[1]);
+  await press('Project queue');
+  await press('Review launch');
+  expect(field('Project').getByText('Test workspace · Window 2')).toBeOnTheScreen();
+  await act(async () => phone.pause());
+  expect(screen.queryByText(/queue.mjs/)).toBeNull();
+  await act(async () => phone.resume());
+  await visit('Workers');
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Project queue', selected: true })).toBeEnabled();
+  expect(phone.read().workerDraft).toEqual({ steps, queue: true });
+  await press('Review launch');
+  await press('Confirm start');
+  await press('Custom stages');
+  const refusal = Object.assign(new Error('Finish the desktop action.'), { code: 'desktop' });
+  link.request.mockRejectedValueOnce(refusal);
+  await act(async () => phone.poll());
+  expect(screen.getByText(refusal.message)).toBeOnTheScreen();
+  expect(screen.getByLabelText('Stage 1').props.value).toBe(steps[0]);
+  await press('Review launch');
+  link.request.mockResolvedValueOnce({ ...single, work: { ...single.work, canStart: false, startReason: 'Chain is busy.' } });
+  await act(async () => phone.poll());
+  expect(screen.getByLabelText('Review launch')).toBeDisabled();
+  await act(async () => phone.poll());
+  await press('Review launch');
+  link.request.mockRejectedValueOnce(refusal);
+  await press('Confirm start');
+  expect(screen.getByRole('alert')).toHaveTextContent(/unconfirmed.*Workers.*Finish the desktop action\./);
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  steps.forEach((text, i) => expect(screen.getByLabelText(`Stage ${i + 1}`).props.value).toBe(text));
+  expect(phone.hasDrafts()).toBe(true);
+  await press('Cancel');
+  expect(phone.read().workerDraft).toBeNull();
+  expect(phone.hasDrafts()).toBe(false);
+  expect(screen.getByLabelText('New worker')).toBeEnabled();
+  expect(link.request.mock.calls.map(([name]) => name)).toEqual(['workerQueue', 'state', 'state', 'state', 'workerStart']);
+});
+
+test('worker review uses the drawer’s distinguishing window label and expires on label or draft changes', async () => {
+  const twin = { ...windows[1], id: workspace.window.slice(0, -1) + '1' };
+  const twins = { ...workspace, windows: [twin, windows[1]] };
+  const label = `Test workspace · Window 2 · ${workspace.window}`;
+  const { phone, link } = await mount(twins);
+  expect(screen.getByText(label)).toBeOnTheScreen();
+  await press('Open navigation');
+  expect(screen.getByRole('button', { name: label, selected: true })).toBeDisabled();
+  await chooseSection('Settings');
+  expect(field('Workspace').getByText(label)).toBeOnTheScreen();
+  await visit('Workers');
+  await press('New worker');
+  await fireEvent.changeText(screen.getByLabelText('Stage 1'), 'Inspect');
+  await press('Review launch');
+  expect(field('Project').getByText(label)).toBeOnTheScreen();
+  const confirm = screen.getByLabelText('Confirm start');
+  link.request.mockResolvedValueOnce(workspace);
+  await act(async () => phone.poll());
+  expect(confirm).not.toBeOnTheScreen();
+  const review = screen.getByLabelText('Review launch');
+  await act(async () => phone.poll());
+  expect(review).not.toBeOnTheScreen();
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  await press('Review launch');
+  await act(async () => phone.editWorker(phone.read().data.chat, { steps: ['Revised'], queue: false }));
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  expect(screen.getByLabelText('Stage 1').props.value).toBe('Revised');
+  await press('Review launch');
+  link.request.mockResolvedValueOnce({ ...twins, chat: { ...twins.chat, id: 9 } });
+  await act(async () => phone.poll());
+  expect(screen.getByLabelText('New worker')).toBeEnabled();
+  await act(async () => phone.poll());
+  expect(screen.getByLabelText('Stage 1').props.value).toBe('Revised');
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  expect(link.request.mock.calls.map(([name]) => name)).toEqual(['state', 'state', 'state', 'state']);
+});
+
+test('Settings only reveals unavailable drafts on request and discards exactly the reviewed list', async () => {
+  const third = { ...windows[0], slot: 3, id: '3'.repeat(32) };
+  const all = { ...workspace, windows: [...windows, third] };
+  const { phone, link } = await mount(all);
+  const select = async row => {
+    link.request.mockResolvedValueOnce({ ...all, window: row.id, slot: row.slot });
+    await act(async () => phone.switchWindow(row));
+  };
+  const available = async windows => {
+    link.request.mockResolvedValueOnce({ ...all, windows });
+    await act(async () => phone.poll());
+  };
+  const message = 'Unsent private message', stage = 'Unsent private stage';
+  await select(windows[0]);
+  await fireEvent.changeText(screen.getByLabelText('Message'), message);
+  await select(third);
+  await visit('Workers');
+  await press('New worker');
+  await fireEvent.changeText(screen.getByLabelText('Stage 1'), stage);
+  await select(windows[1]);
+  expect(screen.getByLabelText('Message').props.value).toBe('');
+  await visit('Workers');
+  expect(screen.getByLabelText('New worker')).toBeEnabled();
+  await visit('Settings');
+  expect(screen.queryByLabelText('Review unavailable drafts')).toBeNull();
+  await available([windows[1], third]);
+  expect(screen.queryByText(message, { includeHiddenElements: true })).toBeNull();
+  await press('Review unavailable drafts');
+  expect(screen.getByText(message)).toHaveProp('selectable', true);
+  await press('Discard unavailable drafts');
+  await press('Keep drafts');
+  expect(phone.read().unavailableDrafts).toHaveLength(1);
+  await press('Discard unavailable drafts');
+  const held = screen.getByLabelText('Confirm discard');
+  await available(windows); // Same count, but now the worker draft is inaccessible instead.
+  expect(held).not.toBeOnTheScreen();
+  expect(screen.queryByText(new RegExp(stage), { includeHiddenElements: true })).toBeNull();
+  await available([windows[1]]);
+  await press('Review unavailable drafts');
+  const drafts = phone.read().unavailableDrafts;
+  expect(drafts).toHaveLength(2);
+  expect(drafts.some(draft => draft.text.includes(stage))).toBe(true);
+  for (const { label, text } of drafts) {
+    expect(screen.getByText(label)).toBeOnTheScreen();
+    expect(screen.getByText(text)).toHaveProp('selectable', true);
+  }
+  await press('Discard unavailable drafts');
+  await available([windows[1]]);
+  await press('Confirm discard');
+  expect(phone.hasDrafts()).toBe(false);
+  expect(screen.queryByLabelText('Review unavailable drafts')).toBeNull();
+  expect(link.request.mock.calls.every(([name]) => name === 'state')).toBe(true);
 });
 
 test('Workers only controls the chosen run and resets confirmation on a changed revision', async () => {

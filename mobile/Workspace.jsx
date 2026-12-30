@@ -121,8 +121,10 @@ export function Workspace({ state, phone, options, setOptions }) {
   const [drawer, setDrawer] = useState('closed');
   const menuButton = useRef(null), closeButton = useRef(null);
   const visible = drawer !== 'closed';
-  const { chat, project, slot, mission, workers, tasks } = state.data;
-  const workspace = project || 'Linked workspace', windowLabel = state.data.windows || slot > 1 ? ` · Window ${slot}` : '';
+  const { chat, project, slot, mission, tasks } = state.data;
+  const workspace = project || 'Linked workspace';
+  const currentWindow = windowTitle(state.data, { id: state.data.window, project: workspace, slot });
+  const windowLabel = currentWindow.slice(workspace.length);
   const active = chat.chats.find(row => row.id === chat.id);
   const disabled = !!state.action;
   const switchingLocked = disabled || chat.busy || chat.queue > 0;
@@ -157,7 +159,7 @@ export function Workspace({ state, phone, options, setOptions }) {
           <Text accessibilityRole="header" numberOfLines={1} style={[s.title, { color: p.fg }]}>{tab === 'Chat' ? titleFor(active) : tab}</Text>
           <View style={[c.row, { gap: 6 }]}>
             <View style={[s.dot, { backgroundColor: p.green }]}/>
-            <Text numberOfLines={1} style={{ color: p.dim, fontSize: 12, flexShrink: 1 }}>{workspace}{windowLabel}</Text>
+            <Text numberOfLines={1} ellipsizeMode="middle" style={{ color: p.dim, fontSize: 12, flexShrink: 1 }}>{currentWindow}</Text>
           </View>
         </View>
         {['Chat', 'History'].includes(tab) && <HeaderButton label="New chat" onPress={() => changeChat()} disabled={switchingLocked}>
@@ -169,10 +171,10 @@ export function Workspace({ state, phone, options, setOptions }) {
         {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
         {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
         {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
-        {tab === 'Workers' && <Workers data={state.data} {...{ workers, chat, phone, disabled }}/>}
+        {tab === 'Workers' && <Workers {...{ state, currentWindow, phone, disabled }}/>}
         {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}
-        {tab === 'Settings' && <Settings {...{ state, phone, options, setOptions }}/>}
+        {tab === 'Settings' && <Settings {...{ state, currentWindow, phone, options, setOptions }}/>}
       </View>
     </View>
     {visible && <Navigation {...{ workspace, windowLabel, tab, visit, setDrawer, closeButton, phone, disabled }}
@@ -319,33 +321,33 @@ function Worker({ row, chat, phone, disabled }) {
     </>}
   </Card>;
 }
-function Launch({ data, phone, disabled, list }) {
+function Launch({ state, currentWindow, phone, disabled, list }) {
   const p = useColors();
-  const { chat, work, project, slot } = data;
-  const [steps, setSteps] = useState(null);
-  const [queue, setQueue] = useState(false);
+  const { chat, work } = state.data;
+  const { steps, queue } = state.workerDraft ?? {};
   const [review, setReview] = useState(null);
   const name = titleFor(chat.chats.find(row => row.id === chat.id));
-  const target = JSON.stringify([data.window, project, slot, chat.id, chat.version, name, chat.provider, chat.model]);
+  const target = JSON.stringify([state.data.window, currentWindow, chat.id, chat.version, name, chat.provider, chat.model, queue]);
   const ready = work.canStart && !chat.busy && !chat.queue && !disabled;
-  const reviewing = ready && review === target;
+  const reviewing = ready && !!steps && review?.target === target && review.steps.length === steps.length &&
+    steps.every((step, i) => step === review.steps[i]);
   useEffect(() => {
     if (!reviewing) setReview(null);
     if (reviewing) list.current?.scrollTo({ y: 0, animated: false });
   }, [reviewing, list]);
   const reason = !work.canStart || chat.busy || chat.queue > 0 ? <Detail>{work.startReason || 'Finish the current turn and queued prompts first.'}</Detail> : null;
   if (!steps) return <><Button primary icon={Workflow} title="New worker" disabled={!ready}
-    onPress={() => { setQueue(false); setSteps(['']); }}/>{reason}</>;
-  async function start() {
+    onPress={() => phone.editWorker(chat, { steps: [''], queue: false })}/>{reason}</>;
+  const setSteps = steps => phone.editWorker(chat, { steps, queue });
+  function start() {
     if (!reviewing) return;
     setReview(null);
-    const started = queue ? await phone.act('workerQueue', chat) : await phone.act('workerStart', chat, steps);
-    if (started) setSteps(null);
+    return queue ? phone.act('workerQueue', chat) : phone.act('workerStart', chat, steps);
   }
   const description = 'Runs scripts/chain/queue.mjs on your computer to choose up to 32 stages. Only use a project queue you trust.';
   if (reviewing) return <Card key="review">
     <Heading>Review worker launch</Heading>
-    <Field name="Project" value={project}/><Field name="Window" value={String(slot)}/><Field name="Chat" value={name}/>
+    <Field name="Project" value={currentWindow}/><Field name="Chat" value={name}/>
     <Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
     {queue ? <Detail>{description}</Detail> : steps.map((step, i) => <View key={i}>
       <Label>Stage {i + 1} of {steps.length}</Label><Text selectable style={[c.body, { color: p.fg }]}>{step}</Text>
@@ -358,7 +360,7 @@ function Launch({ data, phone, disabled, list }) {
   return <Card key="edit">
     <Heading>New worker</Heading>
     <Choice labels={['Custom stages', 'Project queue']} value={queue ? 'Project queue' : 'Custom stages'}
-      disabled={disabled} onChange={choice => setQueue(choice === 'Project queue')}/>
+      disabled={disabled} onChange={choice => phone.editWorker(chat, { steps, queue: choice === 'Project queue' })}/>
     {queue ? <Detail>{description}</Detail> : <>
       <Detail>Write one prompt for a single worker. Add stages to run a chain in order.</Detail>
       {steps.map((step, i) => <View key={i} style={{ gap: 6 }}>
@@ -377,18 +379,19 @@ function Launch({ data, phone, disabled, list }) {
       <Button title="Add stage" disabled={disabled || steps.length >= 32} onPress={() => setSteps([...steps, ''])}/>
     </>}
     {reason}
-    <Button key={target} primary title="Review launch" disabled={!ready || !valid} onPress={() => { Keyboard.dismiss(); setReview(target); }}/>
-    <Button title="Cancel" disabled={disabled} onPress={() => setSteps(null)}/>
+    <Button key={target} primary title="Review launch" disabled={!ready || !valid} onPress={() => { Keyboard.dismiss(); setReview({ target, steps }); }}/>
+    <Button title="Cancel" disabled={disabled} onPress={() => phone.editWorker(chat, null)}/>
   </Card>;
 }
-function Workers({ workers, data, ...props }) {
+function Workers({ state, currentWindow, phone, disabled }) {
   const list = useRef(null);
+  const { chat, work, workers } = state.data;
   return <ScrollView ref={list} contentContainerStyle={c.page} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-    {data.work ? <Launch key={data.chat.id} data={data} list={list} {...props}/> :
+    {work ? <Launch key={chat.id} {...{ state, currentWindow, phone, disabled, list }}/> :
       <Detail>To start workers, save drafts, update Suite, unlink and pair again with Allow project work on your computer.</Detail>}
     {workers?.length ? <>
       <Detail>Stopping a chain does not stop the chat.</Detail>
-      {workers.map(row => <Worker key={`${row.id}:${row.revision}`} row={row} {...props}/>)}
+      {workers.map(row => <Worker key={`${row.id}:${row.revision}`} {...{ row, chat, phone, disabled }}/>)}
     </> : <Card><Detail>{workers === undefined ? olderLink
       : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</Detail></Card>}
   </ScrollView>;
@@ -408,19 +411,50 @@ function Mission({ mission }) {
     </>}
   </ScrollView>;
 }
-function Settings({ state, phone, options, setOptions }) {
+function UnavailableDrafts({ drafts, phone, disabled }) {
   const p = useColors();
-  const { project, slot, chat } = state.data;
+  const [review, setReview] = useState(null);
+  // Polls can recreate the same list, or replace it with different drafts of the same count.
+  const matches = list => !!review && list?.length === review.drafts.length && review.drafts.every(({ key, label, text }, i) =>
+    list[i].key === key && list[i].label === label && list[i].text === text);
+  const open = matches(drafts);
+  useEffect(() => { if (!open) setReview(null); }, [open]);
+  function discard() {
+    const latest = phone.read();
+    if (!latest.action && matches(latest.unavailableDrafts)) return phone.discardUnavailable();
+  }
+  if (!open) return <Button title="Review unavailable drafts" onPress={() => setReview({ drafts })}/>;
+  return <Card>
+    <Heading>Unavailable drafts</Heading>
+    <Detail>These drafts belong to windows or chats you can’t open. Select any text you want to copy. Nothing will be sent.</Detail>
+    {drafts.map(({ key, label, text }) => <View key={key} style={{ gap: 6 }}>
+      <Detail>{label}</Detail>
+      <Text selectable style={[c.body, { color: p.fg }]}>{text}</Text>
+    </View>)}
+    {review.confirm ? <>
+      <Detail>Discard all drafts shown here? This can’t be undone.</Detail>
+      <Button key="keep" title="Keep drafts" onPress={() => setReview({ drafts })}/>
+      <Button key="confirm" danger title="Confirm discard" disabled={disabled} onPress={discard}/>
+    </> : <>
+      <Button key="hide" title="Hide drafts" onPress={() => setReview(null)}/>
+      <Button key="discard" danger title="Discard unavailable drafts" disabled={disabled} onPress={() => setReview({ drafts, confirm: true })}/>
+    </>}
+  </Card>;
+}
+function Settings({ state, currentWindow, phone, options, setOptions }) {
+  const p = useColors();
+  const { chat } = state.data;
   return <ScrollView contentContainerStyle={c.page}>
     <Label>Linked workspace</Label>
     <Card>
-      <Field name="Workspace" value={project}/><Field name="Window" value={String(slot)}/>
+      <Field name="Workspace" value={currentWindow}/>
       <Field name="Relay" value={state.host}/><Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
       <Detail>{state.data.work ? 'Project work and worker launches use desktop permissions and may incur charges.'
         : 'Messages use Chat only. To start work, pair again with Allow project work.'} Tool approvals stay on the computer.</Detail>
       <Detail>{state.data.windows ? 'Switch open workspaces in the menu. Keep the originally linked window open.'
         : 'To switch windows, pair again with Share open workspaces.'}</Detail>
     </Card>
+    {!!state.unavailableDrafts?.length && <UnavailableDrafts drafts={state.unavailableDrafts} phone={phone} disabled={!!state.action}/>}
     <Label>Phone display</Label>
     <Card>
       {[['dark', 'Dark mode'], ['large', 'Larger messages']].map(([key, title]) => <View style={c.row} key={key}>

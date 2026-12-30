@@ -95,6 +95,9 @@ class PhoneActions:
         self.profile = home.active_home()
         self.controls = controls
         self.work = work is True
+        # Chat numbers can repeat after a desktop restart. Unlike the write
+        # ticket, this stays stable across chat changes and phone reconnects.
+        self.draft_scope = secrets.token_hex(16)
         self._worker = None
         self._scope = None
 

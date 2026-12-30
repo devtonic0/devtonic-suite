@@ -44,6 +44,12 @@ def _remove(folder, name):
         os.unlink(folder.child(name), dir_fd=folder.fd)
 
 
+def _clear_mailbox(folder, target):
+    # Leave the receiver's wake-up file until last so it can finish an interrupted cleanup.
+    _remove(folder, target + '.out')
+    _remove(folder, target + '.in')
+
+
 def _message(folder, path, cipher):
     raw, revision = files._read(folder, path, _LIMIT)
     if raw is None:
@@ -70,6 +76,15 @@ class WindowRequest:
         self.expires = request['expires']
         self.revision = revision
 
+    def _retire_if_stale(self, folder):
+        if (monotonic_ns() < self.expires and _held(folder, self.source + '.lock')
+                and _held(folder, self.call + '.call')):
+            return False
+        # The mailbox gate binds the reply to this exact request revision.
+        if files._revision(folder, self.bus.id + '.in') == self.revision:
+            _clear_mailbox(folder, self.bus.id)
+        return True
+
     @contextmanager
     def admission(self, current):
         # The workspace worker can release the saved slot before the GUI sees
@@ -82,9 +97,9 @@ class WindowRequest:
     @contextmanager
     def delivery(self, current):
         with self.bus.area._access() as folder:
-            if (self.bus.done.is_set() or not current() or monotonic_ns() >= self.expires
+            if (self.bus.done.is_set() or not current()
                     or files._revision(folder, self.bus.id + '.in') != self.revision
-                    or not _held(folder, self.source + '.lock') or not _held(folder, self.call + '.call')):
+                    or self._retire_if_stale(folder)):
                 raise ValueError(_STALE)
             yield folder
 
@@ -127,8 +142,9 @@ class WindowBus:
 
     @staticmethod
     def _discard(folder, target):
-        for suffix in ('.in', '.out', '.live', '.lock'):
-            _remove(folder, target + suffix)
+        _clear_mailbox(folder, target)
+        _remove(folder, target + '.live')
+        _remove(folder, target + '.lock')
 
     def _list(self, folder):
         rows = []
@@ -181,8 +197,7 @@ class WindowBus:
                 previous, _ = _message(folder, target + '.in', cipher)
                 if previous and _id(previous.get('call')) and _held(folder, previous['call'] + '.call'):
                     raise ValueError(_BUSY)
-                _remove(folder, target + '.in')
-                _remove(folder, target + '.out')
+                _clear_mailbox(folder, target)
                 lease = files._lock(folder, call + '.call')
                 if not lease:
                     raise ValueError(_BUSY)
@@ -206,8 +221,7 @@ class WindowBus:
                 with suppress(OSError, ValueError):
                     with self.area._access() as folder:
                         if revision and files._revision(folder, target + '.in') == revision:
-                            _remove(folder, target + '.in')
-                            _remove(folder, target + '.out')
+                            _clear_mailbox(folder, target)
                         _remove(folder, call + '.call')
 
     def _serve(self):
@@ -218,17 +232,23 @@ class WindowBus:
                 if not (self.area._path / incoming).exists():
                     continue
                 with self.area._access() as folder:
+                    # Recheck the sender even after delivery, without rereading the payload.
+                    if last and files._revision(folder, incoming) == last.revision:
+                        last._retire_if_stale(folder)
+                        continue
                     item, revision = _message(folder, incoming, self.cipher)
-                if (not item or item.get('target') != self.id or not _id(item.get('source'))
-                        or not _id(item.get('channel')) or not _id(item.get('call')) or last == item['call']
-                        or type(item.get('expires')) is not int or type(item.get('work')) is not bool):
-                    continue
-                last = item['call']
+                    if (not item or item.get('target') != self.id or not _id(item.get('source'))
+                            or not _id(item.get('channel')) or not _id(item.get('call'))
+                            or type(item.get('expires')) is not int or type(item.get('work')) is not bool):
+                        continue
+                    permit = WindowRequest(self, item, revision)
+                    if permit._retire_if_stale(folder) or (last and last.call == permit.call):
+                        continue
+                last = permit
                 name, args = item['name'], item['args']
                 if (not _valid_action(name, args) or name == 'unlink' or 'window' in args
                         or name in _WORK and not item['work']):
                     continue
-                permit = WindowRequest(self, item, revision)
                 try:
                     with permit.admission(lambda: True):
                         pass
@@ -236,7 +256,7 @@ class WindowBus:
                 except Exception:
                     data = None  # Never forward local diagnostics or arbitrary exception text.
                 with permit.delivery(lambda: True) as folder:
-                    payload = _seal(self.cipher, dict(call=last, data=data))
+                    payload = _seal(self.cipher, dict(call=permit.call, data=data))
                     self.area._publish(folder, self.id + '.out', payload, None, _LIMIT)
             except (KeyError, ValueError, OSError, TypeError, RecursionError):
                 continue  # Closing, cancellation or a replaced profile invalidates the request.

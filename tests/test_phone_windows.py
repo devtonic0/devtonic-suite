@@ -1,13 +1,14 @@
 """An authenticated pairing can route only to the live, requested window."""
 import os
 from pathlib import Path
+from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
-from devtonic_suite import home
+from devtonic_suite import home, phone_windows
 from devtonic_suite.desktop import Desktop
 from devtonic_suite.phone_link import PhoneLink
 from devtonic_suite.phone_store import PhoneStore
@@ -23,8 +24,6 @@ except ImportError:
 @unittest.skipUnless(Fernet, 'requires packaged cryptography')
 class OpenWindowTests(unittest.TestCase):
     def setUp(self):
-        from devtonic_suite.phone_windows import WindowBus
-        self.bus = WindowBus
         self.user = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, 'home', return_value=self.user))
         required = {k: os.environ[k] for k in ('SYSTEMROOT', 'PATH', 'TMPDIR', 'TEMP', 'TMP') if k in os.environ}
@@ -49,12 +48,117 @@ class OpenWindowTests(unittest.TestCase):
             with permit.admission(lambda: True):
                 self.calls.append((label, permit.work, name, args))
                 return {'text': 'private response', 'slot': store.slot}
-        window = self.bus(PhoneStore(store), handler or receive)
+        window = phone_windows.WindowBus(PhoneStore(store), handler or receive)
         self.addCleanup(window.close)
         return window
 
     def forward(self, target, name='state', args=None):
         return self.anchor.forward(self.link, lambda: True, target, name, args or {})
+
+    def post(self, source, target):
+        # Leave a real, sealed request without a forwarder's finally block.
+        call = token_hex(16)
+        request = dict(source=source.id, target=target.id, channel=self.link.window_channel,
+                       call=call, name='state', args={}, work=False, expires=100)
+        with target.area._access() as folder:
+            lease = self.enterContext(phone_windows.files._lock(folder, call + '.call'))
+            incoming = target.id + '.in'
+            phone_windows._remove(folder, target.id + '.out')
+            target.area._publish(folder, incoming, phone_windows._seal(target.cipher, request),
+                                 phone_windows.files._revision(folder, incoming), phone_windows._LIMIT)
+        return call, lease
+
+    def test_retires_abandoned_requests_before_and_after_receipt(self):
+        for replied in (False, True):
+            for loss in ('call', 'source', 'exit', 'expiry'):
+                with self.subTest(replied=replied, loss=loss), patch.object(phone_windows, 'Thread'):
+                    source, target = self.start('Source'), self.start('Target')
+                    call, lease = self.post(source, target)
+                    incoming = target.area._path / (target.id + '.in')
+                    outgoing = incoming.with_suffix('.out')
+
+                    # Each False advances the same receiver loop by one poll.
+                    def polls():
+                        if replied:
+                            yield False
+                            self.assertTrue(outgoing.exists())
+                        if loss in ('call', 'exit'):
+                            lease.close()
+                        if loss in ('source', 'exit'):
+                            source.lease.close()
+                        if loss == 'expiry':
+                            clock.return_value = 100
+                        yield False
+                        yield True
+
+                    with patch.object(phone_windows, 'monotonic_ns', return_value=99) as clock, \
+                            patch.object(target, 'receive', wraps=target.receive) as receive, \
+                            patch.object(target.done, 'wait', side_effect=polls()):
+                        target._serve()
+                    self.assertEqual(receive.call_count, int(replied))
+                    self.assertFalse(incoming.exists())
+                    self.assertFalse(outgoing.exists())
+                    with target.area._access() as folder:
+                        self.assertEqual(phone_windows._held(folder, call + '.call'), not lease.closed)
+                        self.assertEqual(phone_windows._held(folder, source.id + '.lock'), not source.lease.closed)
+
+    def test_live_reply_survives_polling_and_replacement_is_delivered_once(self):
+        with patch.object(phone_windows, 'Thread'):
+            target, sender = self.start('Target'), self.start('Sender')
+        _, first = self.post(self.anchor, target)
+        outgoing = target.area._path / (target.id + '.out')
+
+        def polls():
+            yield False
+            reply = outgoing.read_bytes()
+            yield False
+            self.assertEqual(outgoing.read_bytes(), reply)
+            self.assertEqual(read.call_count, 1)
+            first.close()
+            # A new sender won the mailbox lock before the next poll.
+            call, second = self.post(self.remote, target)
+            yield False
+            with target.area._access() as folder:
+                result, _ = phone_windows._message(folder, outgoing.name, target.cipher)
+                self.assertEqual(result['call'], call)
+            second.close()
+            yield False
+            yield True
+
+        with patch.object(phone_windows, 'monotonic_ns', return_value=99), \
+                patch.object(phone_windows, '_message', wraps=phone_windows._message) as read, \
+                patch.object(target.done, 'wait', side_effect=polls()):
+            target._serve()
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(outgoing.exists())
+        with patch.object(sender.done, 'wait', side_effect=lambda _: target._serve()), \
+                patch.object(target.done, 'wait', side_effect=[False, True]):
+            self.assertEqual(sender.forward(self.link, lambda: True, target.id, 'state', {})['slot'], 1)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_interrupted_sender_cleanup_leaves_no_orphan_reply(self):
+        with patch.object(phone_windows, 'Thread'):
+            target, sender = self.start('Target'), self.start('Sender')
+        incoming = target.area._path / (target.id + '.in')
+        outgoing = incoming.with_suffix('.out')
+        remove = phone_windows._remove
+
+        def interrupt(folder, name):
+            both_present = incoming.exists() and outgoing.exists()
+            remove(folder, name)
+            if both_present:
+                raise OSError('Sender interrupted after first removal')
+
+        with patch.object(sender.done, 'wait', side_effect=lambda _: target._serve()), \
+                patch.object(target.done, 'wait', side_effect=[False, True]), \
+                patch.object(phone_windows, '_remove', side_effect=interrupt):
+            self.assertEqual(sender.forward(self.link, lambda: True, target.id, 'state', {})['slot'], 1)
+        # The receiver only wakes up for .in. It must be able to finish cleanup.
+        with patch.object(target.done, 'wait', side_effect=[False, True]):
+            target._serve()
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(outgoing.exists())
+        self.assertFalse(incoming.exists())
 
     def test_live_windows_only_opaque_ids_and_private_messages(self):
         second = self.start('Alpha')
@@ -139,7 +243,7 @@ class OpenWindowTests(unittest.TestCase):
         host.state = {'epoch': 1}
         host.worker = NS(studio=NS(epoch=1))
         host.wx = NS(CallAfter=lambda fn, *args: fn(*args))
-        actions = NS(controls=True, epoch=1)
+        actions = NS(controls=True, epoch=1, draft_scope='ab' * 16)
         local = []
         def queue(owner, channel, name, args, result):
             local.append((name, args))
@@ -149,9 +253,11 @@ class OpenWindowTests(unittest.TestCase):
             return host._dispatch_phone(self.link, actions, name, args)
         original = ask('state')
         self.assertEqual(original['window'], self.anchor.id)
+        self.assertNotIn('draftScope', original)
         self.assertEqual(len(original['windows']), 2)
         selected = ask('state', window=self.remote.id)
         self.assertEqual(selected['window'], self.remote.id)
+        self.assertNotIn('draftScope', selected)
         self.assertEqual(len(local), 1)
         self.remote.close()
         with self.assertRaises(ValueError):
@@ -162,5 +268,9 @@ class OpenWindowTests(unittest.TestCase):
         self.link.windows = False
         with self.assertRaises(ValueError):
             ask('state', window=self.anchor.id)
-        self.assertNotIn('windows', ask('state'))
+        with self.assertRaises(ValueError):
+            ask('state', draftScope=actions.draft_scope)
+        with self.assertRaises(ValueError):
+            ask('state', window=actions.draft_scope)
+        self.assertEqual(ask('state'), {'slot': 1, 'draftScope': actions.draft_scope})
         self.assertEqual(local, [('state', {})] * 3)

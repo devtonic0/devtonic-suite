@@ -205,14 +205,14 @@ class AccessControls:
         from .phone_windows import WindowRequest
         mutation = name != 'state'
 
-        def valid():
+        def valid(action=name):
             # A native project approval can sit open indefinitely. The phone
             # can observe or stop work, never accept the prompt or start more.
-            interrupt = self._project_decision and name in ('state', 'stop', 'workerStop', 'workerPause')
+            interrupt = self._project_decision and action in ('state', 'stop', 'workerStop', 'workerPause')
             connected = self._phone_windows is owner.bus if isinstance(owner, WindowRequest) else self.phone is owner
             return (connected and not self.closed and not self.restarting and (not self.modal or interrupt)
                     and self.signing_in is None and self.switching is None and not self.writing
-                    and not (name in ('work', 'workerStart', 'workerQueue') and getattr(self, 'code_dirty', False))
+                    and not (action in ('work', 'workerStart', 'workerQueue') and getattr(self, 'code_dirty', False))
                     and self.state['epoch'] == actions.epoch == self.worker.studio.epoch)
 
         def publish(state):
@@ -230,9 +230,10 @@ class AccessControls:
                 if not valid():
                     raise ValueError(_STALE)
                 data = actions.call(name, args, admission=owner.admission(valid))
-                if not valid():
+                # Work may have opened its own approval or the editor may now be
+                # dirty. Check snapshot visibility, not permission to start again.
+                if not valid('state'):
                     raise ValueError(_STALE)
-                # The dialog may have opened while the snapshot was being built.
                 if self._project_decision:
                     actions.restrict_for_project_decision(data)
                 if getattr(self, 'code_dirty', False) and isinstance(data.get('work'), dict):
@@ -273,7 +274,8 @@ class AccessControls:
         if link.windows is not True or actions.controls is not True or not bus:
             if 'window' in args:
                 raise ValueError(_STALE)
-            return self._submit_phone(link, actions, name, args)
+            # Single-window links get a draft namespace, never a routing ID.
+            return dict(self._submit_phone(link, actions, name, args), draftScope=actions.draft_scope)
 
         def current():
             return (self.phone is link and self._phone_windows is bus and not self.closed and not self.restarting

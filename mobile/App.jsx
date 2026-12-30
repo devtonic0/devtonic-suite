@@ -140,7 +140,7 @@ export function Companion({ phone }) {
   return <Palette.Provider value={p}>
     <StatusBar barStyle={options.dark ? 'light-content' : 'dark-content'}/>
     <SafeAreaView style={[c.flex, { backgroundColor: p.bg }]}>
-      {state.status === 'online' ? <Workspace key={state.data.window} {...{ phone, state, options, setOptions }}/> :
+      {state.status === 'online' ? <Workspace key={state.data.window ?? state.data.draftScope} {...{ phone, state, options, setOptions }}/> :
         ['connecting', 'unlinking'].includes(state.status) ? <View style={[c.flex, { gap: 16, justifyContent: 'center', alignItems: 'center' }]}>
           <Mark size={42}/><ActivityIndicator color={p.accent}/>
           <Detail>{state.status === 'connecting' ? 'Connecting to Suite…' : 'Removing link…'}</Detail>

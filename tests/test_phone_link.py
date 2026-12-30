@@ -100,8 +100,11 @@ class BoundaryTests(unittest.TestCase):
                 self.assertFalse(phone_link._valid_action(name, dict(args, version=True)))
         for text in (None, '', ' ', 'a' * 8001, '\ud800', '\x00'):
             self.assertFalse(phone_link._valid_action('work', dict(scope, text=text)))
+        limit = ['😀' * 4000] * 6 + ['x' * 4000]  # Exactly 100,000 UTF-8 bytes.
+        for steps in (limit, ['Check\n\tthis'] * 32):
+            self.assertTrue(phone_link._valid_action('workerStart', dict(scope, steps=steps)))
         for steps in (None, 'one', [], [False], [''], ['a'] * 33, ['b' * 4001], ['\ud800'], ['a\x00'],
-                      ['x' * 4000] * 26):
+                      ['x' * 4000] * 26, limit + ['x'], ['password=fixture']):
             self.assertFalse(phone_link._valid_action('workerStart', dict(scope, steps=steps)))
 
     def test_action_allowlist_even_without_optional_dependencies(self):
@@ -386,6 +389,7 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(self.link.status(), 'confirming')
         self.assertFalse(self.link.invitation())
         self.peer.send(self.frame(self.request('new', {'id': 1, 'version': 2})))
+        self.peer.send(self.frame(self.request('workerStart', dict(id=1, version=2, steps=['password=fixture']))))
         with self.assertRaises(TimeoutError):
             self.peer.recv(timeout=.2)
         self.assertFalse(self.actions)
@@ -479,6 +483,49 @@ class LoopbackTests(unittest.TestCase):
             self.peer.send(value)
         self.assertEqual(self.ask()['data'], self.result)
         self.assertEqual(self.actions, [('state', {})])
+
+    def test_private_worker_stages_get_one_sanitized_refusal_before_dispatch(self):
+        self.pair()
+        message = 'Worker not started. Remove private data from the stages and try again.'
+        for route in ({}, {'window': 'ac' * 16}):
+            with self.subTest(route=route), self.assertNoLogs('devtonic_suite', level='DEBUG'):
+                self.actions.clear()
+                args = dict(route, id=1, version=2, steps=['Review', 'password=fixture'])
+                denied = self.request('workerStart', args)
+                clean = dict(args, steps=['Review', 'Test'])
+                frame = self.frame(denied)
+                self.peer.send(frame)
+                self.peer.send(frame)
+                self.peer.send(self.frame(dict(denied, args=clean)))  # Reusing the ID cannot launch work.
+                reply = self.response()
+                self.assertIs(reply.get('rejected'), True)
+                self.assertEqual(reply, dict(type='reply', at=self.now, id=denied['id'], rejected=True, error=message))
+                self.assertFalse(self.actions)
+                self.assertEqual(self.ask('workerStart', clean)['data'], self.result)
+                self.assertEqual(self.actions, [('workerStart', clean)])
+                self.assertEqual(self.ask()['data'], self.result)
+
+    def test_private_stage_does_not_turn_a_malformed_or_stale_request_into_a_reply(self):
+        self.pair()
+        private = 'password=fixture'
+        args = dict(id=1, version=2, steps=[private])
+        invalid = [dict(args, steps=[private, item]) for item in (None, ' ', 'x\r', '\ud800', 'x' * 4001)]
+        invalid.extend([dict(args, steps=[private] * 33), dict(args, steps=[private] + ['a' * 4000] * 25),
+                        dict(args, version=True), dict(args, window='bad'), dict(args, extra=True)])
+        for bad in invalid:
+            self.peer.send(self.frame(self.request('workerStart', bad)))
+        self.peer.send(self.frame(self.request('workerStart', args, at=self.now - 61)))
+        self.assertEqual(self.ask()['data'], self.result)
+        self.assertEqual(self.actions, [('state', {})])
+
+    def test_worker_dispatch_error_is_not_a_definite_refusal(self):
+        self.pair()
+        for error in (RuntimeError, ValueError):
+            with self.subTest(error=error):
+                self.result = error('private stage text')
+                reply = self.ask('workerStart', dict(id=1, version=2, steps=['private stage text']))
+                self.assertEqual(set(reply), {'type', 'id', 'at', 'error'})
+                self.assertNotIn('private stage text', reply['error'])
 
     def test_reconnect_rejects_duplicate_id_through_entire_skew_window(self):
         self.pair()

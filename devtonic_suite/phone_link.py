@@ -20,6 +20,7 @@ _MAX_FRAME = 524288
 _MAX_IDS = 4096
 _SKEW = 60
 _FAILURE = 'Could not complete that action. Check the desktop.'
+_PRIVATE_STAGES = 'Worker not started. Remove private data from the stages and try again.'
 WORKER_CONTROLS = {'workerStop': 'stop', 'workerPause': 'pause', 'workerResume': 'resume'}
 
 
@@ -82,6 +83,11 @@ def _connect(url):
 
 
 def _valid_action(name, args):
+    # Dispatch and inter-window callers must still enforce both checks.
+    return _valid_action_shape(name, args) and _allowed_content(name, args)
+
+
+def _valid_action_shape(name, args):
     if not isinstance(name, str) or not isinstance(args, dict):
         return False
     if 'window' in args:
@@ -108,11 +114,8 @@ def _valid_action(name, args):
     if not all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in numbers):
         return False
     if name == 'workerStart':
-        from .worker_store import steps_for
-        try:
-            steps_for(args['steps'])
-        except ValueError:
-            return False
+        from .worker_store import valid_steps_shape
+        return valid_steps_shape(args['steps'])
     if name in ('send', 'work'):
         text = args['text']
         if not isinstance(text, str) or len(text) > 8000 or not text.strip() or '\0' in text:
@@ -120,6 +123,16 @@ def _valid_action(name, args):
         try:
             text.encode('utf-8')
         except UnicodeError:
+            return False
+    return True
+
+
+def _allowed_content(name, args):
+    if name == 'workerStart':
+        from .worker_store import check_step_content
+        try:
+            check_step_content(args['steps'])
+        except ValueError:
             return False
     return True
 
@@ -173,7 +186,8 @@ class PhoneLink:
     """Single-use. Callbacks run serially on a worker, never under the status lock.
 
     The host must also recheck this link's identity and workspace epoch when
-    queued work reaches its owner. Only explicit ValueError messages are public.
+    queued work reaches its owner. Only explicit ValueError messages are public,
+    and never from a worker start (the exception could contain stage text).
     ``transport(url)`` and ``allow_loopback`` are for trusted test code only.
     """
 
@@ -376,7 +390,7 @@ class PhoneLink:
                 self._status = 'confirming'
             elif (self._status not in ('confirming', 'linked')
                   or body.keys() != {'type', 'at', 'id', 'name', 'args'}
-                  or body['type'] != 'request' or not _valid_action(body['name'], body['args'])
+                  or body['type'] != 'request' or not _valid_action_shape(body['name'], body['args'])
                   or self._status == 'confirming' and body['name'] not in ('state', 'unlink')
                   or not self._admit(body['id'], now)):
                 return
@@ -431,11 +445,16 @@ class PhoneLink:
                 if not self._active():
                     return
                 self._forget()
-        try:
-            result = True if unlink else self._dispatch(body['name'], body['args'])
-            payload = {'data': result}
-        except Exception as exc:
-            payload = {'error': str(exc) if type(exc) is ValueError and str(exc) else _FAILURE}
+            payload = {'data': True}
+        elif not _allowed_content(body['name'], body['args']):
+            # The authenticated request ID is spent, but no work was dispatched.
+            payload = {'error': _PRIVATE_STAGES, 'rejected': True}
+        else:
+            try:
+                payload = {'data': self._dispatch(body['name'], body['args'])}
+            except Exception as exc:
+                public = str(exc) if type(exc) is ValueError and body['name'] != 'workerStart' else ''
+                payload = {'error': public or _FAILURE}
         try:
             with self._lock:
                 if not self._active():

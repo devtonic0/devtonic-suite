@@ -25,8 +25,9 @@ const worker = r => progress(r) && r.count > 0 && r.count <= 32 && runId(r.id) &
   ['starting', 'running', 'pausing', 'paused', 'gate', 'stopping', 'stopped', 'interrupted', 'failed', 'done'].includes(r.status) &&
   string(r.phase) && [r.canStop, r.canPause, r.canResume].every(value => typeof value === 'boolean');
 
-function validWindows({ window, windows }) {
-  if (window === undefined && windows === undefined) return true;
+function validWindows({ window, windows, draftScope }) {
+  if (window === undefined && windows === undefined) return draftScope === undefined || runId(draftScope);
+  if (draftScope !== undefined) return false;
   return runId(window) && Array.isArray(windows) && windows.length > 0 && windows.length <= 32 &&
     windows.every(row => exact(row, ['id', 'project', 'slot']) && runId(row.id) &&
       string(row.project) && integer(row.slot) && row.slot > 0) &&
@@ -233,7 +234,12 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
           return;
         }
         if (reply.type !== 'reply') return;
-        if (exact(reply, ['type', 'at', 'id', 'error']) && string(reply.error)) {
+        // Only a pre-dispatch rejection rules out a launch. A generic error
+        // can also mean the desktop couldn't return the post-launch snapshot.
+        if (payload.name === 'workerStart' && exact(reply, ['type', 'at', 'id', 'error', 'rejected']) &&
+            reply.rejected === true && string(reply.error)) {
+          operation.reject(failure('invalid', reply.error.slice(0, 300) || 'Check the worker stages.'));
+        } else if (exact(reply, ['type', 'at', 'id', 'error']) && string(reply.error)) {
           operation.reject(failure('desktop', reply.error.slice(0, 300) || 'Suite declined the request.'));
         } else if (exact(reply, ['type', 'at', 'id', 'data']) &&
             (payload.name === 'unlink' ? reply.data === true : isSnapshot(reply.data))) {

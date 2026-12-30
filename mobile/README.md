@@ -14,7 +14,7 @@ The Home Screen app saves an encrypted link in this browser's IndexedDB using a 
 
 Once linked, tap the **menu** at the top left to open Chat, History, Agents, Workers, Tasks, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
 
-**Share open workspaces** adds automatic discovery to the menu. Select an open saved window in the same profile, including windows opened after pairing. This shares your phone’s permissions across those windows. The originally linked window must stay open. Each conversation keeps its own in-memory draft. Closing a target does not redirect an outstanding send or stop to another project.
+**Share open workspaces** adds automatic discovery to the menu. Select an open saved window in the same profile, including windows opened after pairing. This shares your phone’s permissions across those windows. The originally linked window must stay open. If two windows have the same name and number, check the short ID in the menu and launch review. Closing a target does not redirect an outstanding send or stop to another project.
 
 **Allow project work** adds two ways to work remotely. Both can incur provider charges. Desktop permissions, including saved rules and Full access, apply. Keep **Ask first** unless you trust the project, device and host. Additional permission prompts wait on the computer.
 
@@ -25,7 +25,9 @@ Once linked, tap the **menu** at the top left to open Chat, History, Agents, Wor
 
 ![Switching between two open workspaces, sending a project prompt, reviewing two stages and stopping the running chain](../docs/images/phone-workspaces.png)
 
-While a project approval is open, you can still pause or stop work. Answer the prompt on the computer before sending a message or resuming a chain. If you see **Delivery is unconfirmed**, check the conversation or Workers before trying again. A worker action does not confirm message delivery.
+**Drafts** stay in memory for each open window and chat. Switching screens or reconnecting to the same window restores unsent messages and worker stages, not launch confirmations. If a chat closes or the desktop restarts, open **Settings → Review unavailable drafts** to copy or discard its drafts. They won't move to a new chat with the same name or number, even with workspace sharing off. Reloading, quitting the phone app or unlinking clears drafts.
+
+While a project approval is open, you can still pause or stop work. Answer the prompt on the computer before sending a message or resuming a chain. **Delivery is unconfirmed** means work might already have started. Check the conversation or Workers before dismissing the warning and trying again. A worker action does not confirm message delivery.
 
 ## Build the Home Screen app
 
@@ -72,6 +74,10 @@ The run commands generate native projects locally. Rebuild after changing native
 New pairings also receive `workers` and `tasks`. Worker requests use the current chat `id` and `version` plus `run` for `workerStop`, and `run` and `revision` for `workerPause` and `workerResume`. Never target a replacement run or retry an unconfirmed write automatically. A missing field means the link lacks that capability; `null` means the desktop could not load it.
 
 If present, `work` provides `canPrompt` and `canStart` with reasons. After explicit user selection, `work` takes `text`, `workerStart` takes an ordered `steps` array, and `workerQueue` takes no extra fields. All three require the current chat `id` and `version`. On multi-window links, request `state` with `{ window: row.id }` from `windows`. Include the returned `window` on every mutation except link-wide `unlink`. A window ID lasts only as long as its open workspace. Never reconstruct it from a project name or slot.
+
+Single-window snapshots include `draftScope` (32 lowercase hex characters) instead of `window` and `windows`. It survives a phone reconnect but changes when the desktop window reopens. Use it only to separate local drafts and controls, never as a request field or routing ID. Older desktops may omit it.
+
+A `workerStart` error reply with `rejected: true` means the desktop rejected the stages before dispatch. Correct the request and review it again. A generic error after sending a prompt or launch is not proof of refusal: the action can succeed before the desktop fails to return a snapshot.
 
 `link.mjs` imports no platform modules. Call it from Node 22 after `npm ci` in `mobile/`. The injected socket constructor must implement the WebSocket event properties (`onopen`, `onmessage` with `event.data` as text, `onclose`, `onerror`), `send(text)` and `close()`. Do not enable redirects.
 

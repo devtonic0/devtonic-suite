@@ -19,12 +19,18 @@ _CONTRACT = ('You are one worker in an ordered chain. Work only on the assigned 
              'Then give a short public handoff with evidence and remaining issues (under 4000 characters). '
              'Do not include raw file contents, credentials, internal reasoning or command output.')
 _FAILED = 'The worker could not finish. Check the connection, project and model before retrying.'
-_GATED = ('This assignment comes from the approved project queue. Update its status report and run supported '
-          'focused checks. Do not modify the queue, gate, receipts or dispatchers. Do not release, push, merge, '
-          'restart services or run the external gate, even if the assignment requests it. The user handles the '
-          'gate separately. When the project supports it, check a finished report with '
-          'node scripts/chain/queue.mjs --ready {stage_id}. This is a readiness check, not a receipt. '
-          'Report STATUS: DONE when ready for external verification, never to bypass it.')
+_GATED = ('This is the first ungated assignment, {stage_id}. A blocked handoff is work to resolve, not a reason '
+          'to skip the assignment. Inspect the current files, implement the changes, run focused checks and '
+          'save the required outputs and status report. Check list_files before reading optional files. '
+          'A filtered name does not imply missing source. For Cargo crates check member_manifests in the '
+          'parent Cargo.toml. Never bypass a filter. If a lookup is unavailable, use other approved evidence '
+          'and then save this stage’s report, or give the specific missing prerequisite as STATUS: BLOCKED. '
+          'If a baseline requires a diagnostic full gate, request '
+          'exactly bash scripts/gate.sh before completing the report. Suite handles local approval. '
+          'Do not run --repair yourself: after your STATUS: DONE handoff Suite checks the selector, offers '
+          'the full repair gate on the computer and verifies its receipt before continuing. Never claim a '
+          'gate pass from a readiness check. Report actual missing prerequisites as STATUS: BLOCKED. '
+          'Do not modify the queue, gate, receipts or dispatchers. Do not release, push, merge or restart services.')
 
 
 def stage_result(answer, plan):
@@ -42,7 +48,23 @@ def stage_result(answer, plan):
         raise ProjectError(body)
     if marker.strip() != 'STATUS: DONE':
         raise ProjectError('The worker did not confirm completion. Later stages were not started.')
+    if plan.unresolved_lookup:
+        raise ProjectError('A project lookup was unavailable. Check the inputs and save the assigned stage report '
+                           'before requesting verification.')
     return body
+
+
+def _current(store, run, route, config):
+    # Also called at file publication: check only the profile and journal here,
+    # never a permission exchange, a tool or the selector.
+    config.check()
+    rows = store.rows()
+    if not rows or rows[0]['id'] != run or rows[0]['status'] not in ('running', 'pausing'):
+        raise ProjectError('Worker stopped.')
+    row = rows[0]
+    if [row['provider'], row['model']] != route:
+        raise ProjectError('Worker destination changed. Start a new chain.')
+    return row
 
 
 def _stage(store, run, row, prompt, config, approve, ws):
@@ -54,15 +76,20 @@ def _stage(store, run, row, prompt, config, approve, ws):
     ws.options['suite.env_prompts'] = False
     ws.project = store.project
     ws.project_access = True
+    route = [row['provider'], row['model']]
+
+    def check():
+        _current(store, run, route, config)
 
     def permission(plan, kind, summary, detail):
-        config.check()
-        if plan is not ws.plan or store.rows()[0]['status'] not in ('running', 'pausing'):
+        if plan is not ws.plan:
             return False
+        check()
         allowed = approve(kind, summary, detail)
-        config.check()
-        return allowed is True and store.rows()[0]['status'] in ('running', 'pausing')
+        check()
+        return allowed is True and plan is ws.plan
 
+    ws.worker_check = check
     ws.approve = permission
     ws.send(store.project.root, row['model'], row['provider'], prompt)
     try:
@@ -95,13 +122,7 @@ def _stage(store, run, row, prompt, config, approve, ws):
 
 def execute(store, run, steps, approve, *, route, workspace=Workspace):
     def current():
-        row = store.rows()[0]
-        if row['id'] != run or row['status'] not in ('running', 'pausing'):
-            raise ProjectError('Worker stopped.')
-        if [row['provider'], row['model']] != route:
-            raise ProjectError('Worker destination changed. Start a new chain.')
-        config.check()
-        return row
+        return _current(store, run, route, config)
 
     def wait():
         deadline = monotonic() + 24 * 60 * 60
@@ -117,7 +138,8 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
             cursor = None
             if steps is None:
                 current()
-                cursor = project_queue(store.project, approve, current)
+                cursor = project_queue(store.project, approve, current,
+                                       progress=lambda phase: store.progress(run, phase, []))
                 # Keep the same selector pin during a stage's tool approvals,
                 # including --ready, not just when choosing the next stage.
                 approve = cursor.approve
@@ -129,7 +151,7 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
             for i, step in enumerate(steps, 1):
                 wait()
                 if cursor and cursor.waiting:
-                    # A ready report needs external verification, not another paid turn.
+                    # A ready report needs verification, not another paid turn.
                     answer = 'Existing report verified by the project gate.'
                 else:
                     assignment = cursor.next() if cursor else step
@@ -144,9 +166,16 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
                     answer = _stage(store, run, current(), prompt, config, approve, ws)
                 pause = False
                 if cursor:
-                    # No later assignment, or completion credit, until the selector
-                    # confirms exactly one new receipt. Never run the gate here.
+                    # The model cannot select the repair ID or supply proof. A
+                    # manual recheck only reads the selector, never reruns a gate.
                     verified = not cursor.waiting and cursor.advance()
+                    if not verified and cursor.waiting and cursor.repair():
+                        if not cursor.advance():
+                            raise ProjectError('Full gate exited successfully without a new receipt. Check the report.')
+                        verified = True
+                    if not verified and not cursor.waiting:
+                        raise ProjectError('The selector still reports an incomplete handoff. Check the required files '
+                                           'and status report for this stage, then restart the saved queue.')
                     while not verified:
                         pause |= store.wait_for_gate(run)
                         wait()

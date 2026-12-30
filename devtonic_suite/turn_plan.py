@@ -15,6 +15,7 @@ _CHAIN = {'name': 'start_worker_chain',
           'description': 'Request native approval for background workers in order, each with a fresh session. '
                          'Only when explicitly asked. Supply either steps with self-contained goals and checks, '
                          'or queue=true for a saved scripts/chain/queue.mjs gated project queue, never both. '
+                         'A blocked stage is assigned for repair. Suite handles full gate verification. '
                          'Return immediately after dispatch; the app delivers the outcome separately.',
           'parameters': {'type': 'object', 'additionalProperties': False, 'required': [],
                          'properties': {'queue': {'type': 'boolean'},
@@ -68,6 +69,7 @@ class TurnPlan:
         self.edits = []
         self.tool_failed = False
         self.tool_failure = ''
+        self.unresolved_lookup = False
         self.launch_chain = None
         self.chain_requested = False
         self.phase = ''
@@ -182,6 +184,13 @@ class TurnPlan:
                 status = 'Done'
                 if name in ('edit_file', 'write_file') and data.get('ok') and data.get('path'):
                     self.edits = [*self.edits, data['path']]
+                    if self.unresolved_lookup and data['path'] == self.project_tools.handoff:
+                        self.unresolved_lookup = False
+            elif name in ('read_file', 'list_files') and data.get('lookup_unavailable') is True:
+                # Only a subsequent save of this stage's own report can resolve
+                # discovery. Never erase a failed action or a declined decision.
+                status = 'Unavailable'
+                self.unresolved_lookup = True
             elif not self.tool_failed:
                 # ProjectTools returns fixed public errors. Keep only the first
                 # checked cause, never the arguments, paths or command output.
@@ -189,7 +198,7 @@ class TurnPlan:
             return result
         finally:
             self.phase = ''
-            if status != 'Done':
+            if status == 'Not completed':
                 self.tool_failed = True
             self.activity = [*self.activity[-19:], f'{label} · {status}']
 

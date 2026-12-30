@@ -40,9 +40,10 @@ def assignment(text, label):
 
 
 class QueueCursor:
-    def __init__(self, read, *, approve=None):
+    def __init__(self, read, *, approve=None, repair=None):
         self.read = read
         self.approve = approve
+        self._repair = repair
         self.index, self.labels = self._listing()
         self.remaining = self.labels[self.index:]
         self.pending = self.waiting
@@ -75,25 +76,38 @@ class QueueCursor:
         self.pending = self.waiting
         return True
 
+    def repair(self):
+        if not self.pending or not self.waiting or self.index >= len(self.labels):
+            raise ProjectError(_CHANGED)
+        *prior, stage = (label.partition(':')[0] for label in self.labels[:self.index + 1])
+        return bool(self._repair and self._repair(stage, prior))
 
-def project_queue(project, approve, check):
+
+def project_queue(project, approve, check, *, progress=lambda phase: None):
     """Pin the selector and use the same command, output and privacy gates as Chat."""
     from agent.redact import redact_sensitive_text
+    from .worker_gate import GATE, _progress, run_gate, supported
 
     class Cancellation(Event):
         next_poll = 0
 
+        def is_set_now(self):
+            check()
+            return super().is_set()
+
         def is_set(self):
             if monotonic() >= self.next_poll:
                 self.next_poll = monotonic() + .25
-                check()
+                return self.is_set_now()
             return super().is_set()
 
     script = project.read(QUEUE_SCRIPT)
+    gate = project.read(GATE, missing_ok=True) if supported() else None
 
     def verify():
         check()
-        if project.read(QUEUE_SCRIPT) != script:
+        if (project.read(QUEUE_SCRIPT) != script or
+                gate is not None and project.read(GATE, missing_ok=True) != gate):
             raise ProjectError(_CHANGED)
 
     def permission(*args):
@@ -119,7 +133,8 @@ def project_queue(project, approve, check):
         verify()
         return allowed
 
-    tools = ProjectTools(project, permission, Cancellation())
+    stopped = Cancellation()
+    tools = ProjectTools(project, permission, stopped)
 
     def read(flag):
         verify()
@@ -132,4 +147,26 @@ def project_queue(project, approve, check):
             raise ProjectError('Queue output withheld because it may contain private information.')
         return text
 
-    return QueueCursor(read, approve=permission)
+    def repair(stage, prior):
+        _progress(progress, 'Checking the project handoff…')
+        stamp = read('--ready ' + stage).strip()
+        if not stamp:
+            raise ProjectError('The selector did not confirm readiness for this stage.')
+
+        def ready():
+            if read('--ready ' + stage).strip() != stamp:
+                raise ProjectError('The handoff changed. Restart the saved queue to verify the current report.')
+
+        _progress(progress, 'Waiting for full gate approval on the computer…')
+        result = run_gate(project, permission, stopped, stage=stage, stamp=stamp, prior=prior,
+                          verify=ready, progress=progress)
+        if result is None:
+            return False
+        code, _ = result
+        if code:
+            raise ProjectError(f'Full gate failed (exit {code}). Check the prerequisites and run the diagnostic '
+                               'gate before restarting this stage. No completion credited.')
+        verify()
+        return True
+
+    return QueueCursor(read, approve=permission, repair=repair if gate else None)

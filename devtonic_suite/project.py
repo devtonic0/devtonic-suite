@@ -1,6 +1,7 @@
 """Bounded local files for an explicitly chosen project. No Tk or agent imports."""
 import codecs
 from contextlib import contextmanager, suppress
+from copy import copy
 from dataclasses import dataclass
 import os
 from pathlib import Path, PureWindowsPath
@@ -8,7 +9,7 @@ import re
 import secrets
 import stat
 import sys
-from threading import Lock
+from threading import Event, Lock
 import unicodedata
 
 
@@ -22,6 +23,8 @@ _UNSAFE = 'Choose a regular, non-private file or folder inside this project.'
 _ROOT = 'Choose a trusted local project, not a home, system, private or linked folder.'
 _UNAVAILABLE = 'Cannot access this project item. Check permissions and refresh.'
 _CHANGED = 'File changed or unavailable. Copy your edits before using Reload.'
+_QUEUE_STAGE = r'(?:0[1-9]|[12][0-9]|3[0-2])-[a-z][a-z-]*'
+_QUEUE_STATUS = Path('docs/chain/status')
 
 # Apply the same portable name policy to discovery AND every direct operation.
 _PRIVATE = re.compile(
@@ -49,6 +52,21 @@ class ProjectError(ValueError):
     """Only fixed, user-facing messages cross the file boundary."""
 
 
+def _check_stopped(stopped):
+    # Queue events throttle polling inside long commands and file scans. Never
+    # reuse a cached result at a launch or publication boundary.
+    if stopped is not None and getattr(stopped, 'is_set_now', stopped.is_set)():
+        raise ProjectError('Turn stopped.')
+
+
+def _check_tool_write(path):
+    # Git restore is a write too, even in ordinary chat or a non-queue worker.
+    key = unicodedata.normalize('NFKC', path.as_posix()).casefold()
+    if key.endswith('.gate') or key in ('scripts/chain/queue.mjs', 'scripts/chain/driver.py',
+                                        'scripts/gate.sh', 'docs/chain/repairs.md'):
+        raise ProjectError('Queue definitions, gates and receipts are read-only for project tools.')
+
+
 def check_private_text(text):
     # Check escaped assignments and compatibility characters without changing the sent/saved text.
     decoded = _ESCAPED.sub(lambda m: chr(int(m[0][2:], 16)), text)
@@ -63,6 +81,14 @@ def _allowed(name):
             and name.isprintable() and not any(c in name for c in '/\\:*?"<>|~')
             and name not in _SKIP and not _RESERVED.match(name)
             and not _PRIVATE.search(name) and not _CREDENTIAL.search(name))
+
+
+def _queue_source_name(name):
+    # Only for local build sources and exact queue artifacts. Match _PRIVATE's
+    # delimiters (including underscore) without consuming a following delimiter.
+    name = unicodedata.normalize('NFKC', name).casefold()
+    return not _CREDENTIAL.search(name) and _allowed(
+        re.sub(r'(^|[. _-])(?:tokens?|wallet|sessions?)(?=[. _-]|$)', r'\1source', name))
 
 
 def valid_root(path, home):
@@ -248,8 +274,29 @@ class _Folder:
                 if created is not None and os.path.samestat(created, self.stat(name)):
                     os.unlink(self.child(name), dir_fd=self.fd)
 
+    def check_stage(self, name, written, raw, *, reviewed, stopped):
+        staged = self.stat(name)
+        if (not os.path.samestat(written, staged) or staged.st_nlink != 1
+                or staged.st_size != len(raw) or (reviewed and _version(staged) != _version(written))):
+            raise ProjectError(_CHANGED)
+        # Pin the inode across the fresh worker check. It can wait on the
+        # journal, so verify the bytes afterwards, even on coarse timestamps.
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+        if os.name == 'posix':
+            flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.child(name), flags, dir_fd=self.fd), 'rb') as file:
+            opened = os.fstat(file.fileno())
+            if not os.path.samestat(staged, opened) or not _safe(opened, written.st_dev):
+                raise ProjectError(_CHANGED)
+            _check_stopped(stopped)
+            if file.read(len(raw) + 1) != raw or _version(os.fstat(file.fileno())) != _version(opened):
+                raise ProjectError(_CHANGED)
+        return _version(staged)
+
 
 class Project:
+    _queue_path = None
+
     def __init__(self, root):
         self.root = Path(root)
         self._writes = Lock()  # Progress and the text editor can have the same file open.
@@ -326,8 +373,35 @@ class Project:
                         entries.append((item.name, stat.S_ISDIR(info.st_mode)))
         return sorted(entries, key=lambda e: (not e[1], e[0].casefold())), limited
 
+    def for_handoff(self, stage, *, optional=False):
+        """Share the project's identity and write lock, not another stage's exception."""
+        if not isinstance(stage, str) or not re.fullmatch(_QUEUE_STAGE, stage):
+            raise ProjectError(_UNSAFE)
+        # A valid assignment can still be too private for a report exception.
+        # Only tool binding is optional; receipt handling must fail closed.
+        eligible = _queue_source_name(stage)
+        if not eligible and not optional:
+            raise ProjectError(_UNSAFE)
+        view = copy(self)
+        view._queue_path = _QUEUE_STATUS / f'repair-{stage}.md' if eligible else None
+        return view
+
+    def _for_receipt(self, stage):
+        """Coordinator only. Never bind this view to project tools."""
+        view = self.for_handoff(stage)
+        view._queue_path = view._queue_path.with_suffix('.md.gate')
+        return view
+
+    def relative(self, name):
+        path = self._queue_path
+        if path is not None and (name == path.as_posix() or name == path):
+            if self._in_profile(self.root / path):
+                raise ProjectError(_UNSAFE)
+            return path
+        return _relative(name)
+
     def read(self, name, *, missing_ok=False):
-        path = _relative(name)
+        path = self.relative(name)
         if not path.name:
             raise ProjectError(_UNSAFE)
         return self._read_document(path, missing_ok)
@@ -386,11 +460,33 @@ class Project:
 
     def save(self, document, text, *, reviewed=False, stopped=None):
         """Replace only a previously loaded, still-matching regular file."""
-        _relative(document.path)
+        self.relative(document.path)
         if reviewed and not review_writes_supported():
             raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         with self._writes:
             return self._save(document, text, reviewed=reviewed, stopped=stopped)
+
+    def _check_publication(self, path, parent, tmp, staged, stopped, *, document=None):
+        if document is not None:
+            self._unchanged(document)
+        # Re-walk the root and match the pinned directory, not just its name.
+        with self._folder(path.parent) as current:
+            if not os.path.samestat(parent, current.stat('.')):
+                raise ProjectError(_CHANGED)
+            info = current.stat(tmp)
+            if info.st_nlink != 1 or _version(info) != staged:
+                raise ProjectError(_CHANGED)
+            # A create still requires absence; link without replacement also
+            # protects against a new arrival after this check.
+            try:
+                version = _version(current.stat(path.name))
+            except FileNotFoundError:
+                version = None
+            if version != (document.version if document is not None else None):
+                raise ProjectError(_CHANGED)
+        # Only the local flag here: even is_set() can poll the queue journal.
+        if isinstance(stopped, Event) and Event.is_set(stopped):
+            raise ProjectError('Turn stopped.')
 
     def _save(self, document, text, *, reviewed, stopped=None):
         if len(text) > MAX_BYTES:
@@ -408,6 +504,7 @@ class Project:
             return document
         path = document.path
         with self._folder(path.parent) as folder, _write_guard(folder):
+            parent = folder.stat('.')
             info = folder.stat(path.name)
             if _version(info) != document.version:
                 raise ProjectError(_CHANGED)
@@ -423,18 +520,10 @@ class Project:
                     _plain_file(fd)
                 finally:
                     os.close(fd)
+            _check_stopped(stopped)
             with folder.stage(raw, info, reviewed=reviewed) as (tmp, written):
-                # Re-walk from the selected root after the slow part. Never
-                # force-save, truncate in place or retry on a stale snapshot.
-                self._unchanged(document)
-                staged = folder.stat(tmp)
-                if (not os.path.samestat(written, staged) or staged.st_nlink != 1
-                        or staged.st_size != len(raw)
-                        or (reviewed and _version(staged) != _version(written))
-                        or _version(folder.stat(path.name)) != document.version):
-                    raise ProjectError(_CHANGED)
-                if stopped is not None and stopped.is_set():
-                    raise ProjectError('Turn stopped.')
+                staged = folder.check_stage(tmp, written, raw, reviewed=reviewed, stopped=stopped)
+                self._check_publication(path, parent, tmp, staged, stopped, document=document)
                 os.replace(folder.child(tmp), folder.child(path.name),
                            src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
             saved = self.read_mission() if path == Path(MISSION_FILE) else self.read(path)
@@ -456,7 +545,7 @@ class Project:
 
     def create(self, name, text, *, parent, reviewed=False, stopped=None):
         """Create one file in an existing, previously checked directory. Never overwrite."""
-        path = _relative(name)
+        path = self.relative(name)
         if not path.name or parent is None:
             raise ProjectError(_UNSAFE)
         if reviewed and not review_writes_supported():
@@ -471,24 +560,20 @@ class Project:
         if _decode(raw)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
         with self._writes, self._folder(path.parent) as folder:
-            if parent is not None and not os.path.samestat(parent, folder.stat('.')):
+            pinned = folder.stat('.')
+            if parent is not None and not os.path.samestat(parent, pinned):
                 raise ProjectError(_CHANGED)
+            _check_stopped(stopped)
             with folder.stage(raw, None, reviewed=reviewed, private=reviewed) as (tmp, written):
-                with self._folder(path.parent) as current:
-                    staged = current.stat(tmp)
-                    if (not os.path.samestat(written, staged) or staged.st_nlink != 1
-                            or (reviewed and _version(staged) != _version(written))
-                            or staged.st_size != len(raw)):
-                        raise ProjectError(_CHANGED)
-                    if stopped is not None and stopped.is_set():
-                        raise ProjectError('Turn stopped.')
-                    try:
-                        os.link(current.child(tmp), current.child(path.name),
-                                src_dir_fd=current.fd, dst_dir_fd=current.fd, follow_symlinks=False)
-                    except FileExistsError:
-                        raise ProjectError(_CHANGED) from None
-                    except (OSError, NotImplementedError):
-                        raise ProjectError('Cannot create project file. Check permissions and hard-link support.') from None
+                staged = folder.check_stage(tmp, written, raw, reviewed=reviewed, stopped=stopped)
+                self._check_publication(path, pinned, tmp, staged, stopped)
+                try:
+                    os.link(folder.child(tmp), folder.child(path.name),
+                            src_dir_fd=folder.fd, dst_dir_fd=folder.fd, follow_symlinks=False)
+                except FileExistsError:
+                    raise ProjectError(_CHANGED) from None
+                except (OSError, NotImplementedError):
+                    raise ProjectError('Cannot create project file. Check permissions and hard-link support.') from None
             saved = self.read_mission() if path == Path(MISSION_FILE) else self.read(path)
             if not saved or saved.text != text or saved.version[:2] != _identity(written):
                 raise ProjectError(_CHANGED)

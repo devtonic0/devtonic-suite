@@ -145,13 +145,13 @@ test('status, access, Auto preview and queue sit above the frame; model and send
   const [before, frame] = show(Chat, { contextPairs: 2, projectTools: true }, { workers: {}, config }).split('class="composer"');
   const status = before.split('class="chat-status"')[1];
   assert.ok(status, 'expected a separate status area before the composer');
-  for (const label of ['Set up chat', 'Review saved context', '2 exchanges', 'Ask first', 'Workers', 'Everyday work → everyday',
+  for (const label of ['Set up chat', 'Review saved context', '2 exchanges', 'Project access', 'Workers', 'Everyday work → everyday',
     '2 queued', 'Edit queued prompt 1', 'Interrupt &amp; send', 'queue-add']) {
     assert.ok(status.includes(label), label);
     assert.ok(!frame.includes(label), label);
   }
   assert.match(frame, /<textarea[^>]*class="chat-input".*Choose model.*<select[^>]*aria-label="Reasoning effort".*Configure Auto routing.*Review files.*Stop turn/);
-  assert.doesNotMatch(frame, /Use profile model/);
+  assert.doesNotMatch(frame, /Use profile model|>Effort</);
   const [blocked, input] = show(Chat, { busy: false, pending: [], missing: true }, { locked: true }).split('class="composer"');
   assert.match(blocked, /class="chat-status".*Agent not found.*Open.*review/i);
   assert.match(input, /class="send-btn" disabled/);
@@ -333,6 +333,7 @@ test('composer saves only a host choice, keeps the draft, and refreshes an open 
   assert.ok(app.effort, 'missing composer effort');
   const change = value => act(async () => app.effort.props.onChange({ target: { value } }));
   assert.equal(app.effort.props.value, 'low');
+  assert.equal(app.effort.props.title, 'Effort');
   assert.deepEqual(react.Children.toArray(app.effort.props.children).map(option => option.props.value), ['', 'low', 'high']);
   await change('low');
   await change('ultra');
@@ -341,6 +342,7 @@ test('composer saves only a host choice, keeps the draft, and refreshes an open 
   assert.deepEqual(app.calls, [['config.save', { ...original, values: { ...original.values, [effort]: 'high' } }]]);
   await app.show(2, 5);
   assert.equal(app.effort.props.value, 'high');
+  assert.equal(app.effort.props.title, 'Effort');
   assert.equal(app[effort].value, 'high');
   assert.ok(!app.dirty.config);
   assert.equal(app['Message Devtonic'].props.value, 'my draft');

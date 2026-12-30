@@ -327,7 +327,7 @@ class Desktop(AccessControls):
         def prompt():
             if self.writing or self.code_dirty or self.switching is not None or self.restarting:
                 raise ProjectError('Finish saving changes before starting workers.')
-            return self.decision('Start this worker chain?', description, 'Start chain and allow reads')
+            return self.decision('Start this worker chain?', description, 'Start worker chain')
         return self._exclusive(prompt)
 
     def launch_chain(self, plan, steps):

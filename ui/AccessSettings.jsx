@@ -97,6 +97,7 @@ export function AccessSettings({ saving }) {
   const { state, writing = {}, access } = useStudio();
   const { project } = state;
   const { full, count, phone, run, pending, failure } = access;
+  const review = state.config?.['suite.review_tools'];
   const unavailable = count === null;
   const linked = canUnlink(phone);
   const reason = blocker(state, writing, saving);
@@ -112,7 +113,10 @@ export function AccessSettings({ saving }) {
       <h2><ShieldCheck size={16} /> Agent permissions</h2>
       {!project ? <p>Open a project to manage its permissions.</p>
         : unavailable ? <p role="status">Permissions unavailable. Saved rules and Full access cannot be verified.</p>
-          : <p>Choose <strong>Always allow</strong> in a desktop prompt to remember that type of access for this folder, profile and model. Command rules match the exact arguments.</p>}
+          : <><p>{full ? `Full access is on for this window. ${review ? 'Ask first' : 'Project access'} resumes when you turn it off.`
+            : review ? 'Ask first is on. Review ordinary file and output requests unless a saved rule applies.'
+            : 'Project access lets the model read and edit project files and receive checked output automatically. Commands that run code or discard work need permission.'}</p>
+            <p>Change <strong>Review routine tools</strong> in Config → Agent. <strong>Always allow</strong> remembers a rule for this folder, profile and model. Command rules match exact arguments.</p></>}
       {project && !unavailable && <div className="access-row">
         <span>{count} saved {count === 1 ? 'rule' : 'rules'} · {project}</span>
         <button className="tb-btn" disabled={pending || !count} onClick={() => run('access.clear')}>Forget rules</button>
@@ -133,7 +137,7 @@ export function AccessSettings({ saving }) {
       {!linked && <RelaySetup />}
       {linked && phone !== 'unavailable' && <>
         <p><strong>{access.work ? 'Project work enabled' : 'Chat only'} · {access.windows ? 'All open workspaces' : 'This window only'}</strong></p>
-        <p>New links show Tasks and can pause, resume or stop worker chains. {access.work && 'Project prompts and new chains use desktop permissions and may incur charges. '}The phone cannot approve tools.</p>
+        <p>New links show Tasks and can pause, resume or stop worker chains. {access.work && 'Every phone message can use project tools. Messages and workers follow desktop permissions and may incur charges. '}The phone cannot approve tools.</p>
         <p>{access.windows && 'Keep this window open to use the switcher. '}To change access, save your phone drafts, unlink and pair again.</p>
       </>}
       {phone === 'unavailable' ? <p role="alert">Check profile permissions and reopen Suite, or unlink to remove the saved pairing.</p>
@@ -151,7 +155,7 @@ export function AccessSettings({ saving }) {
       </div>
       <AccessHint id={fullHint} reason={fullReason} />
       {failure?.name === 'access.full' && <p role="alert">{failure.message}</p>}
-      <p>Auto-approve all supported agent tools for this project, including file edits, running commands and sharing output. Commands run as you and can change files outside the project.</p>
+      <p>Skip routine reviews and auto-approve supported commands and saved context for this project. Commands run as you and can change files outside the project. Full gates still require approval.</p>
       <p>Switching workspaces or closing the window turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
     </section>
   </>;

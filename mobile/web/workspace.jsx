@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { draftLabel, validSteps, windowTitle } from '../session.mjs';
+import { draftLabel, messageAction, validSteps, windowTitle } from '../session.mjs';
 import { PhoneBuild } from './updates.jsx';
 import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
   ListChecks, Menu, MessageSquare, Pause, Play, RotateCcw, Search, Settings as Gear, ShieldCheck, Square, SquarePen,
@@ -25,14 +25,9 @@ function Chat({ phone, state, visit }) {
   const transcript = useRef(null), content = useRef(null), textarea = useRef(null);
   const pinnedTop = useRef(0);
   const [away, setAway] = useState(false);
-  const [selection, select] = useState(null);
-  const target = JSON.stringify([chat.version, chat.provider, chat.model]);
-  const available = work?.canPrompt && !locked(chat);
-  const project = !!available && selection === target;
-  useLayoutEffect(() => { if (!available || selection !== target) select(null); }, [available, selection, target]);
-  const sendable = (project || chat.canSend) && !locked(chat) && !action && draft.trim().length > 0;
-  const reason = chat.sendReason || (!chat.busy && chat.queue ? 'Finish queued prompts on your computer.'
-    : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.');
+  const prompt = messageAction(state.data);
+  const sendable = !prompt.reason && !action && !!draft.trim();
+  const target = JSON.stringify([prompt.name, chat.version, chat.provider, chat.model, sendable]);
   function latest() {
     const el = transcript.current;
     if (!el) return;
@@ -79,8 +74,7 @@ function Chat({ phone, state, visit }) {
   async function send(event) {
     event.preventDefault();
     if (!sendable) return;
-    select(null);
-    if (await phone.act(project ? 'work' : 'send', chat)) latest();
+    if (await phone.act(prompt.name, chat)) latest();
   }
   return <div className="conversation">
     <div ref={transcript} className="transcript" role="log" aria-label="Conversation" onScroll={trackPosition}>
@@ -91,8 +85,8 @@ function Chat({ phone, state, visit }) {
       </article>)}</div>
     </div>
     {away && <button className="latest" onClick={latest}><ArrowDown/>Latest</button>}
-    {(action || locked(chat) || (!project && !chat.canSend)) && <button className="activity" onClick={() => visit('Agents')}>
-      <span>{action === 'send' || action === 'work' ? 'Sending…' : reason}</span><ChevronRight/>
+    {(action || prompt.reason) && <button className="activity" onClick={() => visit('Agents')}>
+      <span>{action === prompt.name ? 'Sending…' : prompt.reason || 'Working…'}</span><ChevronRight/>
     </button>}
     <form className="composer" onSubmit={send}>
       <div className="row"><textarea aria-label="Message" ref={textarea} placeholder="Message Devtonic" rows={1} dir="auto"
@@ -101,15 +95,9 @@ function Chat({ phone, state, visit }) {
         {/* A held press must not transfer to another turn or action after a poll. */}
         {chat.canStop ? <button key={'stop-' + chat.version} type="button" className="round danger" aria-label="Stop turn" disabled={!!action}
           onClick={() => phone.act('stop', chat)}><Square/></button>
-          : <button key={`${project ? 'work' : 'send'}:${target}:${sendable}`} type="submit" className="round"
-            aria-label={project ? 'Send project prompt' : 'Send message'} disabled={!sendable}><ArrowUp/></button>}
+          : <button key={target} type="submit" className="round"
+            aria-label={prompt.label} disabled={!sendable}><ArrowUp/></button>}
       </div>
-      {work && <div key={target} className="choice" role="group" aria-label="Message access">
-        <button type="button" aria-pressed={!project} disabled={!!action} onClick={() => select(null)}>Chat only</button>
-        <button type="button" aria-pressed={project} disabled={!!action || !available} onClick={() => select(target)}>Project work</button>
-      </div>}
-      {project ? <p className="work-note">This turn can edit files and run commands under desktop permissions.</p>
-        : work && !work.canPrompt && chat.canSend && <p className="work-note">{work.promptReason || 'Check project access on your computer.'}</p>}
       <footer>{!work && <><ShieldCheck/>Chat only</>}<span>{draftLabel(draft, chat.model)}</span></footer>
     </form>
   </div>;
@@ -148,10 +136,10 @@ function Fields({ entries }) {
     <dt>{name}</dt><dd><bdi>{value || value === 0 ? value : 'Not set'}</bdi></dd>
   </div>)}</dl>;
 }
-function Agents({ chat, phone, disabled }) {
+function Agents({ chat, phone, disabled, reason }) {
   return <><small>Active conversation</small><section className="surface stack">
     <div className="row"><Bot className="accent"/><h2>{chat.busy ? 'Turn in progress' : 'No active turn'}</h2></div>
-    <p>{chat.status}</p>{chat.sendReason && chat.sendReason !== chat.status && <p>{chat.sendReason}</p>}
+    <p>{chat.status}</p>{reason && reason !== chat.status && <p>{reason}</p>}
     <Fields entries={{ Provider: chat.provider, Model: chat.model, Queued: chat.queue }}/>
     {chat.canStop && <button key={`${chat.id}:${chat.version}`} className="secondary danger" onClick={() => phone.act('stop', chat)} disabled={disabled}><Square/>Stop turn</button>}
   </section><Checklist chat={chat}/></>;
@@ -316,7 +304,7 @@ function Settings({ state, currentWindow, phone, light, setLight, large, setLarg
   const { chat } = state.data;
   return <><small>Linked workspace</small><section className="surface"><Fields entries={{ Workspace: currentWindow,
     Relay: state.host, Provider: chat.provider, Model: chat.model }}/></section>
-    <p>{state.data.work ? 'Project work and worker launches use desktop permissions and may incur charges.'
+    <p>{state.data.work ? 'Every message can use project tools. Messages and workers follow desktop permissions and may incur charges.'
       : 'Messages use Chat only. To start work, pair again with Allow project work.'} Tool approvals stay on the computer.</p>
     <p>{state.data.windows ? 'Switch open workspaces in the menu. Keep the originally linked window open.'
       : 'To switch windows, pair again with Share open workspaces.'}</p>
@@ -453,7 +441,7 @@ export function Workspace(props) {
       {state.notice && <div role="alert" className="notice">{state.notice}<button aria-label="Dismiss" onClick={phone.dismiss}><X/></button></div>}
       {tab === 'Chat' ? <Chat key={chat.id} {...{ state, phone, visit }}/> : <div className="page" key={tab}>
         {tab === 'History' && <History {...{ chat, choose, disabled }}/>}
-        {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
+        {tab === 'Agents' && <Agents {...{ chat, phone, disabled }} reason={messageAction(state.data).reason}/>}
         {tab === 'Workers' && <Workers {...{ state, currentWindow, phone, disabled }}/>}
         {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}

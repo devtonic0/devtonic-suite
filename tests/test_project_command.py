@@ -525,6 +525,24 @@ class TestFixture(unittest.TestCase):
                 self.assertEqual(self.kinds, ['read', 'terminal'])
                 start.assert_not_called()
 
+    def test_cargo_inputs_changed_during_the_worker_check_never_reach_dispatch(self):
+        folder = self.rust_fixture()
+        pin = self.root / 'rust-toolchain.toml'
+        for path in (pin, pin, self.root / 'Cargo.toml', folder / 'rustc'):
+            with self.subTest(path=path.name), patch.object(project_command, '_posix', return_value=(0, b'')) as start:
+                def change():
+                    replacement = self.home / 'replacement'
+                    replacement.write_text('[toolchain]\nchannel = "stable"\n')
+                    replacement.chmod(0o700)
+                    replacement.replace(path)
+                    return False
+
+                self.stopped.is_set_now = Mock(side_effect=change)
+                result = self.run_command('cargo check')
+                self.stopped.is_set_now.assert_called()
+                start.assert_not_called()
+                self.assertIn('changed', result['error'])
+
     def test_cargo_excludes_linked_project_or_profile_tools_and_does_not_follow_parent_path(self):
         folder = self.rust_fixture()
         (self.root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "stable"\n')
@@ -612,8 +630,174 @@ class TestFixture(unittest.TestCase):
             self.assertEqual(self.kinds, ['terminal'])
             start.assert_not_called()
 
-    def test_git_does_not_discover_an_enclosing_repository(self):
-        for command in ('git status', 'git diff --stat'):
+    def git(self, *args):
+        executable = shutil.which('git', path=project_command._PATH)
+        if not executable:
+            self.skipTest('needs local Git')
+        subprocess.run([executable, '-c', 'user.name=Fixture', '-c', 'user.email=a@example.org', *args],
+                       cwd=self.root, env=project_command._environment(str(self.home), False),
+                       check=True, capture_output=True, timeout=5)
+
+    def routine_only(self, kind):
+        return kind == 'output' or project_command.routine_command(self.tools.project, self.requests[-1][2])
+
+    def test_restore_cannot_modify_queue_controls_or_receipts_even_outside_a_queue(self):
+        self.git('init', '-q', '--template=')
+        protected = ('docs/chain/status/repair-01-baseline.md.gate', 'other.GATE', 'scripts/chain/queue.mjs',
+                     'scripts/chain/Driver.py', 'scripts/gate.sh', 'docs/chain/repairs.md')
+        ordinary = 'docs/chain/status/repair-01-baseline.md'
+        for name in (*protected, ordinary):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'indexed\n')
+        self.git('add', '--', *protected, ordinary)
+        for name in (*protected, ordinary):
+            (self.root / name).write_bytes(b'local edit\n')
+
+        for name in protected:
+            with self.subTest(name=name), patch('subprocess.Popen', wraps=subprocess.Popen) as spawn:
+                self.requests.clear()
+                result = self.run_command('git restore -- ' + name)
+                self.assertEqual((self.root / name).read_bytes(), b'local edit\n')
+                self.assertFalse(result['ok'])
+                self.assertFalse(self.requests)
+                spawn.assert_not_called()
+        self.requests.clear()
+        self.tools = ProjectTools(self.tools.project, self.approve, self.stopped)
+        self.assertTrue(self.run_command('git restore -- ' + ordinary)['ok'])
+        self.assertEqual((self.root / ordinary).read_bytes(), b'indexed\n')
+        self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+
+    def test_restore_rechecks_index_and_target_after_the_last_worker_wait(self):
+        self.git('init', '-q', '--template=')
+        index = self.root / '.git/index'
+        for path in (self.script, index):
+            with self.subTest(changed=path.name):
+                self.script.write_bytes(b'indexed\n')
+                self.git('add', '--', self.script.name)
+                self.script.write_bytes(b'draft\n')
+                probes = []
+                launch = project_command._posix
+
+                def intercept(argv, *args):
+                    if 'ls-files' not in argv:
+                        return 0, b''  # Never actually restore a stale target.
+                    probes.append(argv)
+                    return launch(argv, *args)
+
+                def change():
+                    if len(probes) == 2:
+                        path.write_bytes(b'newer\n')
+                    return False
+
+                self.stopped.is_set_now = change
+                with patch.object(project_command, '_posix', side_effect=intercept) as start:
+                    result = self.run_command('git restore -- ' + self.script.name)
+                self.assertEqual(path.read_bytes(), b'newer\n')
+                self.assertEqual(len(probes), 2)
+                self.assertEqual(start.call_count, 2, 'dispatched restore after the approved input changed')
+                self.assertFalse(result['ok'])
+
+    def test_git_inspection_rechecks_local_object_store_after_the_worker_wait(self):
+        self.git('init', '-q', '--template=')
+        link = self.root / '.git/objects/info/alternates'
+        self.stopped.is_set_now = lambda: link.touch()
+        with patch.object(project_command, '_posix', return_value=(0, b'')) as start:
+            result = self.run_command('git status')
+        self.assertTrue(link.exists())
+        start.assert_not_called()
+        self.assertFalse(result['ok'])
+
+    def test_git_diff_check_cannot_print_a_private_line_before_command_approval(self):
+        self.git('init', '-q', '--template=')
+        private = self.root / '.env'
+        private.write_bytes(b'first\n')
+        self.git('add', '.env')
+        private.write_bytes(b'disposable fixture line  \n')
+        self.decide = self.routine_only
+        with patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+            denied = self.run_command('git diff --check')
+            self.assertNotIn('disposable fixture line', str((denied, self.requests)))
+            self.assertIn('denied', denied['error'])
+            self.assertEqual(self.kinds, ['terminal'])
+            start.assert_not_called()
+        self.decide = lambda kind: True
+        self.assertIn('+disposable fixture line', self.run_command('git diff --check')['output'])
+
+    def test_git_inspections_use_real_head_and_index_without_running_project_filters(self):
+        self.git('init', '-q', '-b', 'topic/test', '--template=')
+        work = self.root / 'work.txt'
+        work.write_bytes(b'first\n')
+        (self.root / 'staged.txt').write_bytes(b'original\n')
+        (self.root / '.env').write_bytes(b'before\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'baseline')
+        (self.root / 'staged.txt').write_bytes(b'original\nadded\n')
+        self.git('add', 'staged.txt')
+        work.write_bytes(b'later\n')
+        os.utime(work, (1, 1))  # Same length, changed mtime: status needs to compare contents.
+        (self.root / '.env').write_bytes(b'disposable fixture line  \n')
+        # Even a successful --stat can echo invalid attributes on stderr.
+        (self.root / '.gitattributes').write_bytes(b'*.txt filter=fixture\n*.txt +fixture-attribute\n')
+        self.git('config', 'filter.fixture.clean', 'touch filter-ran; cat')
+        marker = self.root / 'filter-ran'
+        index = self.root / '.git/index'
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        self.decide = self.routine_only
+        for command, expected in [('git status', 'work.txt'), ('git status --short', ' M work.txt'),
+                                  ('git status -sb', '## topic/test'), ('git status --porcelain', 'M  staged.txt'),
+                                  ('git diff --stat', 'work.txt'), ('git diff --name-only', 'work.txt'),
+                                  ('git diff --cached --stat', 'staged.txt')]:
+            with self.subTest(command=command), patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+                marker.unlink(missing_ok=True)
+                self.requests.clear()
+                result = self.run_command(command)
+                self.assertFalse(marker.exists())
+                self.assertTrue(result['ok'], result)
+                self.assertIn(expected, result['output'])
+                self.assertNotIn('disposable fixture line', str((result, self.requests)))
+                self.assertNotIn('fixture-attribute', str((result, self.requests)))
+                if '--cached' in command:
+                    self.assertNotIn('work.txt', result['output'])
+                    self.assertIn('1 insertion', result['output'])
+                self.assertEqual(start.call_args.args[0], json.loads(self.requests[0][2]))
+                self.assertNotEqual(start.call_args.kwargs['env']['GIT_DIR'], '.git')
+                self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
+    def test_invalid_index_never_returns_git_diagnostics_as_metadata(self):
+        self.git('init', '-q', '--template=')
+        (self.root / '.git/index').write_bytes(b'invalid index')
+        self.decide = self.routine_only
+        result = self.run_command('git status')
+        self.assertFalse(result['ok'])
+        self.assertNotIn('output', result)
+        self.assertEqual(self.kinds, ['terminal'])
+
+    def test_git_inspections_refuse_missing_gitfile_and_shared_object_stores_without_launch(self):
+        self.git('init', '-q', '--template=')
+        meta = self.root / '.git'
+        parent = self.home / '.git'
+        meta.rename(parent)
+        self.decide = self.routine_only
+        for case in ('missing', 'gitfile', 'alternates'):
+            if case == 'gitfile':
+                meta.write_bytes(b'gitdir: ../.git\n')
+            elif case == 'alternates':
+                meta.unlink()
+                parent.rename(meta)
+                (meta / 'objects/info/alternates').write_bytes(b'../other\n')
+            for command in ('git status', 'git diff --stat'):
+                with self.subTest(case=case, command=command), patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+                    self.requests.clear()
+                    result = self.run_command(command)
+                    start.assert_not_called()
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(self.kinds, ['terminal'])
+                    if case in ('missing', 'gitfile'):
+                        self.assertIn('standalone', result['error'])
+
+    def test_reviewed_git_does_not_discover_an_enclosing_repository(self):
+        for command in ('git diff', 'git diff --check'):
             with self.subTest(command=command), patch('subprocess.Popen', wraps=subprocess.Popen) as start:
                 result = self.run_command(command)
                 self.assertEqual(start.call_args.kwargs['env']['GIT_DIR'], '.git')
@@ -633,6 +817,36 @@ class TestFixture(unittest.TestCase):
             self.assertIn('error', self.run_command())
             self.assertEqual(self.kinds, ['terminal', 'terminal'])
             start.assert_not_called()
+
+    def test_root_swap_during_the_worker_wait_does_not_dispatch_in_the_old_folder(self):
+        def swap():
+            self.root.rename(self.home / 'old')
+            self.root.mkdir()
+            return False
+
+        self.stopped.is_set_now = swap
+        with patch.object(project_command, '_posix', return_value=(0, b'')) as start:
+            result = self.run_command()
+        self.assertTrue((self.home / 'old').is_dir())
+        start.assert_not_called()
+        self.assertFalse(result['ok'])
+
+    def test_worker_stop_during_executable_recheck_still_prevents_dispatch(self):
+        requested = Event()
+        self.stopped.is_set_now = requested.is_set
+        versions = project_command._versions
+
+        def race(*args):
+            if self.requests:
+                requested.set()  # Only a fresh journal check sees this Stop.
+            return versions(*args)
+
+        with (patch.object(project_command, '_versions', side_effect=race),
+              patch.object(project_command, '_posix', return_value=(0, b'')) as start):
+            result = self.run_command()
+        self.assertTrue(requested.is_set())
+        start.assert_not_called()
+        self.assertIn('stopped', result['error'])
 
     def test_stop_during_output_does_not_share_the_result(self):
         self.write_case("print('unshared fixture')\n")

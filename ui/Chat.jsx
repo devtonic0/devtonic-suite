@@ -268,14 +268,11 @@ function useReasoningEffort(sending) {
     } catch (error) { notify(error.message); }
     finally { pending.current = false; markWriting('effort', false); }
   }
-  const title = saving ? 'Saving reasoning effort…' : reason || 'Reasoning effort for this profile, where supported by the model';
-  return <label className="effort-picker" title={title}>
-    <span>Effort</span>
-    <select className="chat-effort" aria-label="Reasoning effort" title={title} value={value ?? ''} disabled={!revision || !!saving}
-      onChange={event => change(event.target.value)}>
-      {choices.map(option => <option key={option} value={option}>{option || 'Default'}</option>)}
-    </select>
-  </label>;
+  const title = saving ? 'Saving reasoning effort…' : reason || 'Effort';
+  return <select className="chat-effort" aria-label="Reasoning effort" title={title} value={value ?? ''}
+    disabled={!revision || !!saving} onChange={event => change(event.target.value)}>
+    {choices.map(option => <option key={option} value={option}>{option || 'Default'}</option>)}
+  </select>;
 }
 
 // Local webviews do not all expose the asynchronous Clipboard API on file pages.
@@ -507,13 +504,14 @@ function Stop({ compact = false }) {
 }
 
 function ChatAccess({ disabled }) {
-  const { state: { chat }, access, act, open } = useStudio();
+  const { state: { chat, config }, access, act, open } = useStudio();
   const enabled = !!chat.projectTools;
   const full = enabled && !!access?.full;
-  const mode = accessLabel(enabled, access);
+  const review = !!config?.['suite.review_tools'];
+  const mode = accessLabel(enabled, access, review);
   const detail = access?.count === null ? 'Saved rules and Full access are unavailable.'
-    : access?.full ? 'Tools run without asking.' : access?.count ? 'Matching rules apply automatically.'
-      : 'Choose once or always in each approval.';
+    : access?.full ? 'Full gates still require approval.' : review ? 'Ask before sharing files, edits and output unless allowed.'
+      : 'Reads, edits and checked output are automatic. Review commands that run project code or discard work.';
   const title = enabled ? `${mode}. ${detail} Switch to Chat only.`
     : `Chat only. Turn on project tools for this chat. ${access?.full ? 'Full access is on for this window. ' : ''}${detail}`;
   const settings = access?.full ? 'Turn off Full access in Settings → Danger zone'
@@ -904,7 +902,7 @@ export function Agents() {
         <ProfileButton />
         <p>Final replies appear in Chat. Saved project tasks live in <button className="agent-progress" onClick={() => open('progress')}>Progress</button>.</p>
         <p><button className="agent-progress" onClick={() => open('plan')}>Current tasks</button> shows the in-memory checklist.</p>
-        <p>{chat.missing ? 'Agent adapter not found.' : 'One turn per window. Use Ask first in Chat to review project access.'} File reviews use a separate session. Stop cannot undo completed actions or recall data sent to a provider.</p>
+        <p>{chat.missing ? 'Agent adapter not found.' : 'One turn per window. Use Chat only to disable project tools.'} File reviews use a separate session. Stop cannot undo completed actions or recall data sent to a provider.</p>
       </section>
     </div>
   </div>;

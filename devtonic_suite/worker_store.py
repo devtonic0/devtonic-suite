@@ -273,7 +273,7 @@ class WorkerStore(files.WorkspaceStore):
             if not self._lease or row['status'] not in ('running', 'pausing'):
                 raise ProjectError(_STALE)
             pause = row['status'] == 'pausing'
-            row.update(status='gate', phase='Waiting for the project gate. Verify externally, then recheck.')
+            row.update(status='gate', phase='Full gate not run. Verify externally and recheck, or stop and restart the saved queue.')
             return pause
 
     def progress(self, run, phase, paths):

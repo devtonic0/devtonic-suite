@@ -108,6 +108,21 @@ class WorkerCancellationTests(unittest.TestCase):
     def test_stop_can_close_even_while_writing_to_an_unresponsive_owner(self):
         self.stop_while_pending('wb')
 
+    def test_stopping_progress_never_requests_readiness_or_gate_approval(self):
+        tool = Mock()
+        tool.call.return_value = {'ok': True, 'output': '0/1 gated\nneeds gate  01-first: First'}
+        approve = Mock(return_value=True)
+        with patch.object(worker_queue, 'ProjectTools', return_value=tool), \
+                patch('devtonic_suite.worker_gate.supported', return_value=True), \
+                patch('devtonic_suite.worker_gate.run_gate', return_value=None) as gate:
+            cursor = worker_queue.project_queue(self.project, approve, Mock(), progress=lambda _: 'stopping')
+            with self.assertRaisesRegex(ProjectError, 'stopped'):
+                cursor.repair()
+        self.assertEqual([call.args[1]['command'] for call in tool.call.call_args_list],
+                         ['node scripts/chain/queue.mjs --list'])
+        approve.assert_not_called()
+        gate.assert_not_called()
+
     def test_replaced_run_during_output_approval_never_shares_or_selects(self):
         waiting, reply, stale = Event(), Event(), Event()
         store = WorkerStore(self.project)

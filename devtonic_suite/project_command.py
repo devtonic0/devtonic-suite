@@ -15,12 +15,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+from threading import Event
 from time import monotonic
 import tomllib
 
-from .project import ProjectError, _relative, _version
+from .project import MAX_BYTES, ProjectError, _check_stopped, _check_tool_write, _relative, _safe, _version
 from .review import check_review_path
-from .studio_git import _metadata, _scratch, _stat
+from .studio_git import _GitView, _metadata, _objects, _scratch, _stat
 
 
 TIMEOUT = 120
@@ -34,8 +35,10 @@ _INDEX_ERROR = 'Restore requires one unchanged regular file at the exact path in
 _DIRECTORY = 'Cannot verify the project directory for this command.'
 _WITHHELD = 'Command ran. Output withheld: not safe, complete plain text within 32 KiB.'
 _NPM = {'test', 'run test', 'run test:unit', 'run build', 'run check', 'run lint', 'run typecheck', 'ci'}
-_GIT = {'status', 'status --short', 'status -sb', 'status --porcelain', 'diff', 'diff --stat',
-        'diff --check', 'diff --name-only', 'diff --cached', 'diff --staged', 'diff --cached --stat'}
+# Even --check prints added lines, including lines from protected files.
+_GIT_INSPECTIONS = {'status', 'status --short', 'status -sb', 'status --porcelain',
+                    'diff --stat', 'diff --name-only', 'diff --cached --stat'}
+_GIT = _GIT_INSPECTIONS | {'diff', 'diff --check', 'diff --cached', 'diff --staged'}
 _PYTEST = {'pytest', 'pytest -q', 'pytest -v', 'pytest -x', 'pytest tests', 'pytest -q tests'}
 _UNITTEST = {'unittest' + discovery + flag for discovery in ('', ' discover', ' discover -s tests')
              for flag in ('', ' -v', ' -q')}
@@ -168,6 +171,7 @@ def _arguments(command):
         if path.as_posix() != target:
             raise ProjectError(_INVALID)
         check_review_path(path)
+        _check_tool_write(path)
         args = ['--no-pager', '--literal-pathspecs', '-c', 'core.fsmonitor=false',
                 '-c', 'core.hooksPath=' + os.devnull, 'restore', '--worktree', '--', target]
     elif name == 'git' and tail in _GIT:
@@ -204,6 +208,28 @@ def _argv(project, name, args, pin):
     if resolved.is_relative_to(project.root) or project._in_profile(resolved):
         raise ProjectError(_INVALID)
     return [executable, *args]
+
+
+def routine_command(project, detail, *, queue=False):
+    """Match resolved argv, never the prompt, a basename or a command prefix."""
+    argv = json.loads(detail)  # require_grant already validated the wire shape.
+    args = argv[1:]
+    if not args:
+        return False
+    if args[0] == '--no-pager':
+        if not any(args == _arguments('git ' + tail)[1] for tail in _GIT_INSPECTIONS):
+            return False
+        name = 'git'
+    elif args[0] == '--check' or (queue and args[0] == QUEUE_SCRIPT):
+        try:
+            name, expected, _ = _arguments('node ' + ' '.join(args))
+        except ProjectError:
+            return False
+        if args != expected:
+            return False
+    else:
+        return False
+    return argv == _argv(project, name, args, None)
 
 
 def _environment(home, git):
@@ -250,9 +276,9 @@ def _delay(stopped, deadline):
     return min(remaining, 0.05)
 
 
-def _collect(process, stopped):
+def _collect(process, stopped, *, timeout=None, limit=_OUTPUT):
     # Keep the leader waitable until group cleanup so its PID cannot be reused.
-    deadline = monotonic() + TIMEOUT
+    deadline = monotonic() + (TIMEOUT if timeout is None else timeout)
     data = bytearray()
     with _exit_probe(process.pid) as exited, selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
@@ -264,11 +290,11 @@ def _collect(process, stopped):
                     return data
                 stopped.wait(delay)
             elif selector.select(0 if done else delay):
-                chunk = os.read(process.stdout.fileno(), _OUTPUT + 1 - len(data))
+                chunk = os.read(process.stdout.fileno(), limit + 1 - len(data))
                 if not chunk:
                     selector.unregister(process.stdout)
                 data.extend(chunk)
-                if len(data) > _OUTPUT:
+                if len(data) > limit:
                     raise ProjectError(_WITHHELD)
             elif done:
                 # A descendant still owns the pipe. Never offer a partial result.
@@ -328,13 +354,15 @@ def _darwin_lone_zombie(pid):
     return list_group(pid, members, ctypes.sizeof(members)) == 1 and members[0] == pid
 
 
-def _posix(argv, fd, env, stopped):
+def _posix(argv, fd, env, stopped, **limits):
     process = None
     try:
         with _posix_cwd(fd) as cwd:
+            # Git for Windows honors this flag itself; POSIX needs a separate descriptor.
+            stderr = subprocess.DEVNULL if env.get('GIT_REDIRECT_STDERR') == 'off' else subprocess.STDOUT
             process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, shell=False, start_new_session=True, close_fds=True)
-        raw = _collect(process, stopped)
+                                       stderr=stderr, shell=False, start_new_session=True, close_fds=True)
+        raw = _collect(process, stopped, **limits)
     finally:
         # Includes inherited pipes and same-group grandchildren, even on a
         # successful exit. This cannot contain a deliberately detached job.
@@ -382,38 +410,103 @@ def _check_restore(project, target, index):
         raise ProjectError(_INDEX_ERROR)
 
 
-def _run(project, command, argv, versions, stopped, job, *, probe=False, index=None, target=None, source=None, pin=None):
+def _local_stop(stopped):
+    # The queue's is_set() can poll the journal again, invalidating the file
+    # checks we just made. Both worker stop tokens extend Event.
+    if isinstance(stopped, Event) and Event.is_set(stopped):
+        raise ProjectError('Turn stopped.')
+
+
+@contextmanager
+def _launch_folder(project, stopped, recheck):
+    # Keep the original directory pinned across the potentially blocking
+    # worker check. Re-walk the visible path after validating the inputs too.
+    with project._folder(Path()):
+        _check_stopped(stopped)
+        recheck()
+        with project._folder(Path()) as folder:
+            _local_stop(stopped)
+            yield folder
+
+
+def _matches(project, document):
+    # The full checked read precedes the fresh Stop poll. Compare the exact
+    # bytes and version after it, without repeating decoding and privacy scans.
+    path = document.path
+    current = _metadata(project, path, MAX_BYTES, with_mtime=True)
+    if current is None or current[0] != document.text.replace('\n', document.newline).encode(document.encoding):
+        return False
+    with project._folder(path.parent) as parent:
+        info = _stat(parent, path.name)
+        return info is not None and _safe(info, project.identity[0]) and _version(info) == document.version
+
+
+def _run(project, command, argv, versions, stopped, job, *, probe=None, index=None, target=None, source=None, pin=None):
     with tempfile.TemporaryDirectory(prefix='suite-command-', dir=_scratch(project)) as home:
-        env = _environment(home, command.startswith('git '))
+        name, args, _ = _arguments(command)
+        inspect = name == 'git' and command.removeprefix('git ') in _GIT_INSPECTIONS
+        env = _environment(home, name == 'git' and not inspect)
+        if inspect:
+            # Never fall back to local config, even if this exact command was reviewed.
+            with project._folder(Path()) as root:
+                meta = _stat(root, '.git')
+                if meta is None or not stat.S_ISDIR(meta.st_mode):
+                    raise ProjectError('Git inspection requires a standalone checkout with a local .git directory.')
+            view = _GitView(project, Path(home))
+            # Resolve the work tree and validated objects relative to the pinned cwd.
+            # Diagnostics may quote protected dotfiles even on a successful inspection.
+            env.update(view.env, GIT_WORK_TREE='.', GIT_OBJECT_DIRECTORY='.git/objects', GIT_REDIRECT_STDERR='off')
         if job:
             env.update(job.environment(home, argv[0], npm=command.startswith('npm ')))
-        name, args, _ = _arguments(command)
         if name == 'cargo':
             _, rustc, rustdoc = _rust_tools(Path(argv[0]).parent)
             env.update(RUSTC=str(rustc), RUSTDOC=str(rustdoc), CARGO_HOME=str(Path(home) / '.cargo'))
             if project.read(_TOOLCHAIN, missing_ok=True) != pin:
                 raise ProjectError('The Rust toolchain selection changed while awaiting approval.')
-        if index is not None:
+        snapshot = None
+        if index is not None and probe != 'live':
             # Restore from the verified snapshot, never from a live index that could
             # become a subtree between the final check and Git opening the file.
             snapshot = Path(home) / 'index'
             snapshot.write_bytes(index)
+            snapshot_version = _version(snapshot.lstat())
             env['GIT_INDEX_FILE'] = str(snapshot)
-        if _argv(project, name, args, pin) != argv or _versions(argv, command) != versions:
-            raise ProjectError('The executable changed. Check the installation.')
-        if probe:
-            argv = [*argv[:-4], 'ls-files', '--stage', '-z', '--', argv[-1]]
-        elif target is not None:
+
+        def check_executable():
+            if _argv(project, name, args, pin) != argv or _versions(argv, command) != versions:
+                raise ProjectError('The executable changed. Check the installation.')
+
+        check_executable()
+        launch = [*argv[:-4], 'ls-files', '--stage', '-z', '--', argv[-1]] if probe else argv
+        if target is not None:
             _check_restore(project, target, index)
         if source is not None and project.read(source.path) != source:
             raise ProjectError('The script or manifest changed while awaiting approval. Review it again.')
-        with project._folder(Path()) as folder:
-            if stopped.is_set():
-                raise ProjectError('Turn stopped.')
+
+        def recheck():
+            if inspect:
+                view.check()
+                _objects(project)  # Git will still open the live object store.
+            check_executable()
+            if name == 'cargo' and project.read(_TOOLCHAIN, missing_ok=True) != pin:
+                raise ProjectError('The Rust toolchain selection changed while awaiting approval.')
+            if target is not None:
+                if index != _index(project) or (snapshot is not None and _version(snapshot.lstat()) != snapshot_version):
+                    raise ProjectError(_INDEX_ERROR)
+                if not _matches(project, target):
+                    raise ProjectError('File changed while awaiting permission. Check the file again.')
+            if source is not None and not _matches(project, source):
+                raise ProjectError('The script or manifest changed while awaiting approval. Review it again.')
+
+        with _launch_folder(project, stopped, recheck) as folder:
             if job:
-                code, raw = job.run(argv, folder.path, env, stopped)
+                code, raw = job.run(launch, folder.path, env, stopped, recheck)
             else:
-                code, raw = _posix(argv, folder.fd, env, stopped)
+                code, raw = _posix(launch, folder.fd, env, stopped)
+        if inspect:
+            if code:
+                raise ProjectError('Git inspection failed. Output withheld.')
+            view.check()
     try:
         text = raw.decode('utf-8')
         return code, text.replace('\r\n', '\n') if job else text
@@ -451,9 +544,10 @@ def run(project, command, ask, stopped, *, consent_read):
             # Even a literal pathspec matches descendants. Compare the complete
             # stage-zero record (including the OID) in the approved and live indexes.
             expected = None
-            for snapshot in (index, None):
+            for probe in ('snapshot', 'live'):
                 with _job(project) as check:
-                    code, entry = _run(project, command, argv, versions, stopped, check, probe=True, index=snapshot)
+                    code, entry = _run(project, command, argv, versions, stopped, check,
+                                       probe=probe, index=index, target=target)
                 if (code or not re.fullmatch(r'100(?:644|755) [0-9a-f]{40}(?:[0-9a-f]{24})? 0\t'
                                              + re.escape(argv[-1]) + '\0', entry)
                         or expected is not None and entry != expected):

@@ -141,16 +141,17 @@ class Chains:
         return run
 
     def _confirm_start(self, store, provider, model, steps):
-        scope = ('Use this project’s scripts/chain/queue.mjs (--list and --next). Its output supplies up to '
+        scope = ('Run this project’s scripts/chain/queue.mjs (--list, --next and --ready). Its output supplies up to '
                  '32 assignments, starting with the first ungated one, including a blocked assignment. '
-                 'Only approve if you trust this queue. Suite never runs the legacy driver or writes gate '
-                 'receipts. Verify each handoff with the project gate separately.' if steps is None else
+                 'Only approve if you trust the selector. Suite asks separately before running the full gate '
+                 '(scripts/gate.sh) and checks for exactly one new receipt. No legacy dispatcher.' if steps is None else
                  '\n\n'.join(f'{i}. {step}' for i, step in enumerate(steps, 1)))
         description = (f'Folder: {store.project.root}\nProfile: {home.current_profile()}\n'
                        f'Model for all stages: {provider} · {model}\n\n'
                        'Start separate, billable Agent sessions in order. Each can read and share non-private '
-                       'project files and receives the previous handoff, not your chat. Edits, commands and output '
-                       'use this window’s approval settings. Project code is not sandboxed.\n\n'
+                       'project files and receives the previous handoff, not your chat. Project access allows '
+                       'file changes and sharing checked output automatically. Executing project code is not '
+                       'sandboxed and uses your desktop permissions.\n\n'
                        'Workers continue after you switch projects or close Suite, but cannot get new write or '
                        'command approvals then. Use Workers to stop. Stage labels and reports are kept in this '
                        'profile even for temporary workspaces.\n\n' + scope)
@@ -185,11 +186,14 @@ class Chains:
                         if not line.endswith(b'\n'):
                             break
                         kind, summary, detail = json.loads(line)
-                        if kind not in ('edit', 'terminal', 'output') or not all(
+                        if kind not in ('edit', 'terminal', 'output', 'gate') or not all(
                                 isinstance(item, str) for item in (kind, summary, detail)):
                             break
+                        # Only the host knows this is a reviewed queue launch.
+                        # The child also pins its selector throughout the run.
+                        options = {'queue': True} if steps is None and kind == 'terminal' else {}
                         allowed = self.store is store and self.approve(
-                            store.project, 'Worker ' + run[:8], provider, model, kind, summary, detail)
+                            store.project, 'Worker ' + run[:8], provider, model, kind, summary, detail, **options)
                         child.stdin.write(b'yes\n' if allowed is True and self.store is store else b'no\n')
                         child.stdin.flush()
             except Exception:

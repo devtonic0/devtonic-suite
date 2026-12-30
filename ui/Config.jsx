@@ -14,6 +14,7 @@ const labels = {
   'display.show_cost': 'Cost per turn', 'display.skin': 'Accent palette',
   'display.busy_input_mode': 'Enter during a turn', 'suite.show_stats': 'Token count and elapsed time',
   'compression.enabled': 'Context compression', 'compression.threshold': 'Compression threshold',
+  'suite.review_tools': 'Review routine tools',
   'suite.env_prompts': 'Prompt for missing variables', 'suite.env_target': 'Project environment file',
 };
 const hints = {
@@ -22,6 +23,7 @@ const hints = {
   'display.streaming': 'Show incoming character counts. Only checked final text goes into Chat.',
   'display.show_cost': 'Agent estimate, not a charge. Unpriced turns stay unknown.',
   'compression.threshold': 'Fraction of the context window. Agent enforces a 0.75 minimum below 512K.',
+  'suite.review_tools': 'Ask first for project reads, edits, inspections and checked output. Saved rules and Full access still apply.',
   'suite.env_prompts': 'Opens a masked field in Suite. No value is sent to a model.',
   'display.busy_input_mode': 'Interrupt stops the current turn before sending the next one.',
 };
@@ -177,7 +179,7 @@ export default function Config() {
     <div className="cfg-content" key={page}>
       {page === 'chat' && <section className="cfg-section"><h3>Chat · {state.chat.model || 'No model selected'}</h3>
         <p>Connections: {connections.join(', ') || 'None'}. Access is checked before sending.</p>
-        <p>Project tools: {accessLabel(!!state.chat.projectTools, access)}. Manage permissions in Settings.</p>
+        <p>Project tools: {accessLabel(!!state.chat.projectTools, access, state.config?.['suite.review_tools'])}. Manage permissions in Settings.</p>
       </section>}
       {page === 'auto' && <Routing data={data} change={change} disabled={saving}/>}
       {page === 'persona' && <Persona data={data} change={change} setValue={setValue} disabled={saving}/>}

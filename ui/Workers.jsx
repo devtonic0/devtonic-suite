@@ -44,6 +44,7 @@ function Launch({ busy, error }) {
   const reason = error || (busy ? 'One chain can run at a time in this project.'
     : chat.busy || chat.pending.length || review.locked ? 'Finish the current chat queue or review first.'
     : !chat.projectTools ? 'Enable project tools in Chat first.'
+    : [provider, model].some(value => value?.toLowerCase() === 'auto') ? 'Choose a specific model in Chat to start a chain.'
     : chat.missing || !provider || !model ? 'Set up a chat model first.' : '');
   const disabled = !!reason || pending;
   const chatName = chat.chats.find(c => c.id === id)?.name;
@@ -73,7 +74,7 @@ function Launch({ busy, error }) {
     {reason && <p className="chain-warning" role={error ? 'alert' : undefined}>{reason}</p>}
     <div className="chain-source">
       <h3>Saved project queue</h3>
-      <p>Use <code>scripts/chain/queue.mjs</code> from the first ungated assignment. You verify each handoff outside Suite. No legacy dispatcher.</p>
+      <p>Start at the first unverified stage in <code>scripts/chain/queue.mjs</code>, even if blocked. Suite asks before running a full gate on this computer. Only a verified receipt unlocks the next stage.</p>
       <button key={'queue-' + scope} className="tb-btn" data-action="review-queue" disabled={disabled}
         onClick={() => reviewChain(true)}><Workflow size={14} /> Review saved queue</button>
     </div>

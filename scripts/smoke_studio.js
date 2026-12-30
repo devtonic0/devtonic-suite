@@ -49,7 +49,8 @@
     action('save').click();
     await wait('setup complete', () => !q('.setup-tour[open]') && q('.chat-model')?.textContent.includes('suite-loopback'));
     const access = () => q('.suite-chat .chat-status [aria-label="Project tools"]');
-    await wait('approval mode by default', () => access()?.getAttribute('aria-pressed') === 'true');
+    await wait('project access by default', () => access()?.getAttribute('aria-pressed') === 'true'
+      && access().textContent.includes('Project access'));
     const status = q('.suite-chat .chat-status').getBoundingClientRect();
     const divider = getComputedStyle(q('.suite-chat .chat-status'));
     const caption = getComputedStyle(q('.studio'), '::before');
@@ -137,7 +138,7 @@
     q('[aria-label="Close model selector"]').click();
     panel('settings');
     await wait('profile list', () => q('[aria-label="Devtonic profile"]')?.value === 'default');
-    await wait('permissions default to asking', () => q('.danger-card [role="switch"][aria-checked="false"]')
+    await wait('routine access without Full access', () => q('.danger-card [role="switch"][aria-checked="false"]')
       && q('[aria-label="Agent permissions"]')?.textContent.includes('Always allow')
       && q('[aria-label="Link a phone"] button')?.textContent === 'Link a phone');
     const permissions = q('[aria-label="Agent permissions"]');
@@ -262,6 +263,8 @@
     const effort = () => q('.composer select[aria-label="Reasoning effort"]');
     const cfg = s => q('.suite-config ' + s);
     const effortSaved = value => effort()?.offsetWidth && !effort().disabled && effort().value === value
+      && effort().title === 'Effort' && effort().selectedOptions[0]?.textContent === (value || 'Default')
+      && !q('.composer .effort-picker span')
       && cfg('[aria-label="Reasoning effort"]')?.value === value && cfg('[data-action="save-config"]')?.textContent === 'Saved';
     await wait('default reasoning effort', () => effortSaved('') && effort().querySelector('option[value="high"]'));
     for (const value of ['high', '']) {
@@ -410,12 +413,24 @@
     switchTo(1);
     await wait('separate project permissions', () => access()?.getAttribute('aria-pressed') === 'true');
     for (const [text, result] of [['Update the greeting.', 'Greeting updated.'], ['Read again.', 'Read declined.']]) {
+      if (text === 'Read again.') {
+        panel('config');
+        await wait('routine access setting', () => cfg('[data-section="chat"]'));
+        cfg('[data-section="chat"]').click();
+        const review = () => cfg('[aria-label="Review routine tools"]');
+        await wait('routine access on', () => review()?.getAttribute('aria-checked') === 'false');
+        review().click();
+        await wait('save strict mode', () => cfg('[data-action="save-config"]:enabled'));
+        cfg('[data-action="save-config"]').click();
+        await wait('strict mode saved', () => access()?.textContent.includes('Ask first'));
+        panel('code');
+      }
       input(q('.chat-input'), text);
       await wait('project request', () => q('.composer .send-btn:enabled'));
       q('.composer .send-btn').click();
       await wait(result, () => q('.chat-scroll').textContent.includes(result) && q('.session-select:enabled'));
     }
-    await wait('reload approved change', () => q('.cm-content')?.textContent.includes('Welcome'));
+    await wait('reload automatic change', () => q('.cm-content')?.textContent.includes('Welcome'));
     switchTo(0);
     await wait('original chat only', () => access()?.getAttribute('aria-pressed') === 'false'
       && q('.chat-scroll').textContent.includes('Cobalt.') && !q('.chat-scroll').textContent.includes('Greeting updated.'));

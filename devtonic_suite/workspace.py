@@ -44,6 +44,7 @@ class Workspace:
         self.gated_worker = False
         self.worker_stage_id = None
         self.worker_check = None
+        self.worker_preflight = None
         self.project_access = False
         self.phone_turn = False
         self.phone_work = False
@@ -343,6 +344,14 @@ class Workspace:
                                    launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 session.configure(options, self.plan)
+            # Recheck the worker after potentially slow route and session setup.
+            # Only this local check can produce a public refusal, never the provider.
+            if self.worker_preflight is not None and not self._stop.is_set():
+                try:
+                    self.worker_preflight()
+                except ProjectError as error:
+                    result = ('worker_blocked', str(error))
+                    return
             if not self._stop.is_set():
                 self._asking.set()
                 text = self._run_turn(session, prompt)

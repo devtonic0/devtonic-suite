@@ -163,7 +163,7 @@ class WindowsJob:
         _verify(pins)
         commands._local_stop(stopped)
 
-    def run(self, argv, cwd, env, stopped, recheck):
+    def run(self, argv, cwd, env, stopped, recheck, **limits):
         # Popen discards the primary thread handle. Keep it until assignment;
         # the child cannot execute a single instruction outside this job.
         api = self.api
@@ -209,12 +209,12 @@ class WindowsJob:
                 self._check_launch(pins, stopped, recheck)
                 if self.kernel.ResumeThread(thread) != 1:
                     raise ProjectError(_UNAVAILABLE)
-                return self._collect(process, reader, stopped)
+                return self._collect(process, reader, stopped, **limits)
             finally:
                 self.close()  # Even on normal exit, kill any surviving descendants.
                 api.WaitForSingleObject(process, 2000)
 
-    def _collect(self, process, reader, stopped):
+    def _collect(self, process, reader, stopped, *, limit=commands._OUTPUT):
         api = self.api
         deadline = monotonic() + commands.TIMEOUT
         data = bytearray()
@@ -231,8 +231,8 @@ class WindowsJob:
                     eof = True
                 else:
                     if available:
-                        if len(data) + available > commands._OUTPUT:
-                            raise ProjectError(commands._WITHHELD)
+                        if len(data) + available > limit:
+                            raise commands._overflow(limit)
                         data.extend(api.ReadFile(reader, available)[0])
                         continue
                     if done:  # A descendant still holds the pipe. Never share partial output.

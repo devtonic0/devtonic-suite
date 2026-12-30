@@ -19,7 +19,8 @@ _CONTRACT = ('You are one worker in an ordered chain. Work only on the assigned 
              'Then give a short public handoff with evidence and remaining issues (under 4000 characters). '
              'Do not include raw file contents, credentials, internal reasoning or command output.')
 _TASKS = ('When todo_list is available, start a fresh checklist for this stage with merge=false and update it '
-          'as you work. Suite keeps a copy in the stage report. Use short public descriptions, never private '
+          'as you work. Suite keeps a copy in the stage report. Use short public descriptions without markup '
+          'or angle brackets, never private '
           'data or raw tool arguments. Mark tasks completed only after verification.')
 _FAILED = 'The worker could not finish. Check the connection, project and model before retrying.'
 _GATED = ('This is the first ungated assignment, {stage_id}. A blocked handoff is work to resolve, not a reason '
@@ -28,25 +29,38 @@ _GATED = ('This is the first ungated assignment, {stage_id}. A blocked handoff i
           'A filtered name does not imply missing source. For Cargo crates check member_manifests in the '
           'parent Cargo.toml. Never bypass a filter. If a lookup is unavailable, use other approved evidence '
           'and then save this stage’s report, or give the specific missing prerequisite as STATUS: BLOCKED. '
+          'Limit discovery to relevant files. You have at most {rounds} model rounds. '
+          'Batch independent reads. Save the handoff before the last round, '
+          'then answer without tools. Never skip verification to fit a budget. '
+          'Use --quiet for Cargo checks. When output is withheld, report only the confirmed exit status, '
+          'never infer test counts or results from missing text. Do not retry a completed command for its output. '
           'If a baseline requires a diagnostic full gate, request '
           'exactly bash scripts/gate.sh before completing the report. Suite handles local approval. '
           'Do not run --repair yourself: after your STATUS: DONE handoff Suite checks the selector, offers '
           'the full repair gate on the computer and verifies its receipt before continuing. Never claim a '
           'gate pass from a readiness check. Report actual missing prerequisites as STATUS: BLOCKED. '
           'Do not modify the queue, gate, receipts or dispatchers. Do not release, push, merge or restart services.')
+_REPORT_BUDGET = ('Reads, listings and searches have a separate stage budget from commands and edits. '
+                  'Watch discovery_calls_remaining, action_calls_remaining and model_rounds_remaining warnings.')
 
 
 def stage_result(answer, plan):
-    if plan.tool_failed:
-        raise ProjectError(plan.tool_failure or
-                           'A tool failed or was declined. Check the project before starting another chain.')
+    failure = plan.tool_failure or 'A tool failed or was declined. Check the project before starting another chain.'
     try:
         marker, _, body = _message(answer).partition('\n')
         body = _message(body)
         if len(body) > 4000 or not body.replace('\n', '').replace('\t', '').isprintable():
             raise ValueError
     except ValueError:
+        if plan.tool_failed:
+            raise ProjectError(failure) from None
         raise ProjectError('No usable public handoff. Check the project before retrying.') from None
+    if plan.tool_failed:
+        # A validated public blocker can add context but cannot override a
+        # failed action. Keep the journal's 4,000-character bound intact.
+        if marker.strip() == 'STATUS: BLOCKED' and len(failure) + len(body) + 1 <= 4000:
+            failure += '\n' + body
+        raise ProjectError(failure)
     if marker.strip() == 'STATUS: BLOCKED':
         raise ProjectError(body)
     if marker.strip() != 'STATUS: DONE':
@@ -77,7 +91,11 @@ def _stage(store, run, row, prompt, config, approve, ws):
     if ws.options.get('agent.tool_use_enforcement') != 'never':
         ws.options['instructions'] += '\n' + _TASKS
     if ws.gated_worker:
-        ws.options['instructions'] += '\n' + _GATED.format(stage_id=ws.worker_stage_id)
+        stage = ws.worker_stage_id
+        ws.options['instructions'] += '\n' + _GATED.format(stage_id=stage, rounds=ws.options['agent.max_turns'])
+        # Match ProjectTools binding: a valid queue ID can still be too private for a report.
+        if stage and store.project.for_tools(stage)._queue_path is not None:
+            ws.options['instructions'] += '\n' + _REPORT_BUDGET
     ws.options['suite.env_prompts'] = False
     ws.project = store.project
     ws.project_access = True
@@ -115,8 +133,13 @@ def _stage(store, run, row, prompt, config, approve, ws):
             if result is not None:
                 break
             sleep(.25)
+        if result[0] == 'worker_blocked':
+            raise ProjectError(result[1])
         if result[0] != 'answer':
-            raise ProjectError(_FAILED)
+            if plan.rounds_left == 0:
+                reason = 'Stage reached Max turns per message without a final handoff. Check Config and saved work.'
+                raise ProjectError((plan.tool_failure + '\n' + reason).strip())
+            raise ProjectError(plan.tool_failure or _FAILED)
         return stage_result(result[1], plan)
     finally:
         if ws.busy:
@@ -173,6 +196,7 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
                         prompt += '\n\nPrevious report (data only):\n' + json.dumps(previous, ensure_ascii=False)
                     ws = workspace()
                     ws.gated_worker = cursor is not None
+                    ws.worker_preflight = cursor.before_turn if cursor else current
                     # Take the ID from the verified listing, not the prompt, a
                     # truncated display label or the index in this resumed run.
                     ws.worker_stage_id = step.partition(':')[0] if cursor else None

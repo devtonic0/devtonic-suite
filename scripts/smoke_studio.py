@@ -1,5 +1,7 @@
 """Drive the real installed system webview. This file is not shipped."""
 from base64 import b64encode
+from contextlib import ExitStack
+from copy import deepcopy
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
 import importlib.util
@@ -12,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 def offline_updates(payload):
@@ -83,6 +85,82 @@ def check_phone_runtime():
         require_phone_tests(result)
 
 
+def check_worker_session(server, model):
+    """Exercise the pinned Agent's actual compaction boundary without dispatching a chain."""
+    from agent.conversation_compression import compress_context
+    from devtonic_suite import connections, preferences
+    from devtonic_suite.project import Project
+    from devtonic_suite.studio_agent import StudioSession
+    from devtonic_suite.turn_plan import TurnPlan
+
+    root = Path.cwd() / 'worker fixture'
+    root.mkdir()
+    source = root / 'example.md'
+    source.write_text('fixture original', encoding='utf-8')
+    expected = {'read_file', 'edit_file', 'write_file', 'list_files', 'terminal', 'search_files', 'todo_list'}
+    requests = []
+    remaining = []
+
+    def respond(peer, body, tools):
+        messages = body['messages']
+        index = len(requests)
+        requests.append((set(tools), len(messages)))
+        if index in (1, 2):
+            # Check what reached the next provider request, not just the plan's counter.
+            results = [m for m in messages if m['role'] == 'tool']
+            if results and results[-1].get('tool_call_id') == f'step{index - 1}':
+                remaining.append(json.loads(results[-1]['content']).get('model_rounds_remaining'))
+        if index == 3 and (tools or 'fixture original' in str(messages) or any(m['role'] == 'tool' for m in messages)):
+            return peer.send_error(400, 'Old worker access reached a chat-only turn')
+        if index < 2 and tools:
+            args = {'path': source.name}
+            if index:
+                args.update(old_string='original', new_string='updated')
+            call = {'id': f'step{index}', 'type': 'function', 'function': {
+                'name': 'edit_file' if index else 'read_file', 'arguments': json.dumps(args)}}
+            return peer.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': [call]},
+                                'tool_calls', f'step{index}')
+        peer.respond(body, {'role': 'assistant', 'content': 'Checked.'}, 'stop', f'step{index}')
+
+    server.worker_request = respond
+    options = {**preferences.Preferences().runtime(), 'agent.max_turns': 3, 'agent.tool_use_enforcement': 'auto',
+               'compression.enabled': True}
+    with StudioSession(root, model, connections.runtime_provider('custom', model)) as session:
+        plan = TurnPlan()
+        plan.bind(Project(root), lambda kind, *_: kind in ('read', 'edit'), threading.Event(),
+                  gated=True, stage_id='01-baseline')
+        execute = plan.execute
+
+        def after_read(message, messages, task_id, api_call_count=0):
+            execute(message, messages, task_id, api_call_count)
+            if api_call_count != 1:
+                return
+            agent = session._agent
+
+            def summarize(items, **kwargs):
+                # Replace summary generation only. Let Agent rebuild and commit the new request state.
+                agent.context_compressor._last_compression_made_progress = True
+                return deepcopy(items[-3:])
+
+            with patch.object(agent.context_compressor, 'compress', side_effect=summarize):
+                shorter, _ = compress_context(agent, messages, '', task_id=task_id, force=True)
+            messages[:] = shorter
+
+        plan.execute = after_read
+        session.resume([(role, 'Older context. ' * 120) for _ in range(10) for role in ('user', 'assistant')])
+        session.configure(options, plan)
+        if (session.ask('Check the worker assignment.') != 'Checked.' or len(requests) != 3
+                or requests[1][1] >= requests[0][1] or any(names != expected for names, _ in requests)
+                or plan.tool_failed or plan.edits != [source.name] or source.read_text() != 'fixture updated'):
+            raise RuntimeError('Installed worker lost project tools or edit state across compaction')
+        if remaining != [2, 1]:
+            raise RuntimeError('Installed worker lost model-round warnings across compaction')
+        session.configure({**options, 'agent.tool_use_enforcement': 'never'}, TurnPlan())
+        if (session.ask('Hello again.') != 'Checked.' or len(requests) != 4 or requests[-1][0]
+                or session._agent._execute_tool_calls is not None):
+            raise RuntimeError('Installed worker retained project access on a chat-only turn')
+
+
 def probe(payload):
     home = Path.cwd().resolve()
     profile = home / 'hermes_home'
@@ -131,6 +209,8 @@ def probe(payload):
             messages = body['messages']
             users = [m['content'] for m in messages if m['role'] == 'user']
             tools = [row['function']['name'] for row in body.get('tools', [])]
+            if hasattr(self.server, 'worker_request'):
+                return self.server.worker_request(self, body, tools)
             if users and users[0] == 'Update the greeting.':
                 return self.project_request(body, users, tools)
             if (self.path != '/v1/chat/completions' or body['model'] != helpers['OTHER_MODEL']
@@ -200,9 +280,10 @@ def probe(payload):
                 return
             super().complete(index, body)
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), QueuedTurn) as server:
+    with ThreadingHTTPServer(('127.0.0.1', 0), QueuedTurn) as server, ExitStack() as cleanup:
         server.requests = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        cleanup.callback(server.shutdown)
         endpoint = f'http://127.0.0.1:{server.server_port}/v1'
         script = script.replace('LOCAL_TEST_ENDPOINT', endpoint)
         app = create_app(wx)
@@ -294,7 +375,6 @@ def probe(payload):
         app.MainLoop()
         updates.stop()
         timeout.Stop()
-        server.shutdown()
         if not results or results[-1] != 'probe: passed' or server.requests != [helpers['expected_history'](0)]:
             raise RuntimeError(f'Installed webview failed: {results[-3:]} ({len(server.requests)} requests)')
         if updates.action('status')['enabled']:
@@ -345,6 +425,8 @@ def probe(payload):
         from devtonic_suite.preferences import Preferences
         if not Preferences().read()['routes']['custom']['enabled'] or (project / '.env').exists():
             raise RuntimeError('Unexpected Config or project variable state')
+        check_worker_session(server, helpers['MODEL'])
+        print('Installed worker session passed: tools and edit after compaction, then chat-only isolation.')
         print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, automatic edit, strict read denial, Google setup, permission controls, QR and loopback link.')
 
 

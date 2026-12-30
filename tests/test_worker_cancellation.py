@@ -24,6 +24,7 @@ class WorkerCancellationTests(unittest.TestCase):
         home.initialize()
         root = user / 'Fixture'
         root.mkdir()
+        (root / 'scripts').mkdir()  # Gate preflight checks for a devnet launcher.
         self.project = Project(root)
         self.window = WorkerStore(self.project)
         self.run = self.window.reserve('custom', 'demo', ['Read the project queue'])

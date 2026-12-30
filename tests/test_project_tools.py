@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from devtonic_suite import project, project_tools
 
@@ -102,6 +102,10 @@ class ProjectToolsTests(unittest.TestCase):
     def test_valid_private_stage_binds_without_a_handoff_exception(self):
         from devtonic_suite.turn_plan import TurnPlan
 
+        # TurnPlan now checks the Agent sharing boundary before remembering a read.
+        self.enterContext(patch.dict('sys.modules', {
+            'agent.redact': Mock(redact_sensitive_text=lambda text, **kwargs: text),
+        }))
         folder = self.root / 'docs/chain/status'
         folder.mkdir(parents=True)
         for stage in ('01-auth', '02-wallet'):
@@ -230,6 +234,74 @@ class ProjectToolsTests(unittest.TestCase):
         self.assertIn('error', self.call('write_file', path='src/new', content=fixture))
         self.assertEqual(self.kinds, ['read'])
         self.assertNotIn(fixture, str(self.requests))
+
+    def test_package_like_names_stay_local_not_in_tools_or_command_arguments(self):
+        for index, prefix in enumerate(('pypi-', 'npm_', 'ｐｙｐｉ－', 'ｎｐｍ＿')):
+            with self.subTest(index=index):
+                name = prefix + 'a' * 16 + '.js'
+                path = 'src/' + name
+                (self.src / name).write_bytes(b'local example')
+                self.assertTrue((name, False) in self.project.listing('src')[0])
+                self.assertEqual(self.project.read(path).text, 'local example')
+                self.assertFalse(name in str(self.call('list_files', path='src')))
+                self.assertFalse(self.call('search_files', names=True, query='.js')['hits'])
+                self.assertFalse(self.call('search_files', query='local example')['hits'])
+                self.assertFalse(self.call('read_file', path=path)['ok'])
+                self.assertFalse(self.call('write_file', path=path + '.txt', content='example')['ok'])
+                with patch('devtonic_suite.project_command.run', return_value=(0, 'ok')) as run:
+                    self.assertFalse(self.call('terminal', command='node --check ' + path)['ok'])
+                    run.assert_not_called()
+                self.assertFalse(name in str(self.requests))
+                self.assertEqual(self.kinds, ['read'])
+
+    def test_tool_package_filter_covers_whole_files_queries_splices_and_output(self):
+        for index, prefix in enumerate(('pypi-', 'npm_', r'\x70ypi-', 'ｎｐｍ＿')):
+            with self.subTest(index=index):
+                marker = prefix + 'a' * 16
+                self.file.write_text('match me\n' + marker, encoding='utf-8')
+                self.assertFalse(self.call('read_file', path='src/app.py', limit=1)['ok'])
+                self.assertFalse(self.call('search_files', query=marker)['ok'])
+                self.assertFalse(self.call('search_files', query='match me')['hits'])
+                self.assertFalse(self.call('search_files', names=True, query='app.py')['hits'])
+                self.assertFalse(self.call('write_file', path='src/new', content=marker)['ok'])
+                self.file.write_text(prefix + 'replace', encoding='utf-8')
+                self.assertTrue(self.call('read_file', path='src/app.py')['ok'])
+                self.assertFalse(self.call('edit_file', path='src/app.py', old_string='replace',
+                                           new_string='a' * 16)['ok'])
+                self.assertEqual(self.file.read_text(encoding='utf-8'), prefix + 'replace')
+                with patch('devtonic_suite.project_command.run', return_value=(0, marker)):
+                    reply = self.call('terminal', command='npm test')
+                self.assertFalse(reply['ok'])
+                self.assertFalse(marker in str((reply, self.requests)))
+                # A tool binding must not tighten the local editor's policy.
+                self.file.write_text('public project: ' + marker, encoding='utf-8')
+                try:
+                    self.assertTrue(self.project.read('src/app.py').text.endswith(marker))
+                except project.ProjectError:
+                    self.fail('A package-like project name was rejected as local text')
+        self.assertFalse((self.src / 'new').exists())
+        self.assertEqual(self.kinds, ['read'])
+
+    def test_package_filtered_script_stays_out_of_command_approval(self):
+        (self.src / 'check.js').write_text('// ' + r'np\x6d_' + 'x' * 20, encoding='utf-8')
+        with patch('devtonic_suite.project_command._argv', side_effect=AssertionError) as resolve:
+            reply = self.call('terminal', command='node --check src/check.js')
+        self.assertIn('private data', reply['error'])
+        resolve.assert_not_called()
+        self.assertEqual(self.kinds, ['read'])
+
+    def test_package_like_stage_does_not_bind_a_private_handoff(self):
+        self.tools = project_tools.ProjectTools(self.project, Mock(return_value=True), self.stopped,
+                                               gated=True, stage_id='01-pypi-' + 'a' * 16)
+        self.assertFalse(self.tools.handoff)
+        self.assertNotIn('lookup_unavailable', self.call('read_file', path='token.js'))
+
+    def test_ordinary_command_cannot_fall_back_to_exit_only(self):
+        with patch('devtonic_suite.project_command.run', return_value=(0, None)):
+            reply = self.call('terminal', command='npm test')
+        self.assertFalse(reply['ok'])
+        self.assertNotIn('exit_code', reply)
+        self.assertFalse(self.requests)
 
     def test_overlapping_literal_matches_are_not_unique(self):
         self.file.write_bytes(b'aaaa')

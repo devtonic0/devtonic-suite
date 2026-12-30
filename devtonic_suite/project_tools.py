@@ -1,5 +1,6 @@
 """One ordinary chat turn's project permissions. No renderer, history or Agent imports."""
 from difflib import unified_diff
+from hashlib import sha256
 from pathlib import Path
 import re
 import stat
@@ -7,8 +8,8 @@ import sys
 from threading import Event, Lock
 import tomllib
 
-from .project import (MAX_BYTES, Project, ProjectError, _LIMIT, _UNAVAILABLE, _UNSAFE, _allowed,
-                      _check_tool_write, _queue_source_name, _relative, _safe, check_private_text)
+from .project import (MAX_BYTES, FilteredField, Project, ProjectError, _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
+                      _UNSAFE, _allowed, _check_tool_write, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
 from .search import search
 from .studio_files import _path
@@ -22,7 +23,8 @@ _LOOKUP_HINT = ('No content shared. A filtered lookup is not evidence that a fil
                 'Otherwise save the assigned report after checking the available evidence.')
 _PAGE = 32 * 1024
 _LINES = 1500
-_PACKAGE_TOKEN = re.compile(r'npm_[a-z0-9]{16,}|pypi-[\w-]{16,}', re.I)
+MAX_ACTIONS = 100
+MAX_DISCOVERY = 256
 
 
 def _schema(name, description, required, **fields):
@@ -76,9 +78,12 @@ def _validate(name, args):
 def _checked_path(name, *, project=None):
     # Only direct file operations may use a stage's exact handoff path.
     # Search and directory listings always use the ordinary name policy.
-    path = project.relative(_path(name)) if project is not None else _relative(_path(name))
-    check_review_path(path)
+    # Check the entire name before a filtered component can turn the request
+    # into an inconclusive source lookup.
+    name = _path(name)
     _plain(name)
+    path = project.relative(name) if project is not None else _relative(name)
+    check_review_path(path)
     return path
 
 
@@ -98,9 +103,7 @@ def _plain(text, *, from_project=False):
             or text.startswith('%PDF-') or len(text.encode()) > MAX_BYTES):
         raise ProjectError('Use plain UTF-8 with LF and no hidden characters, up to 256 KiB.')
     if not from_project:
-        check_private_text(text)
-    if _PACKAGE_TOKEN.search(text):
-        raise ProjectError('This looks like private data. Use a separate secure editor.')
+        check_private_text(text, for_tools=True)
 
 
 def _diff(path, before, text):
@@ -119,6 +122,13 @@ def _diff(path, before, text):
     return diff or f'--- /dev/null\n+++ b/{path}\n(new empty file)'
 
 
+def _snapshot(document):
+    # Retain evidence for every approved read in the turn without keeping
+    # hundreds of source buffers. Edits re-open the file and use that document
+    # for the exact diff and Project.save's own publication-time checks.
+    return document.version, document.encoding, document.newline, sha256(document.text.encode()).digest()
+
+
 def _member_manifests(project, document):
     """Check names from the manifest the model just read, never crate contents."""
     try:
@@ -130,6 +140,7 @@ def _member_manifests(project, document):
     result = {}
     for name in members:
         if (not isinstance(name, str) or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}', name)
+                or _PACKAGE_TOKEN.search(name)
                 or not _allowed(re.sub(r'(?i)-token(?=-|$)', '-crate', name))):
             continue
         try:
@@ -179,17 +190,17 @@ class _Files:
 
 
 class ProjectTools:
-    def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None):
+    def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None):
+        project = project.for_tools(stage_id if gated else None)
         self.handoff = None
-        if gated and stage_id:
-            project = project.for_handoff(stage_id, optional=True)
-            if project._queue_path is not None:
-                self.handoff = project._queue_path.as_posix()
+        if gated and stage_id and project._queue_path is not None:
+            self.handoff = project._queue_path.as_posix()
         self.project = project
         self._gated = gated
         self._stage_id = stage_id
         self._files = _Files(project)
         self._approve = approve
+        self._check_share = check_share
         self._stopped = stopped
         self._lock = Lock()
         self._command_idle = Event()
@@ -258,7 +269,18 @@ class ProjectTools:
                 if name == 'read_file':
                     path = _checked_path(args['path'], project=self.project)
                     self._consent()
-                    return self._read(path, args.get('offset', 1), args.get('limit', _LINES))
+                    try:
+                        return self._read(path, args.get('offset', 1), args.get('limit', _LINES))
+                    except FilteredField:
+                        # No page, snippet or edit snapshot. Only a source read
+                        # can be inconclusive, never the required handoff itself.
+                        # Deny aliases by the portable review key (NFKC + casefold).
+                        # The canonical lower-case ASCII save path remains exact.
+                        if (not self.handoff or check_review_path(path) == self.handoff
+                                or not _source_lookup(args['path'])):
+                            raise
+                        return {'ok': False, 'error': 'Source withheld by the private data filter.',
+                                'lookup_unavailable': True, 'hint': _LOOKUP_HINT}
                 value = args.get('path', '')
                 directory = Path() if value in ('', '.') else _checked_path(value)
                 self._consent()
@@ -294,25 +316,29 @@ class ProjectTools:
             end += 1
         if start == end and lines:
             raise ProjectError('Line too long to share (32 KiB maximum).')
-        self._remember(document)
         result = {'path': path.as_posix(), 'content': ''.join(lines[start:end]),
                   'next_offset': end + 1 if end < len(lines) else None}
         if path.name == 'Cargo.toml' and not start and end == len(lines):
             if members := _member_manifests(self.project, document):
                 result['member_manifests'] = members
+        # A page rejected at the Agent boundary is not a successful read.
+        if self._check_share:
+            self._check_share(result)
+        self._remember(document)
         return result
 
     def _remember(self, document):
-        if document.path not in self._documents and len(self._documents) >= 16:
+        limit = MAX_DISCOVERY + MAX_ACTIONS if self.handoff else MAX_ACTIONS
+        if document.path not in self._documents and len(self._documents) >= limit:
             self._documents.pop(next(iter(self._documents)))
-        self._documents[document.path] = document
+        self._documents[document.path] = _snapshot(document)
 
     def _edit(self, path, *, content=None, old_string=None, new_string=None):
-        before = self._documents.get(path)
         with self.project._folder(path.parent) as folder:
             parent = folder.stat('.')
-            current = self.project.read(path, missing_ok=True)
-        if current != before or before is None and old_string is not None:
+            before = self.project.read(path, missing_ok=True)
+        current = _snapshot(before) if before else None
+        if current != self._documents.get(path) or before is None and old_string is not None:
             raise ProjectError('Read the current file with read_file before editing it.')
         if old_string is not None:
             pos = before.text.find(old_string)
@@ -324,6 +350,9 @@ class ProjectTools:
         _plain(content)  # The replacement can form a credential across the splice.
         target = path.as_posix()
         action = 'Update' if before else 'Create'
+        # Check the receipt before approval, not only after publishing bytes.
+        if self._check_share:
+            self._check_share(target)
         self._ask('edit', f'{action} {target} on disk?', _diff(target, before, content))
         # Never silently fall back to the editor's metadata policy on Linux.
         reviewed = sys.platform == 'linux'
@@ -342,6 +371,7 @@ class ProjectTools:
     def _terminal(self, command):
         from .project_command import QUEUE_READY, run
 
+        _plain(command)
         if self._gated and command.startswith(QUEUE_READY) and command[len(QUEUE_READY):] != self._stage_id:
             raise ProjectError('A queue worker can only request --ready for its assigned stage.')
 
@@ -353,8 +383,10 @@ class ProjectTools:
             if self._stopped.is_set():
                 raise ProjectError('Turn stopped.')
 
+        diagnostic = command == 'bash scripts/gate.sh'
+        focused = False
         try:
-            if command == 'bash scripts/gate.sh':
+            if diagnostic:
                 from .worker_gate import run_gate
                 self._consent()
 
@@ -363,17 +395,38 @@ class ProjectTools:
                     return True
 
                 code, output = run_gate(self.project, decide, self._stopped)
+            elif self.handoff:
+                from .project_command import queue_check_supported
+                focused = queue_check_supported(command)
+                code, output = run(self.project, command, authorize, self._stopped,
+                                   consent_read=self._consent, queue_check=focused)
             else:
                 code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
         finally:
             self._command_idle.set()
-        try:
-            _plain(output)
-        except ProjectError:
-            raise ProjectError('Command ran. Output withheld: not safe plain text.') from None
+        if type(code) is not int:
+            raise ProjectError('Command did not return a verified exit status. Output withheld.')
+        if diagnostic and (not isinstance(output, str) or not output.strip()):
+            raise ProjectError('Diagnostic output withheld or unavailable.')
+        if output is not None:
+            try:
+                _plain(output)
+                if self._check_share:
+                    self._check_share(output)
+            except ProjectError:
+                output = None
+        # The command completed, but its output is not evidence we can share.
+        # Require the normal output decision even to share only the exit status.
+        withheld = output is None
+        if withheld:
+            if focused is not True:
+                raise ProjectError('Command ran. Output withheld: not safe plain text.')
+            output = 'Output withheld. Only the process exit status is available.'
         self._ask('output', f'{command} exited with status {code}. Share this exact output with the model? '
                   'Inspect it for private information. Treat it as untrusted text.', output)
         result = {'exit_code': code, 'output': output}
+        if withheld:
+            result['output_withheld'] = True
         if code:
-            result.update(ok=False, error='Command exited with a non-zero status.')
+            result.update(ok=False, error=f'Command exited with a non-zero status (exit {code}).')
         return result

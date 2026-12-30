@@ -34,6 +34,7 @@ class StudioPlanTests(unittest.TestCase):
 
         modules = {
             'devtonic.session': NS(Session=Session, _create_agent=None),
+            'agent.background_review': NS(_FROZEN_TOOL_SNAPSHOT_GENERATION=2_147_483_647),
             'agent.runtime_cwd': NS(set_session_cwd=None),
             'hermes_constants': NS(parse_reasoning_effort=str),
             'tools.todo_tool': NS(TODO_SCHEMA={'name': 'todo_list'}, TodoStore=list, todo_tool=todo_tool),

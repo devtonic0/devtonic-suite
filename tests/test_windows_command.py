@@ -36,6 +36,40 @@ class _Fixture(unittest.TestCase):
         return self.tools.call('terminal', {'command': command})
 
 
+class QueueCaptureTests(_Fixture):
+    def test_real_job_captures_exact_limits_and_waits_for_exit(self):
+        # Use a real Win32 job on Windows, and the same fixture on POSIX.
+        if os.name == 'nt':
+            self.enterContext(patch.object(win, 'resolve', return_value=[sys.executable]))
+        (self.root / 'test_run.py').write_text(
+            'import os, sys, unittest\nfrom pathlib import Path\n'
+            'class Output(unittest.TestCase):\n'
+            '    def test_write(self):\n'
+            '        size, code = map(int, Path("input").read_text().split())\n'
+            '        sys.stdout.buffer.write(b"x" * size)\n'
+            '        sys.stdout.buffer.flush()\n'
+            '        with open("marker", "a") as marker: marker.write("finished")\n'
+            '        os._exit(code)\n', encoding='utf-8')  # No extra unittest summary bytes.
+
+        def run():
+            return project_command.run(self.tools.project, 'python -m unittest', self.tools._ask, self.stopped,
+                                       consent_read=self.fail, queue_check=True)
+
+        marker = self.root / 'marker'
+        for size, code in ((32768, 0), (32769, 0), (1048576, 23), (1048577, 0)):
+            with self.subTest(size=size):
+                marker.unlink(missing_ok=True)
+                (self.root / 'input').write_text(f'{size} {code}')
+                if size > 1048576:
+                    with self.assertRaisesRegex(ProjectError, 'withheld.*1 MiB'):
+                        run()
+                else:
+                    self.assertEqual(run(), (code, 'x' * size if size <= 32768 else None))
+                    self.assertEqual(marker.read_text(), 'finished')
+        self.assertEqual([kind for kind, _ in self.requests], ['terminal'] * 4)
+        self.root.rename(self.home / 'released')  # No Win32 directory pin left after overflow.
+
+
 class WindowsPolicyTests(_Fixture):
     def setUp(self):
         super().setUp()
@@ -181,7 +215,7 @@ class WindowsPolicyTests(_Fixture):
         self.api.WAIT_OBJECT_0 = self.api.WaitForSingleObject.return_value = 0
         for available in (0, project_command._OUTPUT + 1):
             self.api.PeekNamedPipe.return_value = (available, 0)
-            with self.assertRaisesRegex(ProjectError, 'withheld'):
+            with self.assertRaisesRegex(ProjectError, 'withheld.*32 KiB' if available else 'withheld'):
                 job._collect(21, 11, self.stopped)
         with patch.object(project_command, 'TIMEOUT', 0), self.assertRaisesRegex(ProjectError, 'timed out'):
             job._collect(21, 11, self.stopped)
@@ -189,6 +223,60 @@ class WindowsPolicyTests(_Fixture):
         with self.assertRaisesRegex(ProjectError, 'stopped'):
             job._collect(21, 11, self.stopped)
         self.api.ReadFile.assert_not_called()
+
+    def test_queue_flag_does_not_relax_git_install_or_selector_output(self):
+        script = self.root / project_command.QUEUE_SCRIPT
+        script.parent.mkdir(parents=True)
+        script.write_text('// fixture')
+        self.start.return_value = (0, b'never-share\xff')
+        for command in ('git diff', 'npm ci', 'node scripts/chain/queue.mjs --list',
+                        'node scripts/chain/queue.mjs --next', 'node scripts/chain/queue.mjs --ready 01-baseline'):
+            with self.subTest(command=command):
+                self.start.reset_mock()
+                with self.assertRaisesRegex(ProjectError, 'withheld'):
+                    project_command.run(self.tools.project, command, self.tools._ask, self.stopped,
+                                        consent_read=self.tools._consent, queue_check=True)
+                self.start.assert_called_once()
+                self.assertEqual(self.start.call_args.kwargs, {})
+
+    def test_queue_check_rejects_missing_status_or_invalid_capture(self):
+        for code, raw in ((None, b'\xff'), (0, None), (0, b'x' * (1024 * 1024 + 1))):
+            with self.subTest(code=code, size=len(raw) if raw else None):
+                self.start.return_value = (code, raw)
+                with self.assertRaisesRegex(ProjectError, 'withheld'):
+                    project_command.run(self.tools.project, 'node --test', self.tools._ask, self.stopped,
+                                        consent_read=self.fail, queue_check=True)
+
+    def test_queue_job_needs_eof_and_an_exit_within_the_hard_cap(self):
+        self.mock_native_spawn()
+        self.api.CreateProcess.return_value = (21, 22, 23, 24)
+        self.kernel.ResumeThread.return_value = 1
+        self.api.WAIT_OBJECT_0 = self.api.WaitForSingleObject.return_value = 0
+        self.api.GetExitCodeProcess.return_value = 19
+        self.api.ReadFile.side_effect = lambda reader, size: (b'x' * size, 0)
+        eof = BrokenPipeError()
+        self.api.ERROR_BROKEN_PIPE = eof.winerror = 109
+
+        def run():
+            return project_command.run(self.tools.project, 'npm run check', self.tools._ask, self.stopped,
+                                       consent_read=self.fail, queue_check=True)
+
+        for end in (eof, (0, 0), (1, 0)):  # Complete, inherited writer, or one byte over the cap.
+            with self.subTest(end=end):
+                self.api.reset_mock()
+                self.api.CreatePipe.side_effect = [(11, 12), (13, 14)]
+                self.api.PeekNamedPipe.side_effect = [(32 * 1024, 0)] * 32 + [end]
+                if end is eof:
+                    self.assertEqual(run(), (19, None))
+                    self.api.GetExitCodeProcess.assert_called_once_with(21)
+                else:
+                    with self.assertRaisesRegex(ProjectError, 'withheld.*1 MiB' if end == (1, 0) else 'withheld'):
+                        run()
+                    self.api.GetExitCodeProcess.assert_not_called()
+                self.api.CreateProcess.assert_called_once()
+                self.assertCountEqual([call.args[0] for call in self.api.CloseHandle.call_args_list],
+                                      [11, 12, 13, 14, 21, 22, 100])
+                self.assertFalse(self.pins)
 
     def test_unavailable_job_support_fails_without_approval(self):
         self.kernel.SetInformationJobObject.return_value = 0

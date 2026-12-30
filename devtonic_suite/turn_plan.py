@@ -8,6 +8,7 @@ from .worker_store import MAX_STAGES
 
 
 _COMPLEX = re.compile(r'\b(plan|steps|checklist|tasks|roadmap|implement|refactor|migrate|debug|investigate|compare|design|build|workers?)\b', re.I)
+_MAX_CALL_IDS = 1024  # Both project budgets plus room for checklist calls and refusals.
 _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files': 'Search files',
            'write_file': 'Write a file', 'edit_file': 'Edit a file', 'terminal': 'Run a command',
            'start_worker_chain': 'Request a background chain'}
@@ -54,6 +55,22 @@ def _row(item, *, partial=False):
     return {key: value for key, value in item.items() if value is not None}
 
 
+def _check_share(value):
+    # Check strings before JSON escaping can conceal sensitive spans.
+    if isinstance(value, str):
+        from agent.redact import redact_sensitive_text
+        check_private_text(value)
+        if redact_sensitive_text(value, force=True, redact_url_credentials=True) != value:
+            raise ProjectError('Tool result withheld because it may contain private information.')
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_share(key)
+            _check_share(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_share(item)
+
+
 class TurnPlan:
     """The chat worker publishes immutable snapshots, never raw callbacks or reasoning."""
     def __init__(self):
@@ -74,6 +91,10 @@ class TurnPlan:
         self.chain_requested = False
         self.phase = ''
         self._calls = set()
+        self._actions = 0
+        self._discovery = 0
+        self.round_limit = None
+        self.rounds_left = None
 
     def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None):
         from .project_tools import ProjectTools, SCHEMAS
@@ -85,7 +106,8 @@ class TurnPlan:
             finally:
                 self.phase = previous
 
-        self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id)
+        self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
+                                          check_share=_check_share)
         self.launch_chain = launch_chain
         self.schemas = [*SCHEMAS, _CHAIN] if launch_chain else SCHEMAS
 
@@ -124,17 +146,51 @@ class TurnPlan:
         self.rows = [_row(row) for row in data['todos']]
         return result
 
-    def _project_call(self, tool):
+    def _failure(self, name, reason):
+        # Show distinct, fixed tool errors rather than letting one early
+        # lookup hide later refusals. Never keep arguments or returned output.
+        label = _LABELS.get(name, 'Project tool') if isinstance(name, str) else 'Project tool'
+        if name == 'todo_list':
+            label = 'Update checklist'
+        entry = f'{label}: {reason}'
+        self.tool_failed = True
+        if entry not in self.tool_failure.splitlines() and len(self.tool_failure) + len(entry) < 1400:
+            self.tool_failure = (self.tool_failure + '\n' + entry).lstrip()
+
+    def _claim_id(self, call_id):
+        # A rejected request still has a result in Agent history. Never evict
+        # its ID or let it move to another tool, including the checklist.
+        if not isinstance(call_id, str) or not 0 < len(call_id) <= 256 or call_id in self._calls:
+            raise ValueError
+        if len(self._calls) >= _MAX_CALL_IDS:
+            raise ProjectError('Tool request limit reached. Answer without tools.')
+        self._calls.add(call_id)
+
+    def _reserve(self, name):
+        from .project_tools import MAX_ACTIONS, MAX_DISCOVERY
+
+        # Only an assigned, externally gated worker gets independent budgets.
+        # A large inventory must not consume the checks and report writes.
+        if self.project_tools.handoff and name in ('list_files', 'read_file', 'search_files'):
+            if self._discovery >= MAX_DISCOVERY:
+                raise ProjectError('Stage discovery limit reached. Stop exploring and report the blocker.')
+            self._discovery += 1
+            return 'discovery', MAX_DISCOVERY - self._discovery
+        if self._actions >= MAX_ACTIONS:
+            raise ProjectError('Project action limit reached. Report the blocker; no action was taken.')
+        self._actions += 1
+        return 'action', MAX_ACTIONS - self._actions
+
+    def _project_call(self, function):
         from agent.redact import redact_sensitive_text
 
-        name, raw = tool.function.name, tool.function.arguments
+        name, raw = function.name, function.arguments
         if self.chain_requested:
             raise ProjectError('Chain request already decided. Report the decision without further project actions.')
         if (not self.project_tools or name not in _LABELS or not any(s['name'] == name for s in self.schemas)
-                or not isinstance(tool.id, str) or not 0 < len(tool.id) <= 256 or tool.id in self._calls
-                or not isinstance(raw, str) or len(raw) > 800_000 or len(self._calls) >= 100):
+                or not isinstance(raw, str) or len(raw) > 800_000):
             raise ValueError
-        self._calls.add(tool.id)
+        bucket, remaining = self._reserve(name)
         args = json.loads(raw, object_pairs_hook=_unique)
         if not isinstance(args, dict):
             raise ValueError
@@ -163,20 +219,9 @@ class TurnPlan:
                 data = {'run': run, 'status': 'dispatched', 'message': 'Not finished. Report the launch only.'}
             else:
                 data = self.project_tools.call(name, args)
-            # Check strings before JSON escaping can conceal sensitive spans.
-            def check(value):
-                if isinstance(value, str):
-                    check_private_text(value)
-                    if redact_sensitive_text(value, force=True, redact_url_credentials=True) != value:
-                        raise ProjectError('Tool result withheld because it may contain private information.')
-                elif isinstance(value, dict):
-                    for key, item in value.items():
-                        check(key)
-                        check(item)
-                elif isinstance(value, (list, tuple)):
-                    for item in value:
-                        check(item)
-            check(data)
+                if self.project_tools.handoff and remaining <= 10:
+                    data[f'{bucket}_calls_remaining'] = remaining
+            _check_share(data)
             result = json.dumps(data, allow_nan=False, ensure_ascii=False)
             if len(result) > 400_000:
                 raise ProjectError('Tool result too large. Request a smaller range.')
@@ -191,32 +236,40 @@ class TurnPlan:
                 # discovery. Never erase a failed action or a declined decision.
                 status = 'Unavailable'
                 self.unresolved_lookup = True
-            elif not self.tool_failed:
-                # ProjectTools returns fixed public errors. Keep only the first
-                # checked cause, never the arguments, paths or command output.
-                self.tool_failure = f"{label}: {data['error']}"
+            else:
+                self._failure(name, data['error'])
             return result
         finally:
             self.phase = ''
-            if status == 'Not completed':
-                self.tool_failed = True
             self.activity = [*self.activity[-19:], f'{label} · {status}']
 
     def execute(self, message, messages, task_id, api_call_count=0):
+        if self.round_limit and api_call_count:
+            self.rounds_left = max(0, self.round_limit - api_call_count)
         # Pair every result with its originating call, including invalid names.
         for tool in message.tool_calls:
             # Even a call rejected before it produces activity is in Agent history.
             self.tool_attempted = True
+            call_id = getattr(tool, 'id', None)
+            function = getattr(tool, 'function', None)
+            name = getattr(function, 'name', None)
             try:
-                if tool.function.name == 'todo_list' and self.planning:
-                    result = self._call(tool.function)
+                self._claim_id(call_id)
+                if name == 'todo_list' and self.planning:
+                    result = self._call(function)
                 else:
-                    result = self._project_call(tool)
+                    result = self._project_call(function)
             except ProjectError as error:
-                self.tool_failed = True
+                self._failure(name, str(error))
                 result = json.dumps({'error': str(error)})
             except Exception:
-                self.tool_failed = True
                 # Never include arguments, raw exceptions or command output here.
-                result = '{"error":"Unsupported, repeated or invalid tool request. Do not retry unchanged."}'
-            messages.append({'role': 'tool', 'tool_call_id': tool.id, 'name': tool.function.name, 'content': result})
+                reason = 'Unsupported, repeated or invalid tool request. Do not retry unchanged.'
+                self._failure(name, reason)
+                result = json.dumps({'error': reason})
+            if self.rounds_left is not None and self.rounds_left <= 3:
+                data = json.loads(result)
+                if isinstance(data, dict):
+                    data['model_rounds_remaining'] = self.rounds_left
+                    result = json.dumps(data, ensure_ascii=False)
+            messages.append({'role': 'tool', 'tool_call_id': call_id, 'name': name, 'content': result})

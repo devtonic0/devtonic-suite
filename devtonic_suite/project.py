@@ -37,6 +37,12 @@ _RESERVED = re.compile(r'(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$) *(?:\.
 _SKIP = {'node_modules', 'venv', '__pycache__', 'appdata', 'library', 'user data', 'hermes',
          'devtonic.config.json', 'config.yaml', 'config.yml', 'settings.json', 'login data',
          'local storage', 'ssh', 'aws', 'gnupg', 'authorized_keys', 'known_hosts'}
+# Keep matching suffixes and unmatched quotes, but don't consume the value:
+# another, stronger field may start inside the same run of non-whitespace.
+_FIELD = re.compile(r'''(?P<opening>["']?)(?:secret|token)(?P<closing>["']?)\s*[:=](?=\s*\S)''', re.I)
+# This broader sharing filter can also match public package and project names.
+# Never apply it to the local editor, root policy or workspace catalog.
+_PACKAGE_TOKEN = re.compile(r'npm_[a-z0-9]{16,}|pypi-[\w-]{16,}', re.I)
 _CREDENTIAL = re.compile(
     r'-----BEGIN [A-Z0-9 ]*(?:PRIVATE|PUBLIC) KEY(?: BLOCK)?-----|\bBearer\s+\S+|'
     r'\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-\w+)\s+[A-Za-z0-9+/]{12,}|'
@@ -44,12 +50,16 @@ _CREDENTIAL = re.compile(
     r'\bBasic\s+[a-z0-9+/=]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b[a-z]+://[^\s/]+@|'
     r'(?:\b|_)(?:authorization|cookie|passphrase|(?:access|secret)[-_ ]?key|'
     r'database[-_ ]?url|recovery[-_ ]?phrase)["\']?\s*[:=]\s*\S+|'
-    r'(?:api[-_]?key|password|passwd|secret|token|private[-_]?key)["\']?\s*[:=]\s*\S+', re.I)
+    r'(?:api[-_]?key|password|passwd|private[-_]?key)["\']?\s*[:=]\s*\S+', re.I)
 _ESCAPED = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})')
 
 
 class ProjectError(ValueError):
     """Only fixed, user-facing messages cross the file boundary."""
+
+
+class FilteredField(ProjectError):
+    """Text withheld by a bare field match, without a stronger match."""
 
 
 def _check_stopped(stopped):
@@ -67,12 +77,55 @@ def _check_tool_write(path):
         raise ProjectError('Queue definitions, gates and receipts are read-only for project tools.')
 
 
-def check_private_text(text):
+def _bare_field(field):
+    # Only a whole quoted key can be ambiguous, never the tail of a label.
+    if field['opening'] != field['closing']:
+        return False
+    text = field.string
+    start = field.start()
+    while start and text[start - 1] in ' \t':
+        start -= 1
+    if not start or text[start - 1] in '\r\n{[(,;=':
+        return True
+    if field['opening']:
+        return False
+    # Recognize code syntax, not a list of possible credential qualifiers.
+    rust_path = text.startswith('::', field.end() - 1)
+    if rust_path and text.endswith('::', 0, start):
+        return True
+    if start == field.start():
+        return False
+    # Inspect just the preceding word, not the entire prefix for each match.
+    before = start
+    while before and text[before - 1] not in ' \t\r\n{[(,;=':
+        before -= 1
+    word = text[before:start]
+    # A standalone documentation label can introduce a bare sample assignment.
+    # Do not generalize this to arbitrary prefixes or to quoted key suffixes.
+    if word.casefold() == 'example:':
+        while before and text[before - 1] in ' \t':
+            before -= 1
+        return not before or text[before - 1] in '\r\n'
+    return word in ('const', 'let', 'mut', 'pub', 'var') or rust_path and word in ('return', 'use')
+
+
+def check_private_text(text, *, for_tools=False):
     # Check escaped assignments and compatibility characters without changing the sent/saved text.
     decoded = _ESCAPED.sub(lambda m: chr(int(m[0][2:], 16)), text)
     normalized = unicodedata.normalize('NFKC', decoded)
-    if _CREDENTIAL.search(text) or (normalized != text and _CREDENTIAL.search(normalized)):
-        raise ProjectError('This looks like private data. Use a separate secure editor.')
+    forms = (text,) if normalized == text else (text, normalized)
+    # Check every form for stronger matches before classifying a bare field.
+    private = 'This looks like private data. Use a separate secure editor.'
+    bare = False
+    for form in forms:
+        if _CREDENTIAL.search(form) or for_tools and _PACKAGE_TOKEN.search(form):
+            raise ProjectError(private)
+        for field in _FIELD.finditer(form):
+            if not _bare_field(field):
+                raise ProjectError(private)
+            bare = True
+    if bare:
+        raise FilteredField(private)
 
 
 def _allowed(name):
@@ -80,14 +133,14 @@ def _allowed(name):
     return (bool(name) and not name.startswith(('.', ' ')) and not name.endswith(('.', ' '))
             and name.isprintable() and not any(c in name for c in '/\\:*?"<>|~')
             and name not in _SKIP and not _RESERVED.match(name)
-            and not _PRIVATE.search(name) and not _CREDENTIAL.search(name))
+            and not _PRIVATE.search(name) and not _CREDENTIAL.search(name) and not _FIELD.search(name))
 
 
 def _queue_source_name(name):
     # Only for local build sources and exact queue artifacts. Match _PRIVATE's
     # delimiters (including underscore) without consuming a following delimiter.
     name = unicodedata.normalize('NFKC', name).casefold()
-    return not _CREDENTIAL.search(name) and _allowed(
+    return not _CREDENTIAL.search(name) and not _FIELD.search(name) and _allowed(
         re.sub(r'(^|[. _-])(?:tokens?|wallet|sessions?)(?=[. _-]|$)', r'\1source', name))
 
 
@@ -205,7 +258,7 @@ class Document:
     version: tuple
 
 
-def _decode(raw):
+def _decode(raw, *, for_tools=False):
     if len(raw) > MAX_BYTES:
         raise ProjectError(_LIMIT)
     encoding = 'utf-8-sig' if raw.startswith(codecs.BOM_UTF8) else 'utf-8'
@@ -215,7 +268,7 @@ def _decode(raw):
         raise ProjectError('Open UTF-8 text only. This file is binary or uses another encoding.') from None
     if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', text) or text.startswith('%PDF-'):
         raise ProjectError('Binary files are not supported.')
-    check_private_text(text)
+    check_private_text(text, for_tools=for_tools)
     endings = set(re.findall(r'\r\n?|\n', text))
     if len(endings) > 1:
         raise ProjectError('Mixed line endings are not supported.')
@@ -296,6 +349,7 @@ class _Folder:
 
 class Project:
     _queue_path = None
+    _for_tools = False
 
     def __init__(self, root):
         self.root = Path(root)
@@ -373,6 +427,15 @@ class Project:
                         entries.append((item.name, stat.S_ISDIR(info.st_mode)))
         return sorted(entries, key=lambda e: (not e[1], e[0].casefold())), limited
 
+    def for_tools(self, stage=None):
+        # Apply the extra filter during decoding, including command inputs.
+        # The normal editor shares the identity and write lock, not this policy.
+        view = self.for_handoff(stage, optional=True) if stage else copy(self)
+        if not stage or _PACKAGE_TOKEN.search(stage):
+            view._queue_path = None
+        view._for_tools = True
+        return view
+
     def for_handoff(self, stage, *, optional=False):
         """Share the project's identity and write lock, not another stage's exception."""
         if not isinstance(stage, str) or not re.fullmatch(_QUEUE_STAGE, stage):
@@ -447,7 +510,7 @@ class Project:
                 if (_version(os.fstat(file.fileno())) != _version(info)
                         or _version(folder.stat(path.name)) != version):
                     raise ProjectError('File changed during read. Try opening it again.')
-        return Document(path, *_decode(raw), version)
+        return Document(path, *_decode(raw, for_tools=self._for_tools), version)
 
     def _unchanged(self, document):
         try:
@@ -497,7 +560,7 @@ class Project:
             raw = text.replace('\n', document.newline).encode(document.encoding)
         except UnicodeEncodeError:
             raise ProjectError('Cannot save this edit as UTF-8.') from None
-        if _decode(raw)[0] != text:
+        if _decode(raw, for_tools=self._for_tools)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
         self._unchanged(document)
         if text == document.text:
@@ -557,7 +620,7 @@ class Project:
         if self._in_profile(self.root / path):
             raise ProjectError(_UNSAFE)
         raw = text.encode('utf-8')
-        if _decode(raw)[0] != text:
+        if _decode(raw, for_tools=self._for_tools)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
         with self._writes, self._folder(path.parent) as folder:
             pinned = folder.stat('.')

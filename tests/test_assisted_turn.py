@@ -4,11 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
 import devtonic_suite
+from devtonic_suite import project_tools, worker_runner
 from devtonic_suite.preferences import DEFAULTS
 from devtonic_suite.project import Project, ProjectError
 from devtonic_suite.studio_chat import ChatController, _message
@@ -38,6 +40,7 @@ class AssistedTurnTests(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules, {
             'devtonic.session': NS(Session=Session, _create_agent=None),
             'agent.runtime_cwd': NS(set_session_cwd=None),
+            'agent.background_review': NS(_FROZEN_TOOL_SNAPSHOT_GENERATION=2_147_483_647),
             'hermes_constants': NS(parse_reasoning_effort=str),
             'tools.todo_tool': NS(TODO_SCHEMA={'name': 'todo_list'}, TodoStore=list,
                                   todo_tool=lambda **kw: '{"todos":[]}'),
@@ -52,15 +55,15 @@ class AssistedTurnTests(unittest.TestCase):
 
     def configure_plan(self):
         self.plan = TurnPlan()
-        self.executor = Mock()
+        self.executor = Mock(handoff=None)
         self.executor.call.return_value = {'text': 'public'}
         self.plan.project_tools = self.executor
         self.plan.schemas = [{'name': name} for name in ('read_file', 'edit_file', 'terminal')]
         self.session.configure({**DEFAULTS, 'instructions': ''}, self.plan)
 
-    def run_calls(self, *calls):
+    def run_calls(self, *calls, api_call_count=0):
         messages = []
-        self.agent._execute_tool_calls(NS(tool_calls=calls), messages, 't')
+        self.agent._execute_tool_calls(NS(tool_calls=calls), messages, 't', api_call_count=api_call_count)
         return [(m['tool_call_id'], json.loads(m['content'])) for m in messages]
 
     def test_project_tools_available_even_when_a_request_does_not_trigger_a_checklist(self):
@@ -73,6 +76,26 @@ class AssistedTurnTests(unittest.TestCase):
         self.executor.call.assert_called_once_with('read_file', {'path': 'app.py'})
         self.assertNotIn('app.py', repr(self.plan.activity))
         self.assertTrue(self.plan.activity)
+
+    def test_compaction_must_not_replace_the_suite_surface_with_the_empty_cli_registry(self):
+        def compact():
+            # Pinned Agent rejects an older registry generation at publication.
+            if getattr(self.agent, '_tool_snapshot_generation', -1) <= 100:
+                self.agent.tools = []
+                self.agent.valid_tool_names = set()
+
+        self.session._run('Inspect the worker assignment')
+        compact()
+        expected = {'read_file', 'edit_file', 'terminal', 'todo_list'}
+        self.assertEqual(self.agent.valid_tool_names, expected)
+        self.assertEqual({t['function']['name'] for t in self.agent.tools}, expected)
+        self.assertEqual(self.agent._execute_tool_calls, self.plan.execute)
+        self.session.configure({**DEFAULTS, 'instructions': ''}, TurnPlan())
+        self.session._run('hello')
+        compact()
+        self.assertFalse(self.agent.valid_tool_names)
+        self.assertFalse(self.agent.tools)
+        self.assertIsNone(self.agent._execute_tool_calls)
 
     def test_mixed_batch_preserves_ids_denies_unadvertised_calls_and_rejects_duplicates(self):
         self.session._run('Implement the fix')
@@ -87,6 +110,119 @@ class AssistedTurnTests(unittest.TestCase):
         self.executor.call.assert_called_once_with('terminal', {})
         self.assertIn('error', self.run_calls(call('terminal', ident='three'))[0][1])
         self.assertEqual(self.executor.call.call_count, 1)
+
+    def test_exhausted_bucket_keeps_rejected_ids_without_charging_the_other_bucket(self):
+        discovery = ('read_file', project_tools.MAX_DISCOVERY, 'discovery')
+        action = ('terminal', project_tools.MAX_ACTIONS, 'action')
+        for first, second in ((discovery, action), (action, discovery)):
+            name, limit, bucket = first
+            other, free, other_bucket = second
+            with self.subTest(exhausted=bucket):
+                self.configure_plan()
+                self.executor.handoff = 'docs/chain/status/repair-01-baseline.md'
+                self.executor.call.side_effect = lambda *_: {'ok': True}
+                self.session._run('Worker assignment')
+                batch = self.run_calls(*(call(name, ident=str(i)) for i in range(limit)),
+                                       call(name, ident='over'), call(other, ident='over'))
+                self.assertEqual(batch[-3][1][bucket + '_calls_remaining'], 0)
+                self.assertIn(bucket + ' limit', batch[-2][1]['error'])
+                self.assertEqual(self.executor.call.call_count, limit)
+                self.assertIn('error', batch[-1][1])
+                activity = self.plan.activity
+                again = self.run_calls(call('edit_file', ident='over'), call('todo_list', ident='over'))
+                self.assertTrue(all('error' in result for _, result in again))
+                self.assertIs(self.plan.activity, activity)
+                self.assertEqual(self.plan.may_have_written, name == 'terminal')
+                fresh = self.run_calls(*(call(other, ident=f'new-{i}') for i in range(free + 1)))
+                self.assertTrue(all(result.get('ok') for _, result in fresh[:-1]))
+                self.assertEqual(fresh[-2][1][other_bucket + '_calls_remaining'], 0)
+                self.assertIn(other_bucket + ' limit', fresh[-1][1]['error'])
+                self.assertEqual(self.executor.call.call_count, limit + free)
+                with self.assertRaisesRegex(ProjectError, bucket + ' limit'):
+                    worker_runner.stage_result('STATUS: DONE\nNot verified.', self.plan)
+
+    def test_malformed_and_checklist_calls_share_ids_but_not_the_ordinary_project_budget(self):
+        self.session._run('Plan the fix')
+        requests = [call('shell', ident='unknown'), call('read_file', None, 'bad-type'),
+                    call('read_file', '{', 'broken'), call('todo_list', '[]', 'bad-list'),
+                    call('todo_list', ident='checklist')]
+        with patch.object(project_tools, 'MAX_ACTIONS', 2):
+            results = self.run_calls(*requests, *(call('terminal', ident=item.id) for item in requests))
+            self.assertIn('todos', results[4][1])
+            self.assertTrue(all('error' in data for _, data in results[:4] + results[5:]))
+            self.executor.call.assert_not_called()
+            self.assertFalse(self.plan.may_have_written)
+            # An admitted project request with invalid JSON still uses one call.
+            fresh = self.run_calls(call('read_file', ident='new'), call('terminal', ident='last'))
+            self.assertEqual(fresh[0][1], {'text': 'public'})
+            self.assertIn('action limit', fresh[1][1]['error'])
+            self.executor.call.assert_called_once_with('read_file', {})
+
+    def test_incomplete_call_does_not_skip_its_id_or_the_rest_of_the_batch(self):
+        self.session._run('Inspect')
+        results = self.run_calls(NS(id='missing', function=None), call('edit_file', ident='missing'),
+                                 call('read_file', ident='fresh'))
+        self.assertEqual([ident for ident, _ in results], ['missing', 'missing', 'fresh'])
+        self.assertTrue(all('error' in data for _, data in results[:2]))
+        self.executor.call.assert_called_once_with('read_file', {})
+
+    def test_gate_dispatch_and_round_warnings_follow_the_current_report_binding(self):
+        user = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=user))
+        root = user / 'fixture'
+        root.mkdir()
+        self.enterContext(patch.object(project_tools, 'MAX_DISCOVERY', 1))
+        self.enterContext(patch.object(project_tools, 'MAX_ACTIONS', 1))
+        command = '{"command":"bash scripts/gate.sh"}'
+        for stage, assigned in (('01-baseline', True), ('01-auth', False)):
+            with self.subTest(stage=stage), patch('devtonic_suite.worker_gate.run_gate',
+                                                  return_value=(0, 'ok')) as gate:
+                plan = TurnPlan()
+                approve = Mock(return_value=True)
+                plan.bind(Project(root), approve, Event(), gated=True, stage_id=stage)
+                self.session.configure({**DEFAULTS, 'instructions': '', 'agent.max_turns': 7}, plan)
+                self.session._run('Worker assignment')
+                self.assertEqual(self.agent.max_iterations, 7)
+                (_, first), (_, over) = self.run_calls(call('list_files'), call('list_files', ident='over'),
+                                                       api_call_count=6)
+                self.assertTrue(first['ok'])
+                self.assertEqual(first.get('model_rounds_remaining'), 1 if assigned else None)
+                self.assertEqual(first.get('discovery_calls_remaining'), 0 if assigned else None)
+                self.assertIn('error', over)
+                approve.reset_mock()
+                self.run_calls(call('terminal', command, 'over'))
+                gate.assert_not_called()
+                approve.assert_not_called()
+                result = self.run_calls(call('terminal', command, 'fresh'))[0][1]
+                self.assertEqual(bool(result.get('ok')), assigned)
+                self.assertEqual(gate.call_count, int(assigned))
+
+    def test_disabled_checklist_id_cannot_launch_a_chain(self):
+        dispatch = Mock(return_value='a' * 32)
+        self.plan.bind(Mock(), Mock(), Event(), launch_chain=dispatch)
+        self.session.configure({**DEFAULTS, 'instructions': '', 'agent.tool_use_enforcement': 'never'}, self.plan)
+        self.session._run('Plan a worker chain')
+        self.assertNotIn('todo_list', self.agent.valid_tool_names)
+        payload = '{"queue":true}'
+        rejected = self.run_calls(call('todo_list'), call('start_worker_chain', payload))
+        dispatch.assert_not_called()
+        self.assertFalse(self.plan.chain_requested)
+        self.assertTrue(all('error' in data for _, data in rejected))
+        self.assertIn('run', self.run_calls(call('start_worker_chain', payload, 'fresh'))[0][1])
+        dispatch.assert_called_once_with(None)
+
+    def test_id_capacity_fails_closed_until_a_new_turn(self):
+        self.session._run('Plan the work')
+        with patch('devtonic_suite.turn_plan._MAX_CALL_IDS', 3):
+            self.run_calls(*(call('unknown', ident=str(i)) for i in range(6)))
+            blocked = self.run_calls(call('edit_file', ident='0'), call('read_file', ident='5'),
+                                     call('terminal', ident='new'), call('todo_list', ident='task'))
+            self.executor.call.assert_not_called()
+            self.assertTrue(all('error' in data for _, data in blocked))
+            self.assertEqual(len(self.plan._calls), 3)
+            self.configure_plan()
+            self.session._run('Another turn')
+            self.assertEqual(self.run_calls(call('read_file', ident='0')), [('0', {'text': 'public'})])
 
     def test_no_output_or_exception_secrets_can_reach_provider_or_activity(self):
         self.session._run('Investigate')
@@ -107,7 +243,6 @@ class AssistedTurnTests(unittest.TestCase):
         self.executor.call.assert_not_called()
 
     def test_chain_tool_is_explicit_once_per_turn_and_never_in_a_worker_or_chat_only(self):
-        from threading import Event
         dispatch = Mock(return_value='a' * 32)
         self.plan.bind(Mock(), Mock(), Event(), launch_chain=dispatch)
         self.session._run('Start a worker chain')
@@ -132,7 +267,6 @@ class AssistedTurnTests(unittest.TestCase):
         self.assertEqual(dispatch.call_count, 1)
 
     def test_worker_tool_decline_does_not_retry_or_accept_hidden_parameters(self):
-        from threading import Event
         dispatch = Mock(side_effect=ProjectError('Declined.'))
         self.plan.bind(Mock(), Mock(), Event(), launch_chain=dispatch)
         self.session._run('Run in the background')
@@ -147,7 +281,6 @@ class AssistedTurnTests(unittest.TestCase):
             tool.assert_not_called()  # No fallback dispatcher or other project action in this turn.
 
     def test_explicit_queue_request_is_not_a_user_supplied_program(self):
-        from threading import Event
         dispatch = Mock(return_value='b' * 32)
         self.plan.bind(Mock(), Mock(), Event(), launch_chain=dispatch)
         self.session._run('Start my saved project queue')

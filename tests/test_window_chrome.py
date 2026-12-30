@@ -42,6 +42,25 @@ class ChromeTests(unittest.TestCase):
                                                   call.App(False)])
         wx.App.return_value.SetAppName.assert_called_once_with(launcher['StartupWMClass'])
 
+    def test_gtk_restores_controls_after_wayland_maps_a_close_only_header(self):
+        gtk, frame, wx = Mock(), Mock(), Mock()
+        gtk.gtk_widget_get_realized.return_value = 0
+        gtk.gtk_header_bar_get_decoration_layout.return_value = b'menu:close'
+        frame.GetGtkWidget.return_value = 1
+        with patch.dict(sys.modules, wx=wx), patch.object(window_chrome.c, 'CDLL', return_value=gtk):
+            chrome = window_chrome.WindowChrome(frame, platform='linux')
+            frame.Bind.assert_called_once_with(wx.EVT_SHOW, chrome.native.on_show)
+            gtk.gtk_header_bar_set_decoration_layout.reset_mock()
+            event = Mock()
+            event.IsShown.return_value = True
+            chrome.native.on_show(event)
+            event.Skip.assert_called_once()
+            gtk.gtk_header_bar_set_decoration_layout.assert_called_once_with(
+                gtk.gtk_header_bar_new.return_value, b':minimize,maximize,close')
+            gtk.gtk_header_bar_get_decoration_layout.return_value = b':minimize,maximize,close'
+            chrome.native.on_show(event)
+            gtk.gtk_header_bar_set_decoration_layout.assert_called_once()
+
     def test_native_title_is_a_workspace_label_not_the_app_name(self):
         self.assertEqual(self.host.window_title(), 'example · Window 2')
         self.host.state = {'epoch': 2, 'project': 'temporary'}

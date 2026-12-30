@@ -26,7 +26,10 @@ class PreviewWebView(WebKit.WKWebView):
         return False
 
 
-class PreviewDelegate(NSObject, protocols=[objc.protocolNamed('WKNavigationDelegate'), objc.protocolNamed('WKUIDelegate')]):
+# Explicit protocol validation in PyObjC 13.1 can cache an opaque block
+# before the selector is bound. Let WebKit's NSObject metadata supply the
+# callable signatures for these optional delegate methods instead.
+class PreviewDelegate(NSObject):
     def observeValueForKeyPath_ofObject_change_context_(self, key, view, change, context):
         preview = self.preview
         if preview.closing or preview.view is None:
@@ -98,8 +101,25 @@ class PreviewDelegate(NSObject, protocols=[objc.protocolNamed('WKNavigationDeleg
         self.webView_didFailProvisionalNavigation_withError_(view, navigation, error)
 
 
+def _check_handler_signatures():
+    # An uncallable decision handler aborts the app on first navigation.
+    # Check before giving WebKit a delegate, including the file-panel denial.
+    for method, argument in (
+        (PreviewDelegate.webView_decidePolicyForNavigationAction_decisionHandler_, b'q'),
+        (PreviewDelegate.webView_decidePolicyForNavigationResponse_decisionHandler_, b'q'),
+        (PreviewDelegate.webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_, b'@'),
+    ):
+        block = method.__metadata__()['arguments'][-1]
+        signature = block.get('callable') or {}
+        types = tuple(arg.get('type') for arg in signature.get('arguments', ()))
+        if (block.get('type') != b'@?' or signature.get('retval', {}).get('type') != b'v'
+                or types != (b'^v', argument)):
+            raise RuntimeError('Unsupported WebKit completion handler signature')
+
+
 class MacPage:
     def __init__(self, surface, preview, allowed):
+        _check_handler_signatures()
         parent = objc.objc_object(c_void_p=ctypes.c_void_p(surface.GetHandle()))
         config = WebKit.WKWebViewConfiguration.alloc().init()
         config.setWebsiteDataStore_(WebKit.WKWebsiteDataStore.nonPersistentDataStore())

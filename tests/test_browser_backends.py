@@ -133,7 +133,16 @@ class PreviewBackends(unittest.TestCase):
     def mac_backend(self):
         class Base:
             def __init_subclass__(cls, **kwargs):
-                pass
+                # PyObjC can cache just the protocol's opaque block type
+                # instead of WebKit's callable metadata for these selectors.
+                for name, method in vars(cls).items():
+                    if name.endswith(('decisionHandler_', 'completionHandler_')):
+                        block = {'type': b'@?'}
+                        if not kwargs.get('protocols'):
+                            argument = b'q' if name.endswith('decisionHandler_') else b'@'
+                            block['callable'] = {'retval': {'type': b'v'},
+                                                 'arguments': ({'type': b'^v'}, {'type': argument})}
+                        method.__metadata__ = Mock(return_value={'arguments': (block,)})
 
             @classmethod
             def alloc(cls):
@@ -247,6 +256,23 @@ class PreviewBackends(unittest.TestCase):
                 self.native.registeredDraggedTypes.return_value = types
                 with self.assertRaises(RuntimeError):
                     mac.MacPage(self.surface, _preview(), _web_url)
+                self.parent.addSubview_.assert_not_called()
+
+    def test_mac_refuses_missing_or_mismatched_block_signatures_before_attaching_webkit(self):
+        for selector in ('webView_decidePolicyForNavigationAction_decisionHandler_',
+                         'webView_decidePolicyForNavigationResponse_decisionHandler_',
+                         'webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_'):
+            with self.subTest(selector=selector), self.mac_backend() as mac:
+                method = getattr(mac.PreviewDelegate, selector)
+                block = method.__metadata__()['arguments'][-1]
+                for signature in (None, {'retval': {'type': b'v'}, 'arguments': ({'type': b'^v'}, {'type': b'd'})}):
+                    block.pop('callable', None)
+                    if signature:
+                        block['callable'] = signature
+                    with self.assertRaisesRegex(RuntimeError, 'signature'):
+                        mac.MacPage(self.surface, _preview(), _web_url)
+                self.native.setNavigationDelegate_.assert_not_called()
+                self.native.setUIDelegate_.assert_not_called()
                 self.parent.addSubview_.assert_not_called()
 
     def test_mac_delegate_checks_navigation_and_response_separately(self):

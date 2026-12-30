@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import ArrowUp from 'lucide-react-native/icons/arrow-up';
 import ArrowDown from 'lucide-react-native/icons/arrow-down';
@@ -24,18 +24,36 @@ function Bubble({ item, large }) {
 
 export function Chat({ phone, state, options, visit }) {
   const { data: { chat }, draft, action } = state;
-  const p = useColors(), list = useRef(null);
+  const p = useColors(), list = useRef(null), following = useRef(true);
   const [scrolled, setScrolled] = useState(false);
   const canSend = chat.canSend && !chat.busy && !chat.queue && !action && !!draft.trim();
-  const latest = () => list.current?.scrollToOffset({ offset: 0, animated: true });
+  const reason = chat.sendReason || (!chat.busy && chat.queue > 0 ? 'Finish or remove queued prompts on your computer.'
+    : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.');
+  // Offset zero is the newest message in this inverted list. Keep user intent
+  // synchronous with scroll events, including during a keyboard resize.
+  function follow() {
+    if (following.current) list.current?.scrollToOffset({ offset: 0, animated: false });
+  }
+  function latest() {
+    following.current = true;
+    setScrolled(false);
+    follow();
+  }
+  function scroll({ nativeEvent }) {
+    following.current = nativeEvent.contentOffset.y <= 24;
+    setScrolled(!following.current);
+  }
+  const last = chat.messages[chat.messages.length - 1]?.text;
+  useLayoutEffect(follow, [last, chat.messages.length]);
   async function send() { if (await phone.act('send', chat)) latest(); }
   return <View style={[c.flex, s.column]}>
-    <FlatList ref={list} data={[...chat.messages].reverse()} inverted={chat.messages.length > 0} style={c.flex}
+    <FlatList ref={list} accessibilityLabel="Conversation" data={[...chat.messages].reverse()} inverted={chat.messages.length > 0} style={c.flex}
       contentContainerStyle={[s.messages, !chat.messages.length && s.empty]}
       keyExtractor={(_, i) => String(chat.messages.length - i)}
       renderItem={({ item }) => <Bubble item={item} large={options.large}/>}
       keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
-      onScroll={event => setScrolled(event.nativeEvent.contentOffset.y > 240)} scrollEventThrottle={100}
+      maintainVisibleContentPosition={scrolled ? { minIndexForVisible: 0 } : undefined}
+      onScroll={scroll} scrollEventThrottle={16} onContentSizeChange={follow} onLayout={follow}
       ListEmptyComponent={<View style={s.empty}>
         <Mark size={42}/><Heading>Start a conversation</Heading>
         <Detail style={{ textAlign: 'center' }}>Messages appear here and in the active chat on your computer.</Detail>
@@ -44,8 +62,7 @@ export function Chat({ phone, state, options, visit }) {
     {(chat.busy || chat.queue > 0 || !chat.canSend || !!action) && <Pressable accessibilityRole="button" accessibilityLabel="View turn details"
       onPress={() => visit('Agents')} style={[c.row, s.activity]}>
       {(action || chat.busy) && <ActivityIndicator size="small" color={p.accent}/>}
-      <Detail style={c.flex}>{action === 'send' ? 'Sending…' : !chat.busy && chat.queue > 0
-        ? 'Finish or remove queued prompts on your computer.' : chat.status || 'Check the active chat on your computer.'}</Detail>
+      <Text numberOfLines={2} style={[c.small, c.flex, { color: p.dim }]}>{action === 'send' ? 'Sending…' : reason}</Text>
     </Pressable>}
     <View style={[s.compose, { backgroundColor: p.panel, borderColor: p.edge }]}>
       <View style={[c.row, { alignItems: 'flex-end' }]}>
@@ -53,8 +70,8 @@ export function Chat({ phone, state, options, visit }) {
           editable={!action} onChangeText={value => phone.edit(chat, value)} autoComplete="off" autoCorrect={false}
           importantForAutofill="no" textContentType="none" keyboardAppearance={options.dark ? 'dark' : 'light'}
           style={[c.flex, s.input, { color: p.fg }]}/>
-        {chat.canStop ? <Button key="stop" title="Stop turn" icon={Square} compact danger disabled={!!action} onPress={() => phone.act('stop', chat)}/> :
-          <Button key="send" title="Send message" icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
+        {chat.canStop ? <Button key={'stop-' + chat.version} title="Stop turn" icon={Square} compact danger disabled={!!action} onPress={() => phone.act('stop', chat)}/> :
+          <Button key={'send-' + chat.version} title="Send message" icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
       </View>
       <View style={[c.row, { gap: 6, paddingHorizontal: 4, paddingBottom: 3 }]}>
         <ShieldCheck size={15} color={p.accent}/>

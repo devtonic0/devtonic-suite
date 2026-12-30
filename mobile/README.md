@@ -8,13 +8,21 @@ The companion shares one Suite window’s **active chat**. Switching chats on th
 2. Choose **Share → Add to Home Screen**. Turn on **Open as Web App** if shown, then tap **Add**. Share may be under More.
 3. Open **Devtonic** from the new icon. [Link your computer](#link-your-computer) below. Installing this version needs no Apple developer account, Expo account or TestFlight invitation. Pairing needs a separate relay.
 
-The Home Screen app keeps the link **in memory only**. Switching apps hides the workspace, disconnects and requests fresh state on return. Reloading, closing or iOS evicting the app loses the link. If the computer still shows a linked phone, choose **Unlink phone** there before creating another invitation. Safari cannot block screenshots or guarantee that iOS hides app-switcher snapshots. Use the native app when those protections matter.
+**Pair once in the app you plan to use.** A reload, an app restart or a desktop restart no longer requires a new scan. Switching apps hides the workspace and disconnects. The phone asks for fresh state when it returns. Reopen the same saved Suite window in the same profile; other workspaces never inherit the link. Keep your relay address stable. A temporary relay that changes hostname cannot reconnect automatically. Update both ends and pair once more if you used an older memory-only build.
 
-Once linked, tap the **menu** at the top left to open Chat, History, Agents, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
+The Home Screen app saves an encrypted link in this browser's IndexedDB using a non-exportable Web Crypto key. Use only a trusted device and site: scripts from the same origin can use that key. Changing browsers, switching to a different installation or site, clearing or losing site data, and private browsing can require pairing again. Safari cannot block screenshots or guarantee that iOS hides app-switcher snapshots. Use the native app when those protections matter.
 
-![Chat before and after moving the bottom tabs into the side menu](../docs/images/phone-navigation.png)
+Once linked, tap the **menu** at the top left to open Chat, History, Agents, Workers, Tasks, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
+
+**Workers** shows progress for chains already authorized on the computer. Pause after a stage, resume, recheck an external gate or confirm a stop for that run. Resume may incur model charges. **Stop turn** in Chat does not stop a worker. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. Worker instructions, reports, files and tool approvals stay on the computer. If the link predates these controls, update both apps, unlink and pair again to confirm the new scope.
+
+![The phone menu before and after adding Workers and Tasks, followed by both screens in a sample project](../docs/images/phone-controls.png)
+
+While a project approval is open, you can still pause or stop work. Answer the prompt on the computer before sending a message or resuming a chain. If you see **Delivery is unconfirmed**, check the conversation before sending again. A worker action does not confirm message delivery.
 
 ## Build the Home Screen app
+
+**After a redeploy**, open the relay’s root address and choose **Open phone app**. Its **Phone build** should match the number on the link screen or under **☰ → Settings**. Choose **Check for updates** and, when offered, **Reload to update**. Finish pending actions and copy or clear any unsent drafts first. Updates replace the offline app, not the saved pairing. The app also checks when it returns to the foreground. If the old version has no build number, close the app and its browser tabs, open the root once more and reopen the installed icon. Don't clear site data.
 
 From `mobile/` with Node 22.24, run `npm ci --ignore-scripts`, `npm test`, then `npm run build:web`. Serve **only** `dist/phone/` at a trusted HTTPS URL ending in `/`. The manifest and service worker use relative paths. Only the static shell is cached. Pairing and chat need a network connection. Set the relay’s `COMPANION_ORIGIN` to the exact HTTPS **origin** (no path). Use a dedicated origin for private deployments. Do not host untrusted content there. The manual **Phone Home Screen preview** workflow publishes only the built site from `main`, not the desktop or relay.
 
@@ -43,7 +51,7 @@ The run commands generate native projects locally. Rebuild after changing native
 2. In Suite settings, under **Mobile companion**, choose **Link a phone** and enter the `wss://` relay origin. On the phone tap **Scan QR code** and grant camera access. Use a phone or emulator with a camera that can see the desktop code. No gallery import, clipboard pairing, microphone or photo storage.
 3. Check the complete relay host and port before tapping **Connect to relay**. Verify all six digits on both screens, then approve on the computer. The invitation lasts two minutes. Treat the QR like a password: someone who copied it and recorded the pairing exchange could recover the session. Cancel on both devices if anything differs.
 4. **Chat** displays recent messages as inert text, sends up to 8,000 characters when idle, and offers Stop when Suite permits it. **History** searches this workspace’s Suite chats, not separate Electron history. **Agents** shows the active conversation, queue count and confirmed checklist, not external workers. **Mission** shows saved progress, phases and upcoming work. Both views can be truncated by the desktop. **Settings** shows the linked workspace, model and provider; display choices reset on app restart. Model setup and approvals remain on the computer.
-5. Choose **Settings → Unlink phone** to forget the session. Keep the app open until Suite confirms removal. If the phone reports local removal only, also choose **Unlink phone** in desktop Settings. That can happen if the connection drops or you background the app during unlinking. Switching workspaces, closing the linked window or quitting invalidates the session; remove the old phone link and scan again. There is no persistent cloud inbox.
+5. Choose **Settings → Unlink phone** on either device. Desktop unlink revokes access even when the phone is offline. A connected phone also clears its saved pairing on receipt of the authenticated unlink notice. If the other device was offline or removal wasn't confirmed, unlink there too. Forgetting the saved workspace removes its desktop links. No chats are deleted by unlinking, and there is no cloud inbox.
 
 ## Privacy and connection limits
 
@@ -53,6 +61,8 @@ The run commands generate native projects locally. Rebuild after changing native
 - Keep both clocks synchronized (60-second tolerance). For failed pairing, check the certificate and relay, create a new invitation and rescan. If the camera was denied, allow it in phone settings. No account, sign-in, push delivery, arbitrary commands, tool approvals or automatic retries of sends.
 
 ## v1 transport for integration tests
+
+New pairings also receive `workers` and `tasks`. Worker requests use the current chat `id` and `version` plus `run` for `workerStop`, and `run` and `revision` for `workerPause` and `workerResume`. Never target a replacement run or retry an unconfirmed write automatically. A missing field means the link lacks that capability; `null` means the desktop could not load it.
 
 `link.mjs` imports no platform modules. Call it from Node 22 after `npm ci` in `mobile/`. The injected socket constructor must implement the WebSocket event properties (`onopen`, `onmessage` with `event.data` as text, `onclose`, `onerror`), `send(text)` and `close()`. Do not enable redirects.
 

@@ -38,10 +38,14 @@ SCHEMAS = [
             'Supply the complete text with LF. Suite checks the user’s edit policy.',
             ['path', 'content'], path=_PATH, content=_STRING),
     _schema('terminal', 'Request a project command, e.g. npm test, npm run build, python -m unittest, '
-            'pytest, git status, git diff, node --test [file.js], node --check file.mjs, or '
-            'node scripts/chain/queue.mjs --list or --next. Node files: literal .js/.mjs/.cjs relative paths. '
+            'pytest, git status, git diff, node --test [file.js] or node --check file.mjs (literal .js/.mjs/.cjs paths). '
+            'Rust: cargo build, cargo check or cargo test; optional --quiet and project-relative Cargo.toml, '
+            'e.g. cargo test --manifest-path programs/Cargo.toml. Fixed scripts: node gui/test.js, '
+            'bash scripts/setup-vendor.sh --check, node scripts/chain/queue.mjs --list or --next, '
+            'node scripts/chain/queue.mjs --ready 01-baseline (exact 01–32 ID, assigned stage only for queue workers). '
+            'No gate, driver or receipt commands. '
             'npm ci and git restore -- path can destroy work; only request '
-            'when explicitly asked. No shell, chaining or redirects. Output has separate permissions.',
+            'when explicitly asked. No shell strings, chaining or redirects. Output has separate permissions.',
             ['command'], command=_STRING),
 ]
 _PARAMS = {s['name']: s['parameters'] for s in SCHEMAS}
@@ -117,9 +121,10 @@ class _Files:
 
 
 class ProjectTools:
-    def __init__(self, project: Project, approve, stopped: Event, *, gated=False):
+    def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None):
         self.project = project
         self._gated = gated
+        self._stage_id = stage_id
         self._files = _Files(project)
         self._approve = approve
         self._stopped = stopped
@@ -266,7 +271,10 @@ class ProjectTools:
         self._command_idle.wait()
 
     def _terminal(self, command):
-        from .project_command import run
+        from .project_command import QUEUE_READY, run
+
+        if self._gated and command.startswith(QUEUE_READY) and command[len(QUEUE_READY):] != self._stage_id:
+            raise ProjectError('A queue worker can only request --ready for its assigned stage.')
 
         def authorize(*args):
             self._ask(*args)

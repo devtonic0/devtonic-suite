@@ -7,7 +7,7 @@ import ssl
 from threading import Event, Thread
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from devtonic_suite import phone_link
 from devtonic_suite.phone_link import PhoneLink
@@ -80,6 +80,15 @@ class BoundaryTests(unittest.TestCase):
 
     def test_action_allowlist_even_without_optional_dependencies(self):
         active = {'id': 1, 'version': 0}
+        target = dict(active, run='ac' * 16)
+        for op in ('workerPause', 'workerResume', 'workerStop'):
+            args = target if op == 'workerStop' else dict(target, revision=5)
+            self.assertTrue(phone_link._valid_action(op, args))
+            for bad in (dict(args, run='aa'), dict(args, run='x' * 32), dict(args, id=False),
+                        dict(args, command='anything'), dict(args, revision=True), active):
+                self.assertFalse(phone_link._valid_action(op, bad))
+        self.assertFalse(phone_link._valid_action('workerStart', target))
+        self.assertFalse(phone_link._valid_action('workerStop', dict(target, revision=1)))
         for name, args in [('state', {}), ('unlink', {}), ('send', dict(active, text='a' * 8000)),
                            ('new', active), ('stop', active), ('select', dict(active, target=2))]:
             self.assertTrue(phone_link._valid_action(name, args))
@@ -237,6 +246,114 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(len(self.actions), 5)
         with self.assertRaises(ConnectionClosed):
             self.peer.recv(timeout=2)
+
+    def test_only_confirmed_link_survives_a_new_transport_until_phone_unlinks(self):
+        record = Mock()
+        self.pair(acknowledge=False)
+        with self.assertRaises(ValueError):
+            self.link.remember(record)
+        record.save.assert_not_called()
+        self.ask()
+        self.link.remember(record)
+        saved = record.save.call_args.args
+        self.assertTrue(saved == (self.origin + '/v1/' + self.room, self.key))
+        self.link.close()
+        record.clear.assert_not_called()
+        self.now += 86400
+        record.load.return_value = saved
+        self.link = PhoneLink.restore(record, self.dispatch, clock=lambda: self.now, allow_loopback=True)
+        self.addCleanup(self.link.close)
+        self.assertFalse(self.link.invitation())
+        self.assertEqual(self.link.status(), 'reconnecting')
+        self.link.start()
+        self.peer = self.peers.get(timeout=4)
+        self.assertTrue(self.peer.request.path == '/v1/' + self.room)
+        self.assertEqual(self.ask()['data'], self.result)
+        self.assertEqual(len(self.confirmed), 1)
+        self.assertIs(self.ask('unlink')['data'], True)
+        record.clear.assert_called_once_with()
+        wait_for(lambda: self.link.status() == 'closed')
+
+    def test_desktop_unlink_sends_authenticated_notice_and_removes_saved_link(self):
+        self.pair()
+        record = Mock()
+        self.link.remember(record)
+        self.link.close(unlink=True)
+        self.assertEqual(self.link.status(), 'closed')
+        record.clear.assert_called_once_with()
+        notice = self.response()
+        self.assertEqual(set(notice), {'type', 'id', 'at'})
+        self.assertEqual(notice['type'], 'unlinked')
+        self.assertEqual(notice['at'], self.now)
+        self.assertRegex(notice['id'], r'^[a-f0-9]{32}$')
+
+    def test_unlink_notice_precedes_socket_exit_when_dispatch_returns(self):
+        self.pair()
+        self.link.remember(Mock())
+        dispatching, sending, resume = Event(), Event(), Event()
+        socket = self.link._socket
+        send = socket.send
+
+        def dispatch(name, args):
+            dispatching.set()
+            sending.wait(3)
+            return self.result
+
+        def delayed_notice(frame):
+            sending.set()
+            resume.wait(3)
+            send(frame)
+
+        self.link._dispatch = dispatch
+        self.peer.send(self.frame(self.request()))
+        self.assertTrue(dispatching.wait(3))
+        with patch.object(socket, 'send', delayed_notice):
+            try:
+                self.link.close(unlink=True)
+                self.assertTrue(sending.wait(3))
+                self.assertEqual(self.link.status(), 'closed')
+                # No late reply and no early close from the receive loop.
+                with self.assertRaises(TimeoutError):
+                    self.peer.recv(timeout=.2)
+            finally:
+                resume.set()
+            self.assertEqual(self.response()['type'], 'unlinked')
+            with self.assertRaises(ConnectionClosed):
+                self.peer.recv(timeout=2)
+
+    def test_unlink_still_revokes_access_when_notice_cannot_be_encoded(self):
+        self.pair()
+        record = Mock()
+        self.link.remember(record)
+        with patch.object(phone_link, '_encode', side_effect=OSError):
+            self.link.close(unlink=True)
+        record.clear.assert_called_once_with()
+        self.assertEqual(self.link.status(), 'closed')
+        with self.assertRaises(ConnectionClosed):
+            self.peer.recv(timeout=2)
+
+    def test_restore_never_issues_an_invitation_or_connects_to_an_unsafe_address(self):
+        record = Mock()
+        record.load.return_value = None
+        self.assertIsNone(PhoneLink.restore(record, self.dispatch))
+        for saved in [(self.origin + '/v1/' + 'a' * 32, secrets.token_bytes(32)),
+                      ('wss://example.test/v1/short', secrets.token_bytes(32)),
+                      ('wss://example.test/v1/' + 'a' * 32, b'')]:
+            record.load.return_value = saved
+            with self.assertRaises(ValueError):
+                PhoneLink.restore(record, self.dispatch)
+        self.assertTrue(self.peers.empty())
+
+    def test_unlink_storage_failure_never_confirms_or_keeps_accepting_actions(self):
+        self.pair()
+        record = Mock()
+        record.clear.side_effect = OSError('private')
+        self.link.remember(record)
+        self.peer.send(self.frame(self.request('unlink')))
+        wait_for(lambda: self.link.status() == 'unavailable')
+        with self.assertRaises(ConnectionClosed):
+            self.peer.recv(timeout=2)
+        self.assertFalse(self.actions)
 
     def test_missing_key_receipt_never_completes_pairing_or_accepts_a_write(self):
         self.pair(acknowledge=False)

@@ -33,7 +33,9 @@
 .suite-chat .dot { flex:none }
 .suite-chat .dot.attention { background:var(--warn) }
 .suite-chat .chat-scroll { min-height:min(18%,90px); overscroll-behavior:contain }
-.suite-chat .chat-scroll > .msg:last-child { margin-bottom:6px }
+.suite-chat .chat-log { display:flow-root; min-width:0 }
+.suite-chat .chat-log:has(.welcome) { display:flex; flex:1 }
+.suite-chat .chat-log > .msg:last-child { margin-bottom:6px }
 .suite-chat .welcome { min-width:0 }
 .suite-chat .chat-copy-target { position:fixed; top:0; left:-10000px; opacity:0; pointer-events:none }
 .suite-chat .msg-system {

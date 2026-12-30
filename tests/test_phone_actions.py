@@ -33,7 +33,7 @@ class PhoneActionTests(unittest.TestCase):
         self.studio = Studio(self.chat)
         self.addCleanup(self.studio.close)
         self.studio.choose(self.project)
-        self.channel = PhoneActions(self.studio)
+        self.channel = PhoneActions(self.studio, controls=True)
         self.original = self.channel.call('state', {})
         self.current = {k: self.original['chat'][k] for k in ('id', 'version')}
 
@@ -59,6 +59,20 @@ class PhoneActionTests(unittest.TestCase):
         self.assertEqual(len(self.chat.state()['chats']), 1)
         self.agent.ask.assert_not_called()
 
+    def test_an_earlier_desktop_session_cannot_replay_a_write_after_restore(self):
+        link = PhoneActions(self.studio)
+        fresh = link.call('state', {})['chat']
+        self.assertEqual(fresh['id'], self.current['id'])
+        self.assertEqual(link.call('state', {})['chat']['version'], fresh['version'])
+        with self.assertRaises(ValueError):
+            link.call('send', dict(self.current, text='stale'), admission=nullcontext())
+        self.assertFalse(self.chat.workspace.busy)
+        self.agent.ask.assert_not_called()
+        self.assertNotEqual(fresh['version'], self.current['version'])
+        self.assertLess(fresh['version'], 2**53)
+        changed = link.call('new', dict(id=fresh['id'], version=fresh['version']), admission=nullcontext())
+        self.assertNotEqual(changed['chat']['id'], fresh['id'])
+
     def test_chat_send_is_tool_free_and_preserves_desktop_drafts(self):
         self.studio.view['drafts'] = {str(self.chat.active): 'Hi there'}
         self.assertTrue(self.chat.workspace.project_access)
@@ -76,7 +90,7 @@ class PhoneActionTests(unittest.TestCase):
             self.admitted('send', {**self.current, 'text': 'duplicate'})
         self.agent.ask.assert_called_once_with('Hi there')
 
-    def test_desktop_unlink_during_final_project_check_prevents_phone_turn(self):
+    def linked_host(self):
         host = Desktop.__new__(Desktop)
         host.worker = SimpleNamespace(studio=self.studio, jobs=Queue())
         host.closed = host.restarting = host.writing = host.modal = False
@@ -87,6 +101,42 @@ class PhoneActionTests(unittest.TestCase):
         host.state = self.studio.state()
         link = host.phone = PhoneLink('wss://example.test', bool, dict)
         link._status = 'linked'  # Already admitted by the transport. No network.
+        return host
+
+    def test_project_decision_restricts_phone_polls_and_pause_reply_until_closed(self):
+        host = self.linked_host()
+        run = dict(id='ac' * 16, revision=1, status='running', labels=['one', 'two'], results=[], phase='Review')
+        self.studio.chains = Mock(state={'error': '', 'runs': [run]})
+        self.studio.chains.control.side_effect = lambda *_: run.update(status='pausing', revision=2)
+
+        def request(name='state', **args):
+            result = Future()
+            host.queue_phone(host.phone, self.channel, name, args, result)
+            host.worker.jobs.get_nowait()()
+            return result.result(timeout=1)
+
+        self.assertTrue(request()['chat']['canSend'])
+        host.modal = host._project_decision = True
+        running = request()
+        self.assertTrue(running['workers'][0]['canPause'])
+        paused = request('workerPause', **self.current, run=run['id'], revision=1)
+        self.assertEqual(paused['workers'][0]['status'], 'pausing')
+        for source, view in [('running', running), ('pause reply', paused), ('poll', request())]:
+            with self.subTest(source=source):
+                self.assertTrue(view['workers'][0]['canStop'])
+                self.assertFalse(view['workers'][0]['canResume'])
+                self.assertFalse(view['chat']['canSend'])
+                self.assertIn('computer', view['chat']['sendReason'])
+
+        host.modal = host._project_decision = False
+        restored = request()
+        self.assertTrue(restored['chat']['canSend'])
+        self.assertEqual(restored['chat']['sendReason'], '')
+        self.assertTrue(restored['workers'][0]['canResume'])
+
+    def test_desktop_unlink_during_final_project_check_prevents_phone_turn(self):
+        host = self.linked_host()
+        link = host.phone
         entered, release = Event(), Event()
         check = self.chat._check_project
 
@@ -131,6 +181,46 @@ class PhoneActionTests(unittest.TestCase):
         self.assertEqual(len(new['chats']), 2)
         old = self.admitted('select', {'id': new['id'], 'version': new['version'], 'target': active['id']})
         self.assertEqual(old['chat']['id'], active['id'])
+
+    def test_phone_explains_disabled_sends_and_leaves_the_desktop_progress_edit_intact(self):
+        self.chat.workspace.resume_history = [('user', 'local context')]
+        locked = self.channel.call('state', {})['chat']
+        self.assertFalse(locked['canSend'])
+        self.assertIn('context', locked['sendReason'].lower())
+        self.chat.workspace.resume_history = []
+        (self.project / 'devtonic-progress.json').write_text(json.dumps({'version': 1, 'items': [
+            {'title': 'Completed', 'done': True}, {'title': 'Check the change', 'done': False}]}))
+        insights = self.studio.insights
+        original = insights.handle('progress.load', {})
+        view = self.channel.call('state', {})
+        self.assertTrue(view['chat']['canSend'])
+        self.assertEqual(view['tasks'], {'count': 2, 'done': 1, 'items': [
+            {'text': 'Check the change', 'status': 'pending'}, {'text': 'Completed', 'status': 'completed'}]})
+        self.assertEqual(insights.handle('progress.save', {'revision': original['revision'], 'items': []})['items'], [])
+
+    def test_phone_does_not_offer_send_when_the_desktop_has_lost_its_route(self):
+        from devtonic_suite.project import ProjectError
+        self.studio.setup = Mock()
+        with patch('devtonic_suite.home.check_current'), patch.object(
+                self.studio, '_check_route', side_effect=ProjectError('private diagnostic')):
+            chat = self.channel.call('state', {})['chat']
+            self.assertFalse(chat['canSend'])
+            self.assertIn('connection', chat['sendReason'])
+            self.assertNotIn('private diagnostic', str(chat))
+            with self.assertRaises(ValueError):
+                self.admitted('send', dict(self.current, text='not admitted'))
+        self.agent.ask.assert_not_called()
+
+    def test_phone_sees_bounded_saved_tasks_not_notes_or_hidden_attributes(self):
+        tasks = [{'text': 'Work ' + str(i), 'done': i < 12, 'details': 'hidden attribute'} for i in range(130)]
+        data = {'todos': tasks, 'notes': 'hidden notes'}
+        (self.project / 'devtonic.config.json').write_text(json.dumps(data))
+        view = self.channel.call('state', {})
+        self.assertNotIn('hidden', json.dumps(view))
+        self.assertEqual((view['tasks']['done'], view['tasks']['count']), (12, 130))
+        self.assertEqual(view['tasks']['items'][0], {'text': 'Work 12', 'status': 'pending'})
+        self.assertLessEqual(len(view['tasks']['items']), 100)
+        self.assertNotIn('tasks', PhoneActions(self.studio, controls=False).call('state', {}))
 
     def test_remote_history_never_becomes_a_tool_capable_session(self):
         self.chat.configure({'suite.env_prompts': True})

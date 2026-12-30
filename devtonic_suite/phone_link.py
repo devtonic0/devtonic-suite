@@ -1,4 +1,4 @@
-"""One outbound, memory-only phone link per Suite window and workspace epoch.
+"""One outbound phone transport per Suite window and workspace epoch.
 
 Keep the invitation private. Someone with a copy and a recording of the pairing
 exchange can recover the session key. Only the native owner may display it.
@@ -20,6 +20,7 @@ _MAX_FRAME = 524288
 _MAX_IDS = 4096
 _SKEW = 60
 _FAILURE = 'Could not complete that action. Check the desktop.'
+WORKER_CONTROLS = {'workerStop': 'stop', 'workerPause': 'pause', 'workerResume': 'resume'}
 
 
 def _valid_origin(origin, allow_loopback):
@@ -85,10 +86,17 @@ def _valid_action(name, args):
         return False
     if name in ('state', 'unlink'):
         return not args
-    if name not in ('send', 'new', 'stop', 'select'):
+    if name not in ('send', 'new', 'stop', 'select') and name not in WORKER_CONTROLS:
         return False
     numbers = {'id', 'version', 'target'} if name == 'select' else {'id', 'version'}
-    if args.keys() != (numbers | {'text'} if name == 'send' else numbers):
+    extra = {'text'} if name == 'send' else set()
+    if name in WORKER_CONTROLS:
+        if not isinstance(args.get('run'), str) or not re.fullmatch('[0-9a-f]{32}', args['run']):
+            return False
+        extra = {'run'}
+        if name != 'workerStop':
+            numbers.add('revision')
+    if args.keys() != numbers | extra:
         return False
     if not all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in numbers):
         return False
@@ -174,12 +182,40 @@ class PhoneLink:
         self._key = None
         self._seen = {}
         self._last_request = 0
+        self._record = None
+        self._notice = None
+        self._notice_sent = Event()
+
+    @classmethod
+    def restore(cls, record, dispatch, **options):
+        saved = record.load()
+        if saved is None:
+            return None
+        url, key = saved
+        origin, _, room = url.rpartition('/v1/')
+        if not re.fullmatch('[0-9a-f]{32}', room) or not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError('Invalid saved phone link.')
+        link = cls(origin, lambda _: False, dispatch, **options)
+        link._room, link._url, link._key = room, url, key
+        link._record = record
+        link._status = 'reconnecting'
+        return link
+
+    def remember(self, record):
+        # Never save an invitation or an unacknowledged key. The first state
+        # reply waits at the desktop until the native panel commits the link.
+        with self._lock:
+            if self._status != 'linked' or not self._active() or self._record is not None:
+                raise ValueError('Phone link not confirmed.')
+            record.save(self._url, self._key)
+            self._record = record
 
     def start(self):
         with self._lock:
             if self._started or self._done.is_set():
                 return
             self._started = True
+        Thread(target=self._watch, name='phone-revoke', daemon=True).start()
         Thread(target=self._run, name='phone-link', daemon=True).start()
 
     def status(self) -> str:
@@ -193,8 +229,27 @@ class PhoneLink:
                 return ''
             return _json(dict(v=1, url=self._url, secret=self._key.hex(), expires=self._expires))
 
-    def close(self):
+    def _forget(self):
+        if self._record is not None:
+            try:
+                self._record.clear()
+            except Exception:
+                self._finish('unavailable')
+                raise ValueError('Could not remove the saved phone link.') from None
+            self._record = None
+
+    def close(self, *, unlink=False):
+        """Closing a workspace stops access. Only an explicit unlink forgets it."""
         with self._lock:
+            if unlink:
+                self._forget()
+                if self._status == 'linked':
+                    try:
+                        notice = dict(type='unlinked', id=secrets.token_hex(16), at=int(self._clock()))
+                        self._notice = _encode(notice, self._key, self._room)
+                    except Exception:
+                        # Losing the notification must not leave a live session.
+                        self._notice = None
             self._finish('closed')
 
     @contextmanager
@@ -224,8 +279,15 @@ class PhoneLink:
         while not self._done.wait(None if self.status() == 'linked' else .25):
             pass
         with self._lock:
-            ws = self._socket
+            ws, notice = self._socket, self._notice
         if ws is not None:
+            if notice:
+                try:
+                    ws.send(notice)  # Best effort only; local revocation already succeeded.
+                except Exception:
+                    pass
+                finally:
+                    self._notice_sent.set()
             try:
                 ws.close()
             except Exception:
@@ -244,7 +306,6 @@ class PhoneLink:
                             self._key = secrets.token_bytes(32)
                             self._expires = int(self._clock()) + 120
                             self._deadline = monotonic() + 120
-                            Thread(target=self._watch, name='phone-revoke', daemon=True).start()
                         self._status = 'waiting' if self._expires else 'linked'
                     delay = .5
                     while not self._done.is_set():
@@ -253,10 +314,14 @@ class PhoneLink:
                         except TimeoutError:
                             continue
                         self._receive(ws, frame)
+                    # Exiting the transport context also closes the socket. Give
+                    # the watchdog its send attempt first, off the GUI thread.
+                    if self._notice is not None:
+                        self._notice_sent.wait(timeout=1)
             except ImportError:
                 with self._lock:
                     if self._active():
-                        self._finish('offline')
+                        self._finish('unavailable' if self._record else 'offline')
                 return
             except Exception:
                 # Never log transport details, URLs, frames or exception text.
@@ -337,6 +402,12 @@ class PhoneLink:
 
     def _request(self, ws, body):
         unlink = body['name'] == 'unlink'
+        if unlink:
+            # Never acknowledge revocation before deleting the durable copy.
+            with self._lock:
+                if not self._active():
+                    return
+                self._forget()
         try:
             result = True if unlink else self._dispatch(body['name'], body['args'])
             payload = {'data': result}

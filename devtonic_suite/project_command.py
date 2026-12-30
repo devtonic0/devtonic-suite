@@ -1,18 +1,22 @@
 """Explicitly approved developer commands, not a shell or a sandbox."""
 from contextlib import closing, contextmanager, nullcontext
+from datetime import date
 import errno
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import selectors
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 from time import monotonic
+import tomllib
 
 from .project import ProjectError, _relative, _version
 from .review import check_review_path
@@ -36,12 +40,19 @@ _PYTEST = {'pytest', 'pytest -q', 'pytest -v', 'pytest -x', 'pytest tests', 'pyt
 _UNITTEST = {'unittest' + discovery + flag for discovery in ('', ' discover', ' discover -s tests')
              for flag in ('', ' -v', ' -q')}
 QUEUE_SCRIPT = 'scripts/chain/queue.mjs'
+QUEUE_READY = f'node {QUEUE_SCRIPT} --ready '
+_VENDOR_CHECK = 'bash scripts/setup-vendor.sh --check'
+_TOOLCHAIN = 'rust-toolchain.toml'
+_RUST_MISSING = 'No trusted installation of the requested Rust toolchain. Suite will not install one.'
 
 
 def _node_file(command):
-    # Literal test/syntax targets and the two selector operations only. In
-    # particular, never treat a stage label as an executable or an option.
-    if command in (f'node {QUEUE_SCRIPT} --list', f'node {QUEUE_SCRIPT} --next'):
+    if command == 'node gui/test.js':
+        return 'gui/test.js'
+    # Match worker_queue.selection: a numbered ID only, never the title or another option.
+    if command in (f'node {QUEUE_SCRIPT} --list', f'node {QUEUE_SCRIPT} --next') or (
+            command.startswith(QUEUE_READY) and
+            re.fullmatch(r'(?:0[1-9]|[12][0-9]|3[0-2])-[a-z][a-z-]*', command[len(QUEUE_READY):])):
         return QUEUE_SCRIPT
     match = re.fullmatch(r'node --(?:check|test) ([A-Za-z0-9_][A-Za-z0-9_./-]*\.[cm]?js)', command)
     if not match or any(part in ('', '.', '..') for part in match[1].split('/')):
@@ -54,6 +65,78 @@ def _node_file(command):
     return path.as_posix()
 
 
+def _cargo_manifest(tail):
+    match = re.fullmatch(r'(?:build|check|test)( --quiet)?(?: --manifest-path '
+                         r'((?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*Cargo\.toml)( --quiet)?)?', tail)
+    if not match or match[1] and match[3]:
+        raise ProjectError(_INVALID)
+    path = _relative(match[2] or 'Cargo.toml')
+    check_review_path(path)
+    return path.as_posix()
+
+
+def _rust_channel(pin):
+    if pin is None:
+        return 'stable'
+    try:
+        spec = tomllib.loads(pin.text)['toolchain']
+        channel = spec['channel']
+        if 'path' not in spec and re.fullmatch(r'stable|nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}', channel):
+            if channel != 'stable':
+                date.fromisoformat(channel.removeprefix('nightly-'))
+            return channel
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise ProjectError('Use an installed stable or nightly-YYYY-MM-DD channel in rust-toolchain.toml.')
+
+
+def _rust_tools(folder):
+    suffix = '.exe' if _WINDOWS else ''
+    return tuple(folder / (name + suffix) for name in ('cargo', 'rustc', 'rustdoc'))
+
+
+def _trusted_rust(project, path):
+    if _WINDOWS:
+        from .windows_command import _trusted
+        return _trusted(project, path)
+    if (not path.is_absolute() or path.anchor == '//' or '..' in path.parts or not str(path).isprintable()
+            or path.is_relative_to(project.root) or project._in_profile(path)):
+        return False
+    try:
+        # No linked toolchains, writable public directories or rustup proxy hard links.
+        for parent in reversed(path.parents):
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid())
+                    or (info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX)):
+                return False
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid in (0, os.geteuid())
+                and not info.st_mode & 0o022 and os.access(path, os.X_OK))
+    except OSError:
+        return False
+
+
+def _cargo(project, pin):
+    # Never run rustup or consult its settings, a project path, PATH or RUSTUP_HOME.
+    channel = _rust_channel(pin)
+    arch = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}.get(
+        platform.machine().lower())
+    if _WINDOWS:
+        from .windows_command import _folder
+        home, host = _folder(0x28), 'pc-windows-msvc'  # CSIDL_PROFILE
+    else:
+        home = Path.home()
+        host = 'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'
+    folders = [home / '.rustup/toolchains' / f'{channel}-{arch}-{host}' / 'bin'] if arch else []
+    if pin is None and not _WINDOWS:
+        folders.extend(map(Path, _PATH.split(os.pathsep)))  # An unpinned system installation is OK too.
+    for folder in folders:
+        tools = _rust_tools(folder)
+        if all(_trusted_rust(project, tool) for tool in tools):
+            return str(tools[0])
+    raise ProjectError(_RUST_MISSING)
+
+
 def _waitid():
     return callable(getattr(os, 'waitid', None)) and all(
         hasattr(os, field) for field in ('P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT'))
@@ -64,13 +147,13 @@ def _darwin_kqueue():
             all(hasattr(select, field) for field in ('kevent', 'KQ_FILTER_PROC', 'KQ_EV_ADD', 'KQ_NOTE_EXIT')))
 
 
-def _argv(project, command):
-    # Ordinary desktop launches need not inherit a usable PATH. Never search
-    # the project, a shell's aliases, the Agent's environment or Suite's Python.
+def _arguments(command):
+    # Reject unsupported forms before any read decision or project file lookup.
     if type(command) is not str or len(command) > 128:
         raise ProjectError(_INVALID)
     name, _, tail = command.partition(' ')
     args = tail.split()
+    source = None
     if name in ('python', 'python3') and tail.startswith('-m ') and tail[3:] in _UNITTEST | _PYTEST:
         name = 'python3'
     elif command in _PYTEST:
@@ -94,14 +177,26 @@ def _argv(project, command):
                 *args, '--ignore-submodules=all', '--']
     elif name == 'node':
         if command != 'node --test':
-            _node_file(command)
+            source = _node_file(command)
+    elif command == _VENDOR_CHECK:
+        source = args[0]
+    elif name == 'cargo':
+        source = _cargo_manifest(tail)
     else:
         raise ProjectError(_INVALID)
+    return name, args, source
+
+
+def _argv(project, name, args, pin):
+    # Ordinary desktop launches need not inherit a usable PATH. Never search
+    # the project, a shell's aliases, the Agent's environment or Suite's Python.
+    if not _WINDOWS and (os.name != 'posix' or not hasattr(os, 'killpg') or not (_waitid() or _darwin_kqueue())):
+        raise ProjectError('Command execution needs process group and non-reaping wait support.')
+    if name == 'cargo':
+        return [_cargo(project, pin), *args]
     if _WINDOWS:
         from .windows_command import resolve
         return [*resolve(project, name), *args]
-    if os.name != 'posix' or not hasattr(os, 'killpg') or not (_waitid() or _darwin_kqueue()):
-        raise ProjectError('Command execution needs process group and non-reaping wait support.')
     executable = shutil.which(name, path=_PATH)
     if not executable:
         raise ProjectError('Command not installed in the system executable path.')
@@ -260,6 +355,8 @@ def _posix(argv, fd, env, stopped):
 def _versions(argv, command):
     # On Windows npm is a JS entry point alongside the trusted node.exe.
     paths = argv[:2] if _WINDOWS and command.startswith('npm ') else argv[:1]
+    if command.startswith('cargo '):
+        paths = _rust_tools(Path(argv[0]).parent)
     return tuple(_version(os.stat(path)) for path in paths)
 
 
@@ -285,25 +382,31 @@ def _check_restore(project, target, index):
         raise ProjectError(_INDEX_ERROR)
 
 
-def _run(project, command, argv, versions, stopped, job, *, probe=False, index=None, target=None, script=None):
+def _run(project, command, argv, versions, stopped, job, *, probe=False, index=None, target=None, source=None, pin=None):
     with tempfile.TemporaryDirectory(prefix='suite-command-', dir=_scratch(project)) as home:
         env = _environment(home, command.startswith('git '))
         if job:
             env.update(job.environment(home, argv[0], npm=command.startswith('npm ')))
+        name, args, _ = _arguments(command)
+        if name == 'cargo':
+            _, rustc, rustdoc = _rust_tools(Path(argv[0]).parent)
+            env.update(RUSTC=str(rustc), RUSTDOC=str(rustdoc), CARGO_HOME=str(Path(home) / '.cargo'))
+            if project.read(_TOOLCHAIN, missing_ok=True) != pin:
+                raise ProjectError('The Rust toolchain selection changed while awaiting approval.')
         if index is not None:
             # Restore from the verified snapshot, never from a live index that could
             # become a subtree between the final check and Git opening the file.
             snapshot = Path(home) / 'index'
             snapshot.write_bytes(index)
             env['GIT_INDEX_FILE'] = str(snapshot)
-        if _argv(project, command) != argv or _versions(argv, command) != versions:
+        if _argv(project, name, args, pin) != argv or _versions(argv, command) != versions:
             raise ProjectError('The executable changed. Check the installation.')
         if probe:
             argv = [*argv[:-4], 'ls-files', '--stage', '-z', '--', argv[-1]]
         elif target is not None:
             _check_restore(project, target, index)
-        if script is not None and project.read(script.path) != script:
-            raise ProjectError('The script changed while awaiting approval. Review it again.')
+        if source is not None and project.read(source.path) != source:
+            raise ProjectError('The script or manifest changed while awaiting approval. Review it again.')
         with project._folder(Path()) as folder:
             if stopped.is_set():
                 raise ProjectError('Turn stopped.')
@@ -319,16 +422,19 @@ def _run(project, command, argv, versions, stopped, job, *, probe=False, index=N
 
 
 def run(project, command, ask, stopped, *, consent_read):
-    argv = _argv(project, command)
-    versions = _versions(argv, command)
-    target = index = script = None
+    name, args, path = _arguments(command)
+    target = index = source = pin = None
     warning = ''
-    if command.startswith('node ') and command != 'node --test':
+    if path:
         consent_read()
-        script = project.read(_node_file(command))
-        if script.path.as_posix() == QUEUE_SCRIPT and argv[-1] in ('--list', '--next'):
+        source = project.read(path)
+        if name == 'cargo':
+            pin = project.read(_TOOLCHAIN, missing_ok=True)
+        elif args[0] == QUEUE_SCRIPT:
             warning = 'This runs a project-supplied queue selector, not a built-in read-only operation. '
-    elif command.startswith(_RESTORE):
+    argv = _argv(project, name, args, pin)
+    versions = _versions(argv, command)
+    if command.startswith(_RESTORE):
         # Even a failed read can disclose file existence or private content.
         consent_read()
         target = project.read(argv[-1])
@@ -345,12 +451,12 @@ def run(project, command, ask, stopped, *, consent_read):
             # Even a literal pathspec matches descendants. Compare the complete
             # stage-zero record (including the OID) in the approved and live indexes.
             expected = None
-            for source in (index, None):
+            for snapshot in (index, None):
                 with _job(project) as check:
-                    code, entry = _run(project, command, argv, versions, stopped, check, probe=True, index=source)
+                    code, entry = _run(project, command, argv, versions, stopped, check, probe=True, index=snapshot)
                 if (code or not re.fullmatch(r'100(?:644|755) [0-9a-f]{40}(?:[0-9a-f]{24})? 0\t'
                                              + re.escape(argv[-1]) + '\0', entry)
                         or expected is not None and entry != expected):
                     raise ProjectError(_INDEX_ERROR)
                 expected = entry
-        return _run(project, command, argv, versions, stopped, job, index=index, target=target, script=script)
+        return _run(project, command, argv, versions, stopped, job, index=index, target=target, source=source, pin=pin)

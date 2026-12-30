@@ -17,8 +17,8 @@ const mod = {};
 compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(mod, createRequire(import.meta.url));
 const { AccessSettings, StudioContext } = mod.exports;
 
-function cards({ project = 'demo', chat = {}, review = {}, writing = {}, access = {}, saving = false } = {}) {
-  const state = { project, chat: { pending: [], ...chat }, review };
+function cards({ project = 'demo', chat = {}, review = {}, writing = {}, access = {}, saving = false, slot = 1 } = {}) {
+  const state = { project, chat: { pending: [], ...chat }, review, workspace: { slot } };
   const value = { state, writing, access: { ...initialAccess, ...access } };
   const html = renderToStaticMarkup(createElement(StudioContext.Provider, { value }, createElement(AccessSettings, { saving })));
   const card = label => html.split(`aria-label="${label}"`)[1].split('</section>')[0];
@@ -52,10 +52,23 @@ test('ready controls are clickable, and removing access or unlinking never waits
   const revoke = cards({ chat: { busy: true }, access: { full: true, phone: 'linked' } });
   assert.match(revoke.full, /aria-checked="true"/);
   assert.match(revoke.phone, /Unlink phone/);
+  assert.match(revoke.phone, /Tasks.*pause, resume or stop.*chains/);
+  assert.match(revoke.phone, /cannot approve tools/);
   for (const card of Object.values(revoke)) assert.doesNotMatch(card, /disabled=""|current turn/);
   const unavailable = cards({ access: { count: null } });
   assert.match(unavailable.full, /Check again/);
   assert.doesNotMatch(unavailable.phone, /disabled=""|Permissions unavailable/);
+});
+
+test('saved links remain revocable offline and temporary workspaces explain how to pair', () => {
+  for (const phone of ['linked', 'reconnecting', 'unavailable']) {
+    const html = cards({ access: { phone }, chat: { busy: true } }).phone;
+    assert.match(html, /Unlink phone/);
+    assert.doesNotMatch(html, /disabled=""/);
+  }
+  assert.match(cards({ access: { phone: 'linked' } }).phone, /reconnect/i);
+  assert.match(cards({ slot: 0 }).phone, /remember/i);
+  assert.match(cards({ slot: 0 }).phone, /disabled=""/);
 });
 
 test('relay setup is available before pairing, never asks for credentials and disappears when linked', () => {

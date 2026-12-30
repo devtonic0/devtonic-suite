@@ -1,7 +1,7 @@
 const phones = new Map([
   ['connecting', 'Connecting…'], ['waiting', 'Waiting for a scan'], ['confirming', 'Check the code'],
   ['linked', 'Phone linked'], ['reconnecting', 'Reconnecting…'], ['expired', 'Invitation expired'],
-  ['offline', 'Relay offline'], ['closed', 'Not linked'],
+  ['unavailable', 'Saved link unavailable'], ['offline', 'Relay offline'], ['closed', 'Not linked'],
 ]);
 
 export const initialAccess = Object.freeze({ full: false, count: 0, phone: 'closed' });

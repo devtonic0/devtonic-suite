@@ -317,33 +317,38 @@ function Transcript({ suggest }) {
   const { state: { chat, review, config }, act, notify, open } = useStudio();
   const ready = useChatReady();
   const scroll = useRef(null);
+  const content = useRef(null);
   const follow = useRef(true);
   const pin = () => {
     const el = scroll.current;
     if (follow.current && el?.clientHeight) el.scrollTop = el.scrollHeight;
   };
   useLayoutEffect(() => {
-    // rc-dock may hide a mounted pane while a turn completes.
+    // The dock can hide a mounted chat. Its viewport also stays the same
+    // size while a message, tool feed or late font layout grows inside it.
     const observer = new ResizeObserver(pin);
     observer.observe(scroll.current);
+    observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => { follow.current = true; }, [chat.turn]);
-  useLayoutEffect(pin, [chat.messages.length, chat.busy, chat.canRetry]);
+  useLayoutEffect(pin, [chat.turn, chat.messages.length, chat.messages.at(-1)?.text, chat.busy, chat.canRetry]);
   return <div className="chat-scroll" ref={scroll} onScroll={({ currentTarget: el }) => {
     if (el.clientHeight) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   }}>
-    {!chat.messages.length && <Welcome suggest={suggest} />}
-    {chat.messages.map((message, index) => message.who === 'worker'
-      ? <WorkerMessage key={message.run + message.status} {...message} /> : <Message key={index} {...message} notify={notify}
-      showCost={config?.['display.show_cost']} showStats={config?.['suite.show_stats']} />)}
-    {!!chat.requests?.length && <button className="tb-btn env-hint" onClick={() => open('secrets')}>
-      Open Secrets · {chat.requests.join(', ')} <ArrowUpRight size={13}/></button>}
-    {chat.busy && <Activity key={chat.turn} chat={chat} />}
-    {chat.canRetry && <button className="tb-btn chat-retry" disabled={review.locked || !ready}
-      onClick={() => act('chat.retry', destination(chat))} title="Retry the last prompt without resuming the queue">
-      <RotateCcw size={13} /> Retry
-    </button>}
+    <div className="chat-log" ref={content}>
+      {!chat.messages.length && <Welcome suggest={suggest} />}
+      {chat.messages.map((message, index) => message.who === 'worker'
+        ? <WorkerMessage key={message.run + message.status} {...message} /> : <Message key={index} {...message} notify={notify}
+        showCost={config?.['display.show_cost']} showStats={config?.['suite.show_stats']} />)}
+      {!!chat.requests?.length && <button className="tb-btn env-hint" onClick={() => open('secrets')}>
+        Open Secrets · {chat.requests.join(', ')} <ArrowUpRight size={13}/></button>}
+      {chat.busy && <Activity key={chat.turn} chat={chat} />}
+      {chat.canRetry && <button className="tb-btn chat-retry" disabled={review.locked || !ready}
+        onClick={() => act('chat.retry', destination(chat))} title="Retry the last prompt without resuming the queue">
+        <RotateCcw size={13} /> Retry
+      </button>}
+    </div>
   </div>;
 }
 

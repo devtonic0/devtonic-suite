@@ -74,7 +74,7 @@ def require_phone_tests(result):
 
 def check_phone_runtime():
     tests = Path(__file__).resolve().parents[1] / 'tests'
-    for name in ('test_phone_link', 'test_phone_pairing'):
+    for name in ('test_phone_link', 'test_phone_pairing', 'test_phone_store'):
         spec = importlib.util.spec_from_file_location(name, tests / (name + '.py'))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

@@ -240,6 +240,7 @@ class Desktop(AccessControls):
     def loaded(self, event):
         if not self.ready and local_page(event.GetURL(), self.entry):
             self.ready = True
+            self.restore_phone()
             self.send('startStudio', {'token': self.token, 'state': self.state})
             notify_started()
 
@@ -278,6 +279,7 @@ class Desktop(AccessControls):
                 self.dirty = self.writing = self.code_dirty = False
             self.state = reply['state']
             if switched:
+                self.restore_phone()
                 self.frame.SetTitle(self.window_title())
         self.send('receiveStudio', reply)
         if 'id' in reply and reply['id'] == getattr(self, 'switching', None):

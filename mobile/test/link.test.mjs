@@ -54,9 +54,9 @@ function harness(options = {}) {
       assert.equal(obj.type, pair ? 'pair' : 'request');
       return obj;
     }
-    frame(data, side = 'desktop') {
+    frame(data, side = 'desktop', encryptionKey = data.type === 'linked' ? secret : key) {
       const nonce = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', Buffer.from(data.type === 'linked' ? secret : key, 'hex'), nonce);
+      const cipher = createCipheriv('aes-256-gcm', Buffer.from(encryptionKey, 'hex'), nonce);
       cipher.setAAD(aad(side));
       const raw = Buffer.from(JSON.stringify({ at: time, ...data }));
       return Buffer.concat([nonce, cipher.update(raw), cipher.final(), cipher.getAuthTag()]).toString('hex');
@@ -69,7 +69,8 @@ function harness(options = {}) {
     async setItemAsync(_, value) { stored = value; },
     async deleteItemAsync() { stored = null; },
   };
-  const link = createLink({ randomBytes, WebSocket: Socket, storage, now: () => time, ...options });
+  const restart = () => createLink({ randomBytes, WebSocket: Socket, storage, now: () => time, ...options });
+  const link = restart();
   const qr = JSON.stringify(invite);
   async function resume() {
     stored = JSON.stringify({ url, key });
@@ -82,7 +83,7 @@ function harness(options = {}) {
     assert.deepEqual(await promise, snapshot);
     return s;
   }
-  return { link, invite, qr, sockets, key, resume, storage, get stored() { return stored; },
+  return { link, invite, qr, sockets, key, resume, restart, storage, get stored() { return stored; },
     advance(seconds) { time += seconds; } };
 }
 
@@ -214,6 +215,7 @@ test('Cancel beats queued approval; a new pairing ends cancellation before stora
   second.approve();
   await tick();
   assert.equal(atSave, 'connecting');
+  assert.equal(h.link.connected, false);
   phone.cancel(); // A stale press must not show welcome while the key is being saved.
   assert.equal(phone.read().status, 'connecting');
   write.resolve();
@@ -267,6 +269,31 @@ test('only v1 operations and exact typed arguments; desktop public errors are no
   const bad = link.request('stop', base);
   s.receive(s.frame({ type: 'reply', id: s.read().id, error: 'Chat changed.' }));
   await assert.rejects(bad, /Chat changed/);
+  link.close();
+});
+
+test('worker controls bind to the displayed chain only and malformed task or worker snapshots are ignored', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const base = { id: 4, version: 13, run: 'ab'.repeat(16) };
+  const row = { id: base.run, revision: 7, count: 29, done: 0, status: 'running', phase: 'Working…',
+    canStop: true, canPause: true, canResume: false };
+  const data = { ...snapshot, workers: [row], tasks: { count: 2, done: 1, items: [{ text: 'Check', status: 'pending' }] } };
+  for (const name of ['workerStop', 'workerPause', 'workerResume']) {
+    const args = name === 'workerStop' ? base : { ...base, revision: 7 };
+    for (const bad of [{ ...args, run: 'xx' }, { ...args, revision: true }, { ...args, full: true }]) {
+      await assert.rejects(link.request(name, bad), /Invalid/);
+    }
+    const pending = link.request(name, args);
+    const req = s.read();
+    assert.equal(req.name, name);
+    assert.deepEqual(req.args, args);
+    s.reply(req.id, { ...data, workers: [{ ...row, canStop: 'yes' }] });
+    s.reply(req.id, { ...data, tasks: { count: 0, done: 2, items: [] } });
+    s.reply(req.id, data);
+    assert.deepEqual(await pending, data);
+  }
+  await assert.rejects(link.request('workerStart', base));
   link.close();
 });
 
@@ -325,6 +352,242 @@ async function onlinePhone() {
   await resume;
   return { h, phone, peer };
 }
+
+test('revocation in another window stops idle and in-flight clients without deleting a replacement', async () => {
+  for (const broadcast of [true, false]) {
+    const h = harness();
+    const first = {}, next = {};
+    let changed;
+    h.storage.revision = first;
+    h.storage.watch = notify => { changed = notify; };
+    h.storage.ifCurrent = async (expected, send) => {
+      if (expected !== h.storage.revision) return false;
+      send?.();
+      return true;
+    };
+    const link = h.restart(), phone = createSession(link);
+    await h.storage.setItemAsync(null, JSON.stringify({ url: h.invite.url, key: h.key }));
+    const resume = phone.resume();
+    await tick();
+    const peer = h.sockets[0];
+    peer.reply(peer.read().id);
+    await resume;
+    phone.edit(snapshot.chat, 'private');
+    h.storage.revision = next;
+    if (broadcast) changed?.();
+    else void phone.act('send', snapshot.chat);
+    await tick();
+    assert.ok(peer.closed && !peer.sent.length && !link.connected && h.stored);
+    assert.equal(phone.read().status, 'welcome');
+    assert.ok(!phone.hasDrafts());
+    assert.ok(h.storage.revision === next);
+  }
+});
+
+test('a different saved pairing cannot inherit a paused draft or delivery warning under the same chat name', async () => {
+  const { h, phone, peer } = await onlinePhone();
+  phone.edit(snapshot.chat, 'only the first desktop may see this');
+  const send = phone.act('send', snapshot.chat);
+  peer.onclose();
+  assert.equal(await send, false);
+  phone.pause();
+  h.storage.revision = {};
+  const resuming = phone.resume();
+  await tick();
+  const other = h.sockets[1];
+  if (other) other.reply(other.read().id);
+  await resuming;
+  assert.ok(!phone.hasDrafts() && !phone.read().draft && !phone.read().notice.includes('Delivery'));
+});
+
+test('offline unlink during a held retry cannot delete the new revision observed in that read', async () => {
+  const h = harness(), first = {}, next = {};
+  const read = Promise.withResolvers();
+  let erased;
+  h.storage.revision = first;
+  h.storage.deleteRevisionAsync = async expected => { erased = expected; };
+  h.storage.deleteItemAsync = async () => { erased = h.storage.revision; };
+  await h.resume();
+  h.link.close();
+  h.storage.getItemAsync = async () => { h.storage.revision = next; return read.promise; };
+  const retry = h.link.resume();
+  await tick();
+  const unlink = h.link.unlink();
+  read.resolve(h.stored);
+  await assert.rejects(retry);
+  await unlink;
+  assert.ok(erased === first, 'unlink must be pinned before retry reads the replacement');
+});
+
+test('only a fresh, exact session-key desktop event unlinks an idle phone', async () => {
+  const { h, phone, peer } = await onlinePhone();
+  phone.edit(snapshot.chat, 'private draft');
+  const event = { type: 'unlinked', id: hex(16) };
+  const valid = peer.frame(event);
+  const now = h.invite.expires - 120;
+  for (const frame of [JSON.stringify({ ...event, at: now }), peer.frame(event, 'phone'),
+    peer.frame(event, 'desktop', h.invite.secret), valid.slice(0, -2),
+    ...[{ type: 'unlink' }, { data: true }, { at: now + 61 }, { at: now - 61 }, { at: now + 0.5 },
+      { at: String(now) }, { id: undefined }, { id: 'A'.repeat(32) }, { id: 'a'.repeat(31) },
+      { id: [event.id] }].map(change => peer.frame({ ...event, ...change }))]) peer.receive(frame);
+  await tick();
+  assert.ok(h.stored && h.link.connected && phone.read().status === 'online');
+  peer.receive(valid);
+  assert.equal(phone.read().data, undefined);
+  assert.equal(phone.read().draft, undefined);
+  await tick();
+  assert.equal(phone.read().status, 'welcome');
+  assert.match(phone.read().notice, /unlinked.*computer|computer.*unlinked/i);
+  assert.ok(!h.link.saved && !h.stored && !h.link.connected && peer.closed && !peer.sent.length);
+  await phone.poll();
+  assert.equal(h.sockets.length, 1);
+});
+
+test('pairing key cannot revoke; session unlink interrupts the first state request', async () => {
+  const h = harness(), phone = createSession(h.link);
+  await phone.resume();
+  phone.review(h.qr);
+  const pairing = phone.confirm();
+  await tick();
+  const peer = h.sockets[0], { id } = peer.read(true);
+  peer.receive(peer.frame({ type: 'unlinked', id }, 'desktop', h.invite.secret));
+  assert.equal(phone.read().status, 'pairing');
+  peer.receive(peer.frame({ type: 'linked', id, key: h.key }));
+  await tick();
+  const state = peer.read();
+  peer.receive(peer.frame({ type: 'unlinked', id: hex(16) }));
+  peer.reply(state.id);
+  await pairing;
+  await tick();
+  assert.equal(phone.read().status, 'welcome');
+  assert.ok(!h.stored && peer.closed && !peer.sent.length);
+});
+
+test('revocation during the initial save erases the committed key without sending a request', async () => {
+  const h = harness(), phone = createSession(h.link);
+  const gate = Promise.withResolvers(), write = h.storage.setItemAsync;
+  h.storage.setItemAsync = async (...args) => { await gate.promise; await write(...args); };
+  await phone.resume();
+  phone.review(h.qr);
+  const confirming = phone.confirm();
+  await tick();
+  const peer = h.sockets[0];
+  peer.receive(peer.frame({ type: 'linked', id: peer.read(true).id, key: h.key }));
+  await tick();
+  try {
+    assert.equal(phone.read().status, 'connecting');
+    assert.ok(!h.stored && !h.link.connected);
+    peer.receive(peer.frame({ type: 'unlinked', id: hex(16) }));
+    assert.equal(phone.read().status, 'unlinking');
+  } finally { gate.resolve(); }
+  await confirming;
+  await tick();
+  assert.equal(phone.read().status, 'welcome');
+  assert.ok(!peer.sent.length && !h.link.saved && !h.stored);
+});
+
+test('unlink interrupts a queued send; deletion stays ahead of resume without revealing a paused screen', async () => {
+  const { h, phone, peer } = await onlinePhone();
+  phone.edit(snapshot.chat, 'unsent');
+  const polling = phone.poll(), read = peer.read(), send = phone.act('send', snapshot.chat);
+  const gate = Promise.withResolvers(), remove = h.storage.deleteItemAsync;
+  let deletes = 0;
+  h.storage.deleteItemAsync = async key => { deletes++; await gate.promise; await remove(key); };
+  const receive = peer.onmessage, data = peer.frame({ type: 'unlinked', id: hex(16) });
+  receive({ data });
+  receive({ data });
+  peer.reply(read.id);
+  try {
+    await tick();
+    assert.deepEqual(phone.read(), { status: 'unlinking' });
+    assert.ok(peer.closed && !peer.sent.length && h.stored && deletes === 1);
+    phone.pause();
+    const resuming = phone.resume();
+    phone.pause();
+    gate.resolve();
+    await Promise.all([resuming, polling, send]);
+    assert.deepEqual(phone.read(), { status: 'paused' });
+    await phone.resume();
+    assert.equal(phone.read().status, 'welcome');
+    assert.match(phone.read().notice, /unlinked/i);
+    assert.ok(!h.stored && !h.link.saved && h.sockets.length === 1);
+  } finally { gate.resolve(); phone.pause(); }
+});
+
+test('neither a desktop error nor a relay close unlinks; a fresh app resumes state only after desktop restart', async () => {
+  const { h, phone, peer } = await onlinePhone();
+  const stored = h.stored;
+  phone.edit(snapshot.chat, 'do not replay');
+  const first = phone.act('send', snapshot.chat);
+  peer.receive(peer.frame({ type: 'reply', id: peer.read().id, error: 'unlinked' }));
+  assert.equal(await first, false);
+  assert.equal(phone.read().status, 'online');
+  const second = phone.act('send', snapshot.chat);
+  assert.equal(peer.read().name, 'send');
+  peer.onclose({ reason: 'unlinked' });
+  assert.equal(await second, false);
+  assert.equal(phone.read().status, 'offline');
+  assert.ok(h.stored === stored && h.link.saved);
+  phone.pause();
+  h.advance(86400);
+  const restarted = createSession(h.restart()), resume = restarted.resume();
+  await tick();
+  const next = h.sockets[1], state = next.read();
+  assert.ok(next.url === h.invite.url && !next.sent.length);
+  assert.equal(state.name, 'state');
+  next.reply(state.id);
+  await resume;
+  assert.equal(restarted.read().status, 'online');
+  assert.equal(restarted.read().draft, '');
+  assert.ok(!next.sent.length && h.stored === stored);
+  restarted.pause();
+});
+
+test('a held socket callback cannot revoke a resumed link, nor can an old link delete a replacement', async () => {
+  const { h, phone, peer } = await onlinePhone();
+  const poll = phone.poll(), held = peer.onmessage, data = peer.frame({ type: 'unlinked', id: hex(16) });
+  phone.pause();
+  await poll;
+  const resume = phone.resume();
+  await tick();
+  const next = h.sockets[1];
+  held({ data });
+  next.reply(next.read().id);
+  await resume;
+  assert.ok(h.link.connected && h.stored && phone.read().status === 'online');
+  // Like the browser adapter, a read pins the revision for a conditional delete.
+  let observed = h.stored;
+  const remove = h.storage.deleteItemAsync;
+  h.storage.getItemAsync = async () => { observed = h.stored; return observed; };
+  h.storage.deleteItemAsync = async key => {
+    if (observed !== h.stored) throw Error('private stale revision diagnostic');
+    await remove(key);
+  };
+  const replacement = JSON.stringify({ url: h.invite.url, key: hex(32) });
+  await h.storage.setItemAsync(null, replacement);
+  next.receive(data);
+  await tick();
+  assert.ok(h.stored === replacement && !h.link.connected && !phone.read().data);
+  assert.equal(phone.read().status, 'offline');
+  assert.match(phone.read().notice, /storage/i);
+  assert.doesNotMatch(phone.read().notice, /private/);
+  phone.pause();
+});
+
+test('desktop unlink during phone revocation has one deletion and no conflicting warning', async () => {
+  const { h, phone, peer } = await onlinePhone();
+  const remove = h.storage.deleteItemAsync;
+  let deletes = 0;
+  h.storage.deleteItemAsync = async key => { deletes++; await remove(key); };
+  const removing = phone.unlink();
+  assert.equal(peer.read().name, 'unlink');
+  peer.receive(peer.frame({ type: 'unlinked', id: hex(16) }));
+  await removing;
+  assert.ok(!h.stored && deletes === 1 && !peer.sent.length);
+  assert.equal(phone.read().status, 'welcome');
+  assert.match(phone.read().notice, /unlinked/i);
+  assert.doesNotMatch(phone.read().notice, /Also unlink/);
+});
 
 for (const outcome of ['snapshot', 'desktop error', 'disconnect']) {
   test(`unlink during a poll waits for ${outcome} and revokes remotely if still connected`, async () => {

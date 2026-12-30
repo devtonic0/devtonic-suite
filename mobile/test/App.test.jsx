@@ -1,5 +1,5 @@
 import React from 'react';
-import { AccessibilityInfo, BackHandler, Keyboard } from 'react-native';
+import { AccessibilityInfo, BackHandler, FlatList, Keyboard } from 'react-native';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Camera } from 'expo-camera';
 import { Companion } from '../App';
@@ -38,10 +38,10 @@ async function visit(section) {
 }
 afterEach(() => jest.restoreAllMocks());
 
-test('navigation exposes the five sections only in the drawer and blocks the underlying composer', async () => {
+test('navigation exposes the workspace sections only in the drawer and blocks the underlying composer', async () => {
   const { link } = await mount(snapshot);
   const dismiss = jest.spyOn(Keyboard, 'dismiss');
-  const sections = ['Chat', 'History', 'Agents', 'Mission', 'Settings'];
+  const sections = ['Chat', 'History', 'Agents', 'Workers', 'Tasks', 'Mission', 'Settings'];
   await fireEvent.changeText(screen.getByLabelText('Message'), 'Keep this draft');
   const send = screen.getByLabelText('Send message');
   expect(screen.getByText('Test workspace · Window 2')).toBeOnTheScreen();
@@ -130,6 +130,17 @@ test('camera refusal offers a settings path and keeps the scanner closed', async
   expect(screen.queryByTestId('scanner')).toBeNull();
   expect(link.request).not.toHaveBeenCalled();
   Camera.requestCameraPermissionsAsync.mockClear();
+});
+
+test('an idle blocked chat shows the desktop send reason in Chat and turn details', async () => {
+  const sendReason = 'Choose a model on your computer.';
+  const { link } = await mount({ ...snapshot, chat: { ...snapshot.chat, canSend: false, sendReason } });
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'Keep this draft');
+  expect(screen.getByLabelText('Send message')).toBeDisabled();
+  expect(screen.getByText(sendReason)).toBeOnTheScreen();
+  await press('View turn details');
+  expect(screen.getByText(sendReason)).toBeOnTheScreen();
+  expect(link.request).not.toHaveBeenCalled();
 });
 
 test('a queued prompt explains why a new chat and composer cannot send', async () => {
@@ -224,6 +235,7 @@ test('send, switch, new chat, real task and mission details, display options and
   expect(screen.getByText('Next item')).toBeOnTheScreen();
   expect(screen.getByText('Current phase')).toBeOnTheScreen();
   await visit('Settings');
+  expect(screen.getByText(/reconnects automatically/)).toBeOnTheScreen();
   expect(screen.getByText('Test provider')).toBeOnTheScreen();
   expect(screen.getByText('Test model')).toBeOnTheScreen();
   expect(screen.getByText('Test provider')).toHaveStyle({ color: '#eceef4' });
@@ -237,6 +249,108 @@ test('send, switch, new chat, real task and mission details, display options and
   await press('Confirm unlink');
   expect(link.unlink).toHaveBeenCalledTimes(1);
   expect(screen.getByLabelText('Scan QR code')).toBeOnTheScreen();
+});
+
+test('Workers only controls the chosen run and resets confirmation on a changed revision', async () => {
+  const run = { id: 'a'.repeat(32), status: 'running', done: 1, count: 4, phase: 'Checking the build',
+    revision: 5, canStop: true, canPause: true, canResume: false };
+  const finished = { ...run, id: 'b'.repeat(32), status: 'done', done: 4, canStop: false, canPause: false, phase: '' };
+  const { phone, link } = await mount({ ...snapshot, workers: [run, finished] });
+  const control = jest.spyOn(phone, 'act').mockResolvedValue(true);
+  const show = async row => {
+    link.request.mockResolvedValueOnce({ ...snapshot, workers: [row, finished] });
+    await act(async () => phone.poll());
+  };
+  await visit('Workers');
+  expect(screen.getByText(run.phase)).toBeOnTheScreen();
+  expect(screen.getByText('1 of 4 complete')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Resume')).toBeNull();
+  await press('Stop chain');
+  expect(screen.getByText(run.id)).toBeOnTheScreen();
+  await press('Cancel');
+  await press('Stop chain');
+  const confirm = screen.getByLabelText('Confirm stop');
+  const next = { ...run, revision: 6 };
+  await show(next);
+  expect(confirm).not.toBeOnTheScreen();
+  expect(screen.queryByLabelText('Confirm stop')).toBeNull();
+  expect(control).not.toHaveBeenCalled();
+  await press('Pause after stage');
+  const paused = { ...next, revision: 7, status: 'paused', canPause: false, canResume: true };
+  await show(paused);
+  expect(screen.getByText(/model charges/)).toBeOnTheScreen();
+  await press('Resume');
+  const gate = { ...paused, revision: 8, status: 'gate' };
+  await show(gate);
+  await press('Recheck gate');
+  await press('Stop chain');
+  await press('Confirm stop');
+  expect(control.mock.calls).toEqual([
+    ['workerPause', snapshot.chat, next], ['workerResume', snapshot.chat, paused],
+    ['workerResume', snapshot.chat, gate], ['workerStop', snapshot.chat, gate],
+  ]);
+});
+
+test('Tasks keeps the live checklist separate from bounded saved progress and older desktops', async () => {
+  const tasks = { count: 70, done: 11, items: [{ text: 'Saved item', status: 'pending' }] };
+  const { phone, link } = await mount({ ...snapshot, tasks });
+  await visit('Tasks');
+  for (const label of ['Verified item', '1 of 1 complete', 'Saved item', '11 of 70 complete', /Showing 1 of 70/]) {
+    expect(screen.getByText(label)).toBeOnTheScreen();
+  }
+  link.request.mockResolvedValueOnce(snapshot);
+  await act(async () => phone.poll());
+  expect(screen.getByText(/Update Suite.*pair again/)).toBeOnTheScreen();
+  expect(screen.getByText('Verified item')).toBeOnTheScreen();
+  expect(screen.queryByText('Saved item')).toBeNull();
+  await visit('Workers');
+  expect(screen.getByText(/Update Suite.*pair again/)).toBeOnTheScreen();
+  link.request.mockResolvedValueOnce({ ...snapshot, workers: null, tasks: null });
+  await act(async () => phone.poll());
+  expect(screen.getByText(/unavailable/i)).toBeOnTheScreen();
+  await visit('Tasks');
+  expect(screen.getByText(/unavailable/i)).toBeOnTheScreen();
+});
+
+test('the inverted transcript follows arrivals and resizing unless reading earlier messages', async () => {
+  const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset');
+  const { phone, link } = await mount(snapshot);
+  const receive = async text => {
+    const messages = [...snapshot.chat.messages, { who: 'hermes', text }];
+    link.request.mockResolvedValueOnce({ ...snapshot, chat: { ...snapshot.chat, messages } });
+    await act(async () => phone.poll());
+  };
+  scroll.mockClear();
+  await receive('New reply');
+  expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: false });
+  const log = screen.getByLabelText('Conversation');
+  scroll.mockClear();
+  await fireEvent(log, 'contentSizeChange', 390, 1200);
+  expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: false });
+  scroll.mockClear();
+  await fireEvent(log, 'layout', { nativeEvent: { layout: { width: 390, height: 330 } } });
+  expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: false });
+  await fireEvent.scroll(log, { nativeEvent: { contentOffset: { x: 0, y: 85 },
+    layoutMeasurement: { width: 390, height: 330 }, contentSize: { width: 390, height: 1200 } } });
+  scroll.mockClear();
+  await receive('New reply grows');
+  await fireEvent(log, 'contentSizeChange', 390, 1500);
+  expect(scroll).not.toHaveBeenCalled();
+  await press('Latest message');
+  expect(scroll).toHaveBeenCalled();
+  scroll.mockClear();
+  await receive('New reply grows again');
+  expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: false });
+});
+
+test('a held Stop does not transfer to the next busy turn in the same chat', async () => {
+  const busy = { ...snapshot.chat, busy: true, canStop: true, canSend: false };
+  const { phone } = await mount({ ...snapshot, chat: busy },
+    { request: jest.fn(async () => ({ ...snapshot, chat: { ...busy, version: 9 } })) });
+  const stop = screen.getByLabelText('Stop turn');
+  await act(async () => phone.poll());
+  expect(stop).not.toBeOnTheScreen();
+  expect(screen.getByLabelText('Stop turn')).toBeEnabled();
 });
 
 test('a poll replaces the Stop control rather than converting an active press to Send', async () => {

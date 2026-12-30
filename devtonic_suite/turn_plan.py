@@ -67,12 +67,13 @@ class TurnPlan:
         self.may_have_written = False
         self.edits = []
         self.tool_failed = False
+        self.tool_failure = ''
         self.launch_chain = None
         self.chain_requested = False
         self.phase = ''
         self._calls = set()
 
-    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False):
+    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None):
         from .project_tools import ProjectTools, SCHEMAS
 
         def ask(kind, summary, detail):
@@ -82,7 +83,7 @@ class TurnPlan:
             finally:
                 self.phase = previous
 
-        self.project_tools = ProjectTools(project, ask, stopped, gated=gated)
+        self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id)
         self.launch_chain = launch_chain
         self.schemas = [*SCHEMAS, _CHAIN] if launch_chain else SCHEMAS
 
@@ -181,6 +182,10 @@ class TurnPlan:
                 status = 'Done'
                 if name in ('edit_file', 'write_file') and data.get('ok') and data.get('path'):
                     self.edits = [*self.edits, data['path']]
+            elif not self.tool_failed:
+                # ProjectTools returns fixed public errors. Keep only the first
+                # checked cause, never the arguments, paths or command output.
+                self.tool_failure = f"{label}: {data['error']}"
             return result
         finally:
             self.phase = ''

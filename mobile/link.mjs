@@ -16,6 +16,14 @@ const offline = () => failure('offline', 'No response from Suite. Check your net
 const expired = () => failure('expired', 'Invitation expired. Create a fresh QR code in Suite.');
 const storageError = () => failure('storage', 'Cannot access secure storage. Unlock this phone and try again.');
 
+const runId = id => string(id) && /^[0-9a-f]{32}$/.test(id);
+const count = n => integer(n) && n >= 0;
+const progress = r => count(r?.done) && count(r.count) && r.done <= r.count;
+const task = r => string(r?.text) && string(r.status);
+const worker = r => progress(r) && r.count > 0 && r.count <= 32 && runId(r.id) && count(r.revision) &&
+  ['starting', 'running', 'pausing', 'paused', 'gate', 'stopping', 'stopped', 'interrupted', 'failed', 'done'].includes(r.status) &&
+  string(r.phase) && [r.canStop, r.canPause, r.canResume].every(value => typeof value === 'boolean');
+
 function isSnapshot(data) {
   const c = data?.chat, m = data?.mission;
   return string(data?.project) && integer(data.slot) && integer(c?.id) && integer(c.version) &&
@@ -23,7 +31,10 @@ function isSnapshot(data) {
     [c.busy, c.canSend, c.canStop].every(value => typeof value === 'boolean') &&
     rows(c.chats, r => integer(r?.id) && string(r.name)) &&
     rows(c.messages, r => ['hermes', 'user', 'system'].includes(r?.who) && string(r.text)) &&
-    rows(c.plan, r => string(r?.text) && string(r.status)) &&
+    rows(c.plan, task) && (c.sendReason === undefined || string(c.sendReason)) &&
+    (data.workers == null || (rows(data.workers, worker) && data.workers.length <= 12)) &&
+    (data.tasks == null || (progress(data.tasks) && rows(data.tasks.items, task) &&
+      data.tasks.items.length <= Math.min(100, data.tasks.count))) &&
     (m === null || (integer(m?.count) && integer(m.done) && m.done >= 0 && m.count >= m.done &&
       rows(m.upNext, string) && rows(m.phases, r => string(r?.title) && string(r.status))));
 }
@@ -32,6 +43,10 @@ function validRequest(name, args) {
   if (name === 'state' || name === 'unlink') return exact(args, []);
   if (!integer(args?.id) || args.id < 0 || !integer(args.version) || args.version < 0) return false;
   const fields = ['id', 'version'];
+  if (name === 'workerStop') return exact(args, [...fields, 'run']) && runId(args.run);
+  if (name === 'workerPause' || name === 'workerResume') {
+    return exact(args, [...fields, 'run', 'revision']) && runId(args.run) && count(args.revision);
+  }
   if (name === 'new' || name === 'stop') return exact(args, fields);
   if (name === 'select') return exact(args, [...fields, 'target']) && integer(args.target) && args.target >= 0;
   return name === 'send' && exact(args, [...fields, 'text']) && string(args.text) &&
@@ -82,6 +97,7 @@ function dispose(peer) {
 export function createLink({ WebSocket, randomBytes, storage, allowLoopback = false,
   now = () => Math.floor(Date.now() / 1000) }) {
   let socket, relay, sessionKey, pending, generation = 0, saved = false;
+  let removing, notifyUnlinked, notifyChanged, revision;
   // Order store operations even when foregrounding races with an in-flight save or unlink.
   let writes = Promise.resolve();
   function store(operation) {
@@ -119,12 +135,38 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
     if (token !== generation) throw offline();
   }
 
+  function connected() {
+    return Boolean(socket && sessionKey && saved);
+  }
+
+  function changed() {
+    close();
+    saved = false;
+    revision = undefined;
+    notifyChanged?.();
+  }
+
+  // BroadcastChannel is best effort. Check ownership inside the browser's
+  // storage transaction on every request, even if the wake-up never arrives.
+  async function guard(operation, frame) {
+    const token = generation;
+    try {
+      const valid = await storage.ifCurrent(revision, () => {
+        if (operation && token === generation && pending === operation) socket.send(frame);
+      });
+      if (!valid && token === generation) changed();
+    } catch {
+      if (token === generation) close(storageError());
+    }
+  }
+  storage.watch?.(() => { if (saved && !removing) void guard(); });
+
   function wait(ms, onTimeout, start) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => close(onTimeout()), ms);
       function settle(done, value) {
         clearTimeout(timer);
-        if (socket) socket.onopen = socket.onmessage = null;
+        if (socket) socket.onopen = null;
         pending = undefined;
         done(value);
       }
@@ -135,9 +177,25 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
 
   async function connect(url, ms = 10000) {
     relay = endpoint(url, allowLoopback);
+    const token = generation;
     await wait(Math.min(10000, ms), offline, operation => {
       const peer = socket = new WebSocket(relay.href);
       peer.onerror = peer.onclose = () => { if (socket === peer) close(); };
+      // Desktop revocation is unsolicited, including between state polls.
+      peer.onmessage = event => {
+        if (socket !== peer || token !== generation) return;
+        const key = sessionKey ?? pending?.pairingKey;
+        if (!key) return;
+        let reply;
+        try { reply = open(key, relay.room, event.data); } catch { return; }
+        if (!integer(reply?.at) || Math.abs(now() - reply.at) > 60) return;
+        if (reply.type !== 'unlinked') return pending?.receive?.(reply);
+        if (!sessionKey || !exact(reply, ['type', 'at', 'id']) ||
+            !string(reply.id) || !/^[a-f0-9]{32}$/.test(reply.id)) return;
+        close();
+        const deletion = removing ?? forget(true);
+        notifyUnlinked?.(deletion);
+      };
       peer.onopen = () => {
         if (socket !== peer || pending !== operation) return;
         if (peer.url && new URL(peer.url).href !== relay.href) return close();
@@ -150,11 +208,9 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
     return wait(ttl, isPair ? expired : offline, operation => {
       const id = bytesToHex(randomBytes(16));
       const frame = seal(key, relay.room, { ...payload, at: now(), id }, randomBytes(12));
-      socket.onmessage = event => {
-        if (pending !== operation) return;
-        let reply;
-        try { reply = open(key, relay.room, event.data); } catch { return; }
-        if (reply?.id !== id || !integer(reply.at) || Math.abs(now() - reply.at) > 60) return;
+      if (isPair) operation.pairingKey = key;
+      operation.receive = reply => {
+        if (reply.id !== id) return;
         if (isPair) {
           if (reply.type === 'linked' && keyHex(reply.key)) operation.resolve(reply.key);
           return;
@@ -167,14 +223,15 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
           operation.resolve(reply.data);
         }
       };
-      socket.send(frame);
+      if (!isPair && storage.ifCurrent) void guard(operation, frame);
+      else socket.send(frame);
     });
   }
 
   async function request(name, args = {}) {
     if (!validRequest(name, args)) throw failure('invalid', 'Invalid chat action. Refresh and try again.');
     if (name === 'unlink') return unlink();
-    if (!sessionKey || !socket) throw offline();
+    if (!connected()) throw offline();
     if (pending) throw failure('busy', 'Wait for the current request to finish.');
     const reply = exchange(sessionKey, { type: 'request', name, args }, 12000);
     if (name === 'state' && pending) pending.read = reply;
@@ -206,10 +263,15 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
       // End the cancellable phase before queuing a durable session write.
       onApproved?.();
       current(token);
-      await store(() => storage.setItemAsync(STORE, JSON.stringify({ url: info.url, key })));
+      // Accept revocation during the save, but don't send requests until it commits.
+      sessionKey = hexToBytes(key);
+      await store(async () => {
+        if (storage.revision !== undefined) throw storageError();
+        await storage.setItemAsync(STORE, JSON.stringify({ url: info.url, key }));
+        revision = storage.revision;
+      });
       saved = true;
       current(token);
-      sessionKey = hexToBytes(key);
     } catch (error) {
       if (token === generation) close();
       if (error?.code === 'storage' || error?.code === 'expired') throw error;
@@ -221,8 +283,19 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
   async function resume() {
     close();
     const token = generation;
-    const stored = await store(() => storage.getItemAsync(STORE));
-    current(token);
+    let stored;
+    try {
+      stored = await store(() => storage.getItemAsync(STORE));
+    } finally {
+      // A cancelled read must not retarget an unlink that was already
+      // confirmed. An unreadable record can still be explicitly removed.
+      current(token);
+      if ((saved || revision !== undefined) && revision !== storage.revision) {
+        changed();
+        throw offline();
+      }
+      revision = storage.revision;
+    }
     saved = stored != null;
     if (!saved) return null;
     let data;
@@ -244,7 +317,7 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
       if (token !== generation) return false;
     }
     let acknowledged = false;
-    if (socket && sessionKey && !pending) {
+    if (connected() && !pending) {
       try { acknowledged = await exchange(sessionKey, { type: 'request', name: 'unlink', args: {} }, 2500); }
       catch { /* Local revocation must also work without a response. */ }
     }
@@ -252,18 +325,29 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
     return acknowledged;
   }
 
-  function unlink() {
-    const result = revoke();
+  function forget(result) {
     // Reserve deletion now, ahead of any foreground read or replacement pairing's save.
-    return store(async () => {
+    removing = store(async () => {
       const acknowledged = await result;
-      await storage.deleteItemAsync(STORE);
+      // Do not re-read: the browser deletes only the revision this session loaded.
+      if (storage.deleteRevisionAsync) await storage.deleteRevisionAsync(revision);
+      else await storage.deleteItemAsync(STORE);
+      revision = undefined;
       saved = false;
       return acknowledged;
     });
+    const finished = () => { removing = undefined; };
+    removing.then(finished, finished);
+    return removing;
+  }
+
+  function unlink() {
+    return removing ?? forget(revoke());
   }
 
   return { inspect, pair, resume, request, close, unlink,
+    onUnlinked(fn) { notifyUnlinked = fn; },
+    onChanged(fn) { notifyChanged = fn; },
     get saved() { return saved; }, get host() { return relay?.host ?? ''; },
-    get connected() { return Boolean(sessionKey && socket); } };
+    get connected() { return connected(); } };
 }

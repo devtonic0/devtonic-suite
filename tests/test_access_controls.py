@@ -27,6 +27,7 @@ class AccessControlTests(unittest.TestCase):
         h.permissions.full_access.return_value = False
         h.permissions.count.return_value = 0
         h.phone = None
+        h.phone_record = Mock()
         h.state = {'epoch': 33, 'project': 'demo', 'chat': {'busy': False, 'pending': []},
                    'review': {'locked': False}}
         self.project = NS(root=Path('demo'))
@@ -105,17 +106,84 @@ class AccessControlTests(unittest.TestCase):
         self.assertIn('error', h.reply.call_args.kwargs)
         self.assertFalse(h.modal)
 
-    def test_switch_revokes_window_grant_and_link(self):
+    def test_switch_pauses_phone_and_revokes_only_window_grant(self):
         h = self.host
         del h.reply
         h.frame = Mock()
         h.browser = Mock()
         h.send = Mock()
         phone = h.phone = Mock()
+        record = h.phone_record
         h.reply(state={**h.state, 'epoch': 34})
-        phone.close.assert_called_once()
+        phone.close.assert_called_once_with()
+        record.clear.assert_not_called()
+        self.assertIsNone(h.phone_record)
         self.assertIsNone(h.phone)
         h.permissions.set_full_access.assert_called_once_with(None, False)
+
+    def test_saved_window_restores_only_its_own_link_then_explicit_unlink_forgets_it(self):
+        h = self.host
+        del h.reply
+        h.frame, h.browser, h.send = Mock(), Mock(), Mock()
+        h.worker.studio.saving = True
+        h.worker.studio.store = Mock()
+        h.worker.studio.epoch = 34
+        h.phone = before = Mock()
+        with patch('devtonic_suite.phone_link.PhoneLink.restore') as restore, \
+                patch('devtonic_suite.phone_store.PhoneStore') as record:
+            h.reply(state={**h.state, 'workspace': {'slot': 1}, 'epoch': 34})
+            before.close.assert_called_once_with()
+            self.assertIs(h.phone, restore.return_value)
+            self.assertIs(restore.call_args.args[0], record.return_value)
+            h.phone.start.assert_called_once()
+            h.reply(state=h.state)
+            restore.assert_called_once()
+            h.access_request(NS(name='phone.unlink', id=3, epoch=34, args={}))
+            restore.return_value.close.assert_called_once_with(unlink=True)
+            self.assertIsNone(h.phone)
+
+    def test_unreadable_record_does_not_dial_or_allow_replacement_until_unlink(self):
+        h = self.host
+        h.worker.studio.saving = True
+        h.worker.studio.store = Mock()
+        h.state['workspace'] = {'slot': 1}
+        with patch('devtonic_suite.phone_link.PhoneLink.restore', side_effect=ValueError('private')), \
+                patch('devtonic_suite.phone_store.PhoneStore') as record, \
+                patch('devtonic_suite.phone_pairing.relay_origin') as relay:
+            h.restore_phone()
+            h.access_request(self.request('access.status'))
+            self.assertEqual(h.reply.call_args.kwargs['data']['phone'], 'unavailable')
+            h.access_request(self.request('phone.pair'))
+            relay.assert_not_called()
+            record.return_value.clear.side_effect = OSError('private')
+            h.access_request(self.request('phone.unlink'))
+            self.assertIn('error', h.reply.call_args.kwargs)
+            self.assertNotIn('private', str(h.reply.call_args))
+            record.return_value.clear.side_effect = None
+            h.access_request(self.request('phone.unlink'))
+            self.assertEqual(h.reply.call_args.kwargs['data']['phone'], 'closed')
+
+    def test_a_link_cannot_replace_another_or_be_saved_in_a_temporary_window(self):
+        h = self.host
+        h.phone = Mock()
+        h.phone.status.return_value = 'reconnecting'
+        with patch('devtonic_suite.phone_pairing.relay_origin') as relay:
+            h.access_request(self.request('phone.pair'))
+            self.assertIn('error', h.reply.call_args.kwargs)
+            h.phone.close.assert_not_called()
+            h.phone = h.phone_record = None
+            h.access_request(self.request('phone.pair'))
+            self.assertIn('error', h.reply.call_args.kwargs)
+            relay.assert_not_called()
+
+    def test_unverifiable_folder_does_not_prompt_for_a_relay_or_issue_a_qr(self):
+        h = self.host
+        h.wx, h.frame = Mock(), Mock()
+        h.phone_record.check_identity.side_effect = ProjectError('A stable creation time is required.')
+        with patch('devtonic_suite.phone_pairing.relay_origin') as relay:
+            h.access_request(self.request('phone.pair'))
+            relay.assert_not_called()
+            self.assertIn('stable creation time', h.reply.call_args.kwargs['error'])
 
     def test_an_active_turn_paused_queue_review_or_save_still_blocks_both_prompts(self):
         h = self.host
@@ -151,7 +219,7 @@ class AccessControlTests(unittest.TestCase):
         h.phone = old = Mock()
         h.access_request(self.request('phone.unlink'))
         self.assertIsNone(h.phone)
-        old.close.assert_called_once()
+        old.close.assert_called_once_with(unlink=True)
 
     def test_pairing_panel_is_the_only_authority_and_always_releases_the_transport(self):
         h = self.host
@@ -184,8 +252,30 @@ class AccessControlTests(unittest.TestCase):
                 self.client.join(1)
                 self.assertEqual(received, [outcome == 'approved'])
                 self.assertEqual(h.phone is not None, outcome == 'approved')
+                if h.phone:
+                    h.phone.remember.assert_called_once_with(h.phone_record)
                 self.assertFalse(h.modal)
                 h.confirm.assert_not_called()
+
+    def test_failed_pairing_save_offers_unlink_without_reopening_the_workspace(self):
+        h = self.host
+        h.wx, h.frame = Mock(), Mock()
+        with patch('devtonic_suite.phone_link.PhoneLink') as link, \
+                patch('devtonic_suite.phone_pairing.invite', return_value=True), \
+                patch('devtonic_suite.phone_pairing.relay_origin', return_value='wss://example.test') as relay:
+            link.return_value.remember.side_effect = ProjectError('private')
+            h.access_request(self.request('phone.pair'))
+            link.return_value.close.assert_called_once_with(unlink=True)
+            self.assertNotIn('private', h.reply.call_args.kwargs['error'])
+            self.assertIsNone(h.phone)
+            h.access_request(self.request('access.status'))
+            self.assertEqual(h.reply.call_args.kwargs['data']['phone'], 'unavailable')
+            h.access_request(self.request('phone.pair'))
+            relay.assert_called_once()
+            h.phone_record.clear.assert_not_called()
+            h.access_request(self.request('phone.unlink'))
+            h.phone_record.clear.assert_called_once_with()
+            self.assertEqual(h.reply.call_args.kwargs['data']['phone'], 'closed')
 
     def test_first_phone_request_cannot_race_the_pairing_dialog(self):
         h = self.host
@@ -292,3 +382,28 @@ class AccessControlTests(unittest.TestCase):
         h.worker.jobs.get_nowait()()
         self.assertEqual(result.result(timeout=.1), actions.call.return_value)
         h.reply.assert_not_called()
+
+    def test_project_decision_keeps_phone_connected_and_stop_available_but_not_approval(self):
+        h = self.host
+        h.wx = Mock()
+        h.wx.CallAfter = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+        h.worker.studio.state = Mock(return_value=h.state)
+        actions = Mock(epoch=33)
+        h.phone = Mock()
+        def choose(*args, **kwargs):
+            self.assertTrue(h.modal)
+            for name in ('state', 'stop', 'workerStop', 'workerPause', 'send', 'workerResume', 'new'):
+                reply = Future()
+                h.queue_phone(h.phone, actions, name, {}, reply)
+                if name in ('state', 'stop', 'workerStop', 'workerPause'):
+                    self.assertFalse(h.worker.jobs.empty(), name)
+                    h.worker.jobs.get_nowait()()
+                    self.assertEqual(reply.result(timeout=.1), actions.call.return_value)
+                else:
+                    self.assertIsInstance(reply.exception(timeout=.1), ValueError)
+            return False
+        h.decision.side_effect = choose
+        self.assertFalse(h.approve_project(*self.scope, 'edit', 'Review', 'diff'))
+        self.assertFalse(h.pending)
+        self.assertFalse(h.modal)
+        h.permissions.remember.assert_not_called()

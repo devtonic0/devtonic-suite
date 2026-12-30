@@ -32,7 +32,13 @@ const hash = createHash('sha256');
 for (const [name, data] of files) hash.update(name).update(data);
 const worker = await readFile('web/sw.js', 'utf8');
 const version = hash.update(worker).digest('hex').slice(0, 20);
-files.set('sw.js', worker.replace('__VERSION__', version).replace('__ASSETS__', JSON.stringify(['./', ...files.keys()])));
+files.set('index.html', files.get('index.html').toString().replace('__VERSION__', version));
+// Don't activate a mixture of old and new files during a rolling redeploy.
+const assets = ['./', ...files.keys()].map(path => {
+  const data = files.get(path === './' ? 'index.html' : path);
+  return [path, 'sha256-' + createHash('sha256').update(data).digest('base64')];
+});
+files.set('sw.js', worker.replaceAll('__VERSION__', version).replace('__ASSETS__', JSON.stringify(assets)));
 await mkdir(output, { recursive: true });
 // Never upload another Expo target, a stale bundle, or a symlink from dist.
 for (const item of await readdir(output, { withFileTypes: true })) {

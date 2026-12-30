@@ -25,6 +25,10 @@ def valid_request(name, args):
 
 
 class AccessControls:
+    phone_record = None
+    _phone_unavailable = False
+    _project_decision = False
+
     def approve_project(self, project, chat, provider, model, kind, summary, detail, *, project_access=True):
         from .home import current_profile
         from .tool_permissions import MissingBirth, require_grant
@@ -58,8 +62,12 @@ class AccessControls:
             if not once:
                 text += (f'Always allow: {_RULES[kind]} in this folder '
                          'for this profile and model, including future sessions. Revoke in Settings.\n\n')
-            choice = self.decision(title, text + f'{summary}\n\n{detail}', label,
-                                   always=None if once else 'Always allow')
+            self._project_decision = True
+            try:
+                choice = self.decision(title, text + f'{summary}\n\n{detail}', label,
+                                       always=None if once else 'Always allow')
+            finally:
+                self._project_decision = False
             if choice == 'always' and not once:
                 self.permissions.remember(*scope)
                 return True
@@ -76,8 +84,44 @@ class AccessControls:
 
     def leave_project(self):
         self.end_phone()
+        self.phone_record = None
+        self._phone_unavailable = False
         if hasattr(self, 'permissions'):
             self.permissions.set_full_access(None, False)
+
+    def restore_phone(self):
+        from .phone_actions import PhoneActions
+        from .phone_link import PhoneLink
+        from .phone_store import PhoneStore
+
+        if not self.state.get('workspace', {}).get('slot'):
+            return
+        studio = self.worker.studio
+        if not studio.saving or studio.epoch != self.state['epoch'] or self.closed:
+            return
+        actions = PhoneActions(studio)
+        try:
+            self.phone_record = PhoneStore(studio.store)
+            link = PhoneLink.restore(self.phone_record, lambda name, args: self._dispatch_phone(link, actions, name, args))
+            if link is not None:
+                actions.controls = self.phone_record.controls is True
+                self.phone = link
+                link.start()
+        except Exception:
+            # A broken record must not stop workspace startup or be silently replaced.
+            self.end_phone()
+            self._phone_unavailable = True
+
+    def unlink_phone(self):
+        try:
+            if self.phone is not None:
+                self.phone.close(unlink=True)
+                self.phone = None
+            elif self._phone_unavailable:
+                self.phone_record.clear()
+        except Exception:
+            raise ProjectError('Could not remove the saved phone link. Check profile permissions and retry.') from None
+        self._phone_unavailable = False
 
     @cached_property
     def _pending_views(self):
@@ -99,7 +143,7 @@ class AccessControls:
                 raise ProjectError('Open a project first.')
             project = studio.project
             if name == 'phone.unlink':
-                self.end_phone()
+                self.unlink_phone()
             elif name == 'access.clear':
                 self.permissions.clear(project)
             elif name == 'access.full' and not request.args['enabled']:
@@ -134,7 +178,8 @@ class AccessControls:
             except Exception:
                 self.permissions.set_full_access(None, False)
                 full, count = False, None
-            data = {'full': full, 'count': count, 'phone': self.phone.status() if self.phone else 'closed'}
+            status = 'unavailable' if self._phone_unavailable else self.phone.status() if self.phone else 'closed'
+            data = {'full': full, 'count': count, 'phone': status}
             self.reply(id=request.id, data=data)
         except Exception as exc:
             self.reply(id=request.id, error=public_error(exc))
@@ -143,7 +188,10 @@ class AccessControls:
         mutation = name != 'state'
 
         def valid():
-            return (self.phone is owner and not self.closed and not self.restarting and not self.modal
+            # A native project approval can sit open indefinitely. The phone
+            # can observe or stop work, never accept the prompt or start more.
+            interrupt = self._project_decision and name in ('state', 'stop', 'workerStop', 'workerPause')
+            return (self.phone is owner and not self.closed and not self.restarting and (not self.modal or interrupt)
                     and self.signing_in is None and self.switching is None and not self.writing
                     and self.state['epoch'] == actions.epoch == self.worker.studio.epoch)
 
@@ -164,6 +212,9 @@ class AccessControls:
                 data = actions.call(name, args, admission=owner.admission(valid))
                 if not valid():
                     raise ValueError(_STALE)
+                # The dialog may have opened while the snapshot was being built.
+                if self._project_decision:
+                    actions.restrict_for_project_decision(data)
             except Exception:
                 result.set_exception(ValueError('Action unavailable. Refresh and check the desktop.'))
             else:
@@ -190,16 +241,31 @@ class AccessControls:
             self.pending.add(result)
         self.worker.jobs.put(apply)
 
+    def _dispatch_phone(self, link, actions, name, args):
+        if self.phone is not link:
+            raise ValueError(_STALE)
+        result = Future()
+        self.wx.CallAfter(self.queue_phone, link, actions, name, args, result)
+        try:
+            return result.result(timeout=8)
+        except TimeoutError:
+            result.cancel()
+            raise ValueError('Desktop busy. Check the conversation before trying again.') from None
+
     def pair_phone(self):
         from .phone_actions import PhoneActions
         from .phone_link import PhoneLink
         from .phone_pairing import invite, relay_origin
 
+        if self._phone_unavailable or self.phone is not None and self.phone.status() != 'closed':
+            raise ProjectError('Unlink the current phone before linking another.')
+        if self.phone_record is None:
+            raise ProjectError('Reopen this folder and remember the workspace before linking a phone.')
+        self.phone_record.check_identity()
         origin = relay_origin(self.wx, self.frame)
         if not origin:
             return
-        self.end_phone()
-        actions = PhoneActions(self.worker.studio)
+        actions = PhoneActions(self.worker.studio, controls=True)
         ready = Event()
 
         requested, answer = Future(), Future()
@@ -214,15 +280,9 @@ class AccessControls:
         def dispatch(name, args):
             # The client requests state immediately after receiving the key.
             # Let the sheet exit first, without bypassing the modal guard.
-            if not ready.wait(3) or self.phone is not link:
+            if not ready.wait(3):
                 raise ValueError(_STALE)
-            result = Future()
-            self.wx.CallAfter(self.queue_phone, link, actions, name, args, result)
-            try:
-                return result.result(timeout=8)
-            except TimeoutError:
-                result.cancel()
-                raise ValueError('Desktop busy. Check the conversation before trying again.') from None
+            return self._dispatch_phone(link, actions, name, args)
 
         try:
             link = PhoneLink(origin, confirm, dispatch)
@@ -233,6 +293,18 @@ class AccessControls:
             link.start()
             if not invite(self.wx, self.frame, link, requested, answer, actions.project.root):
                 self.end_phone()
+            elif (self.closed or self.phone is not link or self.worker.studio.epoch != actions.epoch
+                  or self.worker.studio.project is not actions.project):
+                raise ValueError(_STALE)
+            else:
+                link.remember(self.phone_record)
+        except ProjectError:
+            # Publication may have succeeded before its final read-back failed.
+            # Keep Unlink available, without restoring or replacing that record.
+            self._phone_unavailable = True
+            self.phone = None
+            link.close(unlink=True)
+            raise ProjectError('Could not save the link. Check profile permissions, then unlink before trying again.') from None
         except Exception:
             self.end_phone()
             raise ProjectError('Could not link. Check the relay address and try again.') from None

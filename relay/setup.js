@@ -4,6 +4,33 @@ const copy = document.querySelector('button');
 const statusLine = document.querySelector('[role=status]');
 const app = document.querySelector('a');
 
+// This page is outside /phone/ and can read the actual deployed build even
+// when an older companion still serves every request from its own cache.
+async function checkPhone() {
+  const label = document.getElementById('phone-build');
+  try {
+    const response = await fetch('/phone/index.html', { cache: 'no-store' });
+    if (!response.ok) throw Error();
+    const build = (await response.text()).match(/name="companion-build" content="([a-f0-9]{20})"/)?.[1];
+    if (!build) throw Error();
+    label.textContent = `Phone build ${build.slice(0, 8)}`;
+    const registration = await navigator.serviceWorker?.getRegistration('/phone/');
+    if (registration?.scope === app.href) {
+      await registration.update();
+      const next = registration.installing || registration.waiting;
+      if (next) await new Promise(resolve => {
+        const done = () => {
+          if (['activated', 'redundant'].includes(next.state)) resolve();
+        };
+        next.addEventListener('statechange', done);
+        done();
+      });
+    }
+  } catch {
+    label.textContent = 'Could not verify the phone update. Check your deployment and reload.';
+  }
+}
+
 function check() {
   if (location.protocol !== 'https:' || !window.isSecureContext || window.top !== window.self) {
     address.placeholder = 'HTTPS required';
@@ -12,6 +39,13 @@ function check() {
     return;
   }
   const origin = 'wss://' + location.host;
+  const ready = checkPhone();
+  app.addEventListener('click', async event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    await Promise.race([ready, new Promise(resolve => setTimeout(resolve, 5000))]);
+    location.assign(app.href);
+  });
   // This temporary room has no invitation, pairing key or application traffic.
   const socket = new WebSocket(`${origin}/v1/${crypto.randomUUID().replaceAll('-', '')}`);
   const timeout = setTimeout(() => socket.close(), 10000);

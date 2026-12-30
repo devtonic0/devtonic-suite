@@ -101,10 +101,11 @@ function Connect({ phone, state, scanner, setScanner, error, scan }) {
           <Detail style={c.body}>Continue your chat and check progress from your phone.</Detail>
         </View>
         <Card>
-          <Step number="1">In Suite, open a project and go to Settings → Mobile companion.</Step>
+          <Step number="1">In Suite, open a saved workspace and go to Settings → Mobile companion.</Step>
           <Step number="2">Choose Link a phone and enter your secure relay address.</Step>
           <Step number="3">Scan the code and compare all six digits before approving on your computer.</Step>
         </Card>
+        <Detail>This phone stays linked until you unlink it in Settings.</Detail>
         <Notice message={error || state.notice}/>
         <Button primary title="Scan QR code" icon={ScanQrCode} onPress={scan}/>
         {error && <Button title="Open phone settings" onPress={() => Linking.openSettings().catch(() => {})}/>}

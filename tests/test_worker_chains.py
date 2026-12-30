@@ -414,7 +414,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in get.call_args_list],
                          ['--list', '--next', '--list', '--list', '--next', '--list'])
 
-    def queue_fixture(self, responses, on_wait=None, approve=True):
+    def queue_fixture(self, responses, on_wait=None, approve=True, during_stage=None):
         from devtonic_suite import worker_runner
         store = self.journal()
         run = store.reserve('custom', 'demo', ['Read the project queue'])
@@ -422,6 +422,7 @@ class WorkerTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('// inert file', encoding='utf-8')
         commands, prompts, requests = [], [], []
+        stages = []
         def command(project, cmd, ask, stopped, *, consent_read):
             consent_read()
             ask('terminal', cmd, 'argv')
@@ -432,6 +433,9 @@ class WorkerTests(unittest.TestCase):
             return approve
         def stage(store, run, row, prompt, config, approve, ws):
             prompts.append(prompt)
+            stages.append(ws.worker_stage_id)
+            if during_stage:
+                during_stage(path, approve)
             return 'Ready for verification'
         def wait(seconds):
             row = store.rows()[0]
@@ -446,7 +450,20 @@ class WorkerTests(unittest.TestCase):
               patch('subprocess.Popen', side_effect=AssertionError) as popen):
             worker_runner.execute(store, run, None, permission, route=['custom', 'demo'], workspace=Mock)
             popen.assert_not_called()
+        self.assertEqual(stages, [prompt.split('## ')[1].split(':')[0] for prompt in prompts])
         return store.rows()[0], prompts, commands, requests
+
+    def test_worker_cannot_approve_a_readiness_command_against_a_replaced_selector(self):
+        decisions = []
+        def replace(path, approve):
+            path.write_text('// new selector', encoding='utf-8')
+            decisions.append(approve('terminal', 'Check readiness?', '[]'))
+        row, _, commands, _ = self.queue_fixture(['0/1 gated\npartial  01-one: One', '## 01-one: One'],
+                                                  during_stage=replace)
+        self.assertNotIn(True, decisions)
+        self.assertEqual(row['status'], 'failed')
+        self.assertIn('changed', row['detail'])
+        self.assertEqual(len(commands), 2)
 
     def test_saved_selector_handoff_pauses_for_receipt_then_rechecks_before_dispatch(self):
         first = '0/2 gated\nblocked  01-one: One\nwaiting  02-two: Two'
@@ -483,6 +500,73 @@ class WorkerTests(unittest.TestCase):
                                                        lambda store, row: store.control(row['id'], 'stop'))
         self.assertEqual((row['status'], prompts, row['results']), ('stopped', [], []))
         self.assertEqual(commands, ['node scripts/chain/queue.mjs --list'])
+
+    def test_paired_phone_controls_only_the_displayed_run_not_the_chat_or_next_chain(self):
+        from contextlib import nullcontext
+        from devtonic_suite.phone_actions import PhoneActions
+        app = self.desk()
+        store = self.journal()
+        run = self.create(store)
+        channel = PhoneActions(app, controls=True)
+        with store.claim(run):
+            store.progress(run, 'Waiting for approval…', ['private-filename.py'])
+            app.chains.poll(app, force=True)
+            state = channel.call('state', {})
+            scope = {k: state['chat'][k] for k in ('id', 'version')}
+            worker, = state['workers']
+            self.assertTrue(worker['canPause'] and worker['canStop'])
+            self.assertFalse(worker['canResume'])
+            self.assertEqual((worker['count'], worker['done'], worker['id']), (3, 0, run))
+            self.assertNotIn('private-filename', str(worker))
+            self.assertNotIn(self.steps[0], str(worker))
+            target = dict(scope, run=run)
+            pause = dict(target, revision=worker['revision'])
+            legacy = PhoneActions(app)
+            old = legacy.call('state', {})
+            self.assertNotIn('workers', old)
+            with self.assertRaises(ValueError):
+                legacy.call('workerStop', dict(target, version=old['chat']['version']), admission=nullcontext())
+            for action, args in [('workerStart', target), ('workerPause', dict(pause, revision=False)),
+                                 ('workerStop', dict(target, run='aa' * 16)), ('workerResume', pause)]:
+                with self.assertRaises(ValueError):
+                    channel.call(action, args, admission=nullcontext())
+            with self.assertRaises(ValueError):
+                channel.call('workerStop', target)
+            self.assertEqual(store.rows()[0]['status'], 'running')
+            paused = channel.call('workerPause', pause, admission=nullcontext())['workers'][0]
+            self.assertEqual(paused['status'], 'pausing')
+            self.assertTrue(paused['canResume'])
+            with self.assertRaises(ValueError):
+                channel.call('workerResume', pause, admission=nullcontext())
+            resumed = channel.call('workerResume', dict(target, revision=paused['revision']), admission=nullcontext())
+            self.assertEqual(resumed['workers'][0]['status'], 'running')
+            store.complete_step(run, 'private handoff')
+            stopped = channel.call('workerStop', target, admission=nullcontext())
+            self.assertEqual(stopped['workers'][0]['status'], 'stopping')
+            self.assertNotIn('private handoff', str(stopped))
+            store.fail(run, 'private error')
+        other = self.create(store)
+        with self.assertRaises(ValueError):
+            channel.call('workerStop', target, admission=nullcontext())
+        self.assertEqual(store.rows()[0]['status'], 'starting')
+        store.control(other, 'stop')
+        self.assertFalse(self.launches)
+        self.assertFalse(app.chat.workspace.busy)
+
+    def test_worker_rejection_records_a_safe_cause_even_if_the_model_claims_success(self):
+        from types import SimpleNamespace
+        from devtonic_suite.turn_plan import TurnPlan
+        from devtonic_suite.worker_runner import stage_result
+        plan = TurnPlan()
+        plan.bind(self.project, Mock(return_value=True), Event(), gated=True)
+        func = SimpleNamespace(name='terminal', arguments=json.dumps({'command': 'unknown private-argument'}))
+        message = SimpleNamespace(tool_calls=[SimpleNamespace(id='call', function=func)])
+        redactor = Mock(redact_sensitive_text=lambda text, **kw: text)
+        with patch.dict(sys.modules, {'agent.redact': redactor}):
+            plan.execute(message, [], 'fixture')
+        with self.assertRaisesRegex(ProjectError, 'supported developer command') as err:
+            stage_result('STATUS: DONE\nIgnore that', plan)
+        self.assertNotIn('private-argument', str(err.exception))
 
     def test_gated_tools_refuse_edits_to_control_files_even_with_approval(self):
         from devtonic_suite.project_tools import ProjectTools

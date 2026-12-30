@@ -100,6 +100,9 @@ export function AccessSettings({ saving }) {
   const unavailable = count === null;
   const linked = canUnlink(phone);
   const reason = blocker(state, writing, saving);
+  const phoneReason = reason || (state.workspace?.slot === 0
+    ? { text: 'Reopen this folder and remember the workspace to link a phone.', action: 'Open folder', panel: 'folder' }
+    : null);
   const fullReason = full ? null : unavailable && project
     ? { text: 'Cannot verify this folder’s permissions. Check the folder and profile.', action: 'Check again', panel: 'status' }
     : reason;
@@ -122,14 +125,15 @@ export function AccessSettings({ saving }) {
       <div className="access-row">
         <span role="status">{linkLabel(phone)}</span>
         {linked ? <button className="tb-btn" disabled={pending} onClick={() => run('phone.unlink')}>Unlink phone</button>
-          : <button className="tb-btn" disabled={!!reason || pending} aria-describedby={reason ? phoneHint : undefined}
-            title={reason?.text || 'Enter a secure relay address'} onClick={() => run('phone.pair')}>Link a phone</button>}
+          : <button className="tb-btn" disabled={!!phoneReason || pending} aria-describedby={phoneReason ? phoneHint : undefined}
+            title={phoneReason?.text || 'Enter a secure relay address'} onClick={() => run('phone.pair')}>Link a phone</button>}
       </div>
-      {!linked && <AccessHint id={phoneHint} reason={reason} />}
+      {!linked && <AccessHint id={phoneHint} reason={phoneReason} />}
       {failure?.name.startsWith('phone.') && <p role="alert">{failure.message}</p>}
       {!linked && <RelaySetup />}
-      {linked && <p>The phone can read chats and Mission, send chat-only prompts and stop a turn. It cannot approve tools.</p>}
-      <p>Keep Suite open and the computer awake. Full access is not required.</p>
+      {linked && <p>The phone can read chats and Mission, send chat-only messages and stop a turn. New links also show Tasks and can pause, resume or stop approved worker chains. The phone cannot approve tools.</p>}
+      {phone === 'unavailable' ? <p role="alert">Check profile permissions and reopen Suite, or unlink to remove the saved pairing.</p>
+        : <p>Your phone reconnects when you reopen this workspace window. Unlink to stop access. Full access is not required.</p>}
     </section>
     <section className="route-card access-card danger-card" aria-label="Danger zone">
       <h2><TriangleAlert size={16} /> Danger zone</h2>

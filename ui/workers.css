@@ -22,8 +22,11 @@
 .suite-workers .icon-action { font-size:12px; padding:4px }
 .suite-workers .chain-stop { color:var(--red) }
 .suite-workers .chain-warning { color:var(--warn) }
-.suite-workers ol { margin:0; padding:0 0 0 24px; color:var(--dim) }
-.suite-workers li { padding:4px 0 }
+.suite-workers .chain-stages { margin:0; padding:0 0 0 24px; color:var(--dim) }
+.suite-workers .chain-stages > li { padding:4px 0 }
+/* Keep WebKit's list number outside the first disclosure marker. */
+.suite-workers .chain-stages > li > details:first-child { display:inline-block; width:100%; vertical-align:top }
+.suite-workers .chain-stages .worker-checklist { margin-top:4px }
 .suite-workers [aria-current=step] { color:var(--accent); font-weight:600 }
 .suite-workers summary { color:var(--text); cursor:pointer }
 .suite-workers summary svg, .worker-link svg { vertical-align:middle; color:var(--accent) }

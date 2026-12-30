@@ -21,6 +21,32 @@ from devtonic_suite.project import ProjectError
 
 
 class BrowserTests(unittest.TestCase):
+    def test_preview_layout_accepts_only_a_contained_css_box_or_hide_and_close(self):
+        box = [400, 90, 980, 710, 1000, 730]
+        self.assertTrue(browser.valid_request('browser.place', {'box': box}))
+        self.assertTrue(browser.valid_request('browser.place', {'box': None}))
+        self.assertTrue(browser.valid_request('browser.close', {}))
+        for invalid in [[], {}, True, 1, [True, *box[1:]], [-1, *box[1:]], [*box[:-1], 700],
+                        [1, 2, 3, 2, 8, 8], [1, 2, 9, 3, 8, 8], [0, 0, 1, 1, 1, 9999999]]:
+            self.assertFalse(browser.valid_request('browser.place', {'box': invalid}), invalid)
+        self.assertFalse(browser.valid_request('browser.place', {'box': box, 'html': 'forbidden'}))
+
+    def test_child_stays_inside_the_requested_box_at_non_default_ui_scale(self):
+        parent = Mock()
+        parent.GetClientSize.return_value = (1250, 900)
+        preview = browser.Browser(parent)
+        preview.slot = Mock()
+        preview.place([400, 91, 981, 711, 1000, 720])
+        preview.slot.SetSize.assert_called_once_with(500, 114, 726, 774)
+        preview.slot.Show.assert_called_once_with()
+        preview.place(None)
+        preview.slot.Hide.assert_called_once_with()
+        slot = preview.slot
+        preview.close()
+        slot.Destroy.assert_called_once()
+        preview.place([400, 91, 981, 711, 1000, 720])
+        slot.Show.assert_called_once_with()
+
     def test_only_explicit_http_destinations_cross_the_bridge(self):
         for url in ('https://example.org/docs?q=one%20two#section', 'http://localhost:3000/',
                     'http://127.0.0.1:8000', 'http://[::1]:5173/app', 'https://app.test:444/a@b'):
@@ -70,30 +96,25 @@ class BrowserTests(unittest.TestCase):
         self.assertIs(browser._private_view(html, 'backend'), html.WebView.New.return_value)
         html.WebView.New.assert_called_once_with(config)
 
-    def test_preview_uses_packaged_icon_only_on_linux(self):
-        root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        icon = root / 'suite.png'
-        icon.touch()
-        self.enterContext(patch.object(browser, '__file__', str(root / 'devtonic_suite' / 'browser.py')))
-        self.enterContext(patch.object(browser, '_block_gtk_files'))
+    def test_private_factory_attaches_only_to_the_preview_slot(self):
         for platform in ('linux', 'win32', 'darwin'):
             with self.subTest(platform=platform), patch.object(sys, 'platform', platform):
                 wx = MagicMock()
-                size = wx.GetClientDisplayRect.return_value = SimpleNamespace(width=1200, height=800)
-                frame = wx.Frame.return_value
-                frame.FromDIP.side_effect = lambda value: size if isinstance(value, tuple) else value
-                with patch.dict(sys.modules, {'wx': wx, 'wx.html2': wx.html2}):
-                    browser._Preview(None, Mock(), 'https://example.test/')
-                if platform == 'linux':
-                    wx.Icon.assert_called_once_with(str(icon), wx.BITMAP_TYPE_PNG)
-                    frame.SetIcon.assert_called_once_with(wx.Icon.return_value)
-                else:
-                    frame.SetIcon.assert_not_called()
+                slot = MagicMock()
+                slot.FromDIP.side_effect = lambda value: value
+                with patch.dict(sys.modules, {'wx': wx, 'wx.html2': wx.html2}), patch.object(browser, '_block_gtk_files'):
+                    preview = browser._Preview(slot, Mock(), 'https://example.test/')
+                wx.Frame.assert_not_called()
+                preview.view.Create.assert_called_once_with(slot, url='https://example.test/')
+                preview.view.AddScriptMessageHandler.assert_not_called()
+                preview.view.EnableAccessToDevTools.assert_called_once_with(False)
+                preview.view.EnableContextMenu.assert_called_once_with(False)
+                slot.SetSizer.assert_called_once()
 
     def test_navigation_and_external_handoff_validate_the_actual_page(self):
         window = browser._Preview.__new__(browser._Preview)
         window.view = Mock()
-        window.frame = Mock()
+        window.status = Mock()
         window.wx = Mock()
         event = Mock()
         for bad in ('file:///fixture', 'data:text/plain,test', 'mailto:a@b.net', 'javascript:1', 'http://user@host'):
@@ -116,7 +137,7 @@ class BrowserTests(unittest.TestCase):
 
     def test_popup_veto_keeps_main_page_loading_and_stoppable(self):
         window = browser._Preview.__new__(browser._Preview)
-        window.frame, window.view, window.reload, window.system = Mock(), Mock(), Mock(), Mock()
+        window.status, window.view, window.reload, window.system = Mock(), Mock(), Mock(), Mock()
         window.back, window.forward = Mock(), Mock()
         window.start()
         event = Mock()
@@ -124,7 +145,7 @@ class BrowserTests(unittest.TestCase):
         event.Veto.assert_called_once_with()
         self.assertTrue(window.loading)
         self.assertEqual(window.failure, '')
-        window.frame.SetStatusText.assert_called_once_with('Loading…')
+        window.status.SetLabel.assert_called_once_with('Loading…')
         window.reload.SetLabel.assert_called_once_with('Stop')
         window.system.Enable.assert_not_called()
         window.reload_or_stop()
@@ -133,7 +154,7 @@ class BrowserTests(unittest.TestCase):
     def test_backends_that_load_an_error_page_do_not_erase_failure_or_stop(self):
         window = browser._Preview.__new__(browser._Preview)
         window.view = Mock()
-        window.frame = Mock()
+        window.status = Mock()
         window.bar = Mock()
         window.back = window.forward = window.reload = window.system = Mock()
         window.html = Mock(WEBVIEW_NAV_ERR_USER_CANCELLED=6)
@@ -144,12 +165,12 @@ class BrowserTests(unittest.TestCase):
         window.failed(event)
         window.navigated(event)
         window.loaded(event)
-        self.assertIn('Could not load', window.frame.SetStatusText.call_args.args[0])
+        self.assertIn('Could not load', window.status.SetLabel.call_args.args[0])
         window.start()
         window.reload_or_stop()
         window.failed(event)
         window.loaded(event)
-        window.frame.SetStatusText.assert_called_with('Stopped')
+        window.status.SetLabel.assert_called_with('Stopped')
 
     def test_close_after_preview_process_exits_is_idempotent(self):
         preview = browser.Browser(None)
@@ -183,6 +204,13 @@ class BrowserTests(unittest.TestCase):
                     self.send_response(204)
                     self.end_headers()
                     return
+                if self.path == '/download':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Disposition', 'attachment; filename=fixture.bin')
+                    self.end_headers()
+                    self.wfile.write(b'fixture')
+                    return
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html')
                 self.end_headers()
@@ -198,21 +226,61 @@ class BrowserTests(unittest.TestCase):
         Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         app = wx.GetApp() or wx.App(False)
+        # Keep wx.App alive until after all child controls have been destroyed.
+        self.addCleanup(app.Yield)
         owner = wx.Frame(None)
         self.addCleanup(owner.Destroy)
-        preview = browser.Browser(owner)
+        container = wx.Panel(owner)
+        owner.SetClientSize((960, 640))
+        owner.Show()
+        app.Yield()
+        preview = browser.Browser(container)
         self.addCleanup(preview.close)
+
+        def until(condition):
+            deadline = monotonic() + 12
+            while not condition() and monotonic() < deadline:
+                app.Yield()
+                sleep(.02)
+            self.assertTrue(condition(), 'The isolated preview did not reach the expected state')
+
         for path, seen in [('first', 'false'), ('again', 'true'), ('fresh', 'false')]:
             if path == 'fresh':
                 preview.close()
             accepted = preview.open(f'http://127.0.0.1:{server.server_port}/{path}')
-            deadline = monotonic() + 12
-            while (not accepted.done() or reports.empty()) and monotonic() < deadline:
-                app.Yield()
-                sleep(.02)
+            self.assertIsNone(preview.process, 'a Linux dock preview must not launch a separate helper window')
+            preview.place([310, 86, 920, 610, 960, 640])
+            until(lambda: accepted.done() and not reports.empty() and not preview.window.loading)
             self.assertIs(accepted.result(timeout=0), True)
             self.assertFalse(reports.empty(), 'No report from the loopback preview')
             self.assertEqual(reports.get_nowait(), f'/seen/false/{seen}/{path}')
+            self.assertEqual(preview.slot.GetParent(), container)
+            self.assertTrue(preview.slot.IsShownOnScreen())
+            self.assertFalse([w for w in wx.GetTopLevelWindows() if w != owner and w.IsShown()])
+            preview.suspend(True)
+            preview.place([310, 86, 930, 625, 960, 640])
+            self.assertFalse(preview.slot.IsShownOnScreen(), 'never overlay a native review')
+            preview.suspend(False)
+            self.assertTrue(preview.slot.IsShownOnScreen())
+            preview.place(None)
+            self.assertFalse(preview.slot.IsShownOnScreen())
+            preview.place([30, 90, 900, 630, 960, 640])
+            self.assertTrue(preview.slot.IsShownOnScreen())
+            if path == 'again':
+                page = preview.window
+                self.assertTrue(page.view.CanGoBack())
+                page.view.GoBack()
+                until(lambda: not page.loading and page.bar.GetValue().endswith('/first'))
+                self.assertTrue(page.view.CanGoForward())
+                page.view.GoForward()
+                until(lambda: not page.loading and page.bar.GetValue().endswith('/again'))
+                page.reload_or_stop()
+                until(lambda: not page.loading and page.bar.GetValue().endswith('/again'))
+                page.bar.ChangeValue(f'http://127.0.0.1:{server.server_port}/download')
+                page.go()
+                until(lambda: not page.loading and 'ownload' in page.status.GetLabel())
+                while not reports.empty():
+                    self.assertIn(reports.get_nowait(), ('/seen/false/true/first', '/seen/false/true/again'))
 
 
 class BrowserDispatchTests(unittest.TestCase):
@@ -228,6 +296,19 @@ class BrowserDispatchTests(unittest.TestCase):
         self.event = Mock()
         self.event.GetString.return_value = raw
         host.message(self.event)
+
+    def test_panel_layout_and_close_stay_on_gui_and_cannot_open_or_steer_a_page(self):
+        self.result.set_result(True)
+        host = self.host
+        for i, (name, args) in enumerate([('browser.place', {'box': [50, 90, 710, 590, 900, 600]}),
+                                          ('browser.place', {'box': None}), ('browser.close', {})], 5):
+            self.event.GetString.return_value = json.dumps(dict(token='ui', epoch=1, id=i, name=name, args=args))
+            host.message(self.event)
+            host.send.assert_called_with('receiveStudio', {'id': i, 'data': True})
+        self.assertEqual(host.browser.place.call_args_list, [call([50, 90, 710, 590, 900, 600]), call(None)])
+        host.browser.close.assert_called_once_with()
+        host.browser.open.assert_called_once()
+        host.worker.jobs.put.assert_not_called()
 
     def test_success_is_deferred_until_ack_and_duplicate_ids_do_not_reopen(self):
         self.host.send.assert_not_called()
@@ -267,7 +348,8 @@ class PreviewPipeTests(unittest.TestCase):
         self.wx = Mock(html2=SimpleNamespace(WebView=object))
         self.wx.CallAfter.side_effect = lambda action, *args: self.gui.put((action, args))
         self.enterContext(patch.dict(sys.modules, {'wx': self.wx, 'wx.html2': self.wx.html2}))
-        self.enterContext(patch.object(browser.sys, 'platform', 'linux'))
+        self.enterContext(patch.object(browser.sys, 'platform', 'win32'))
+        self.wx.Panel.return_value.GetHandle.return_value = 1234
         self.spawn = self.enterContext(patch.object(browser.subprocess, 'Popen'))
         self.proc = self.spawn.return_value
         self.proc.poll.return_value = None
@@ -280,7 +362,7 @@ class PreviewPipeTests(unittest.TestCase):
         action(*args)
 
     def launch_env(self):
-        _, owner = browser._launch()
+        _, owner = browser._launch(1234)
         self.addCleanup(owner.cleanup)
         return self.spawn.call_args.kwargs['env'].copy()
 
@@ -297,7 +379,8 @@ class PreviewPipeTests(unittest.TestCase):
         preview.return_value.closing = False
         thread = self.enterContext(patch.object(browser, 'Thread'))
         thread.return_value.start.side_effect = lambda: thread.call_args.kwargs['target']()
-        browser._run()
+        with patch.object(browser.sys, 'platform', 'linux'):
+            browser._run()
         return preview, io.write
 
     def test_helper_discards_site_data_on_owner_eof(self):

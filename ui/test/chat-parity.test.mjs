@@ -420,26 +420,115 @@ test('chat follows growing content and a new turn, but preserves scrollback unti
   assert.equal(log.scrollTop, 550);
   const content = app.controls['chat-log'];
   log.scrollHeight = 800;
-  content.resized(); // delayed reflow, with no React or viewport change
+  act(() => content.resized()); // delayed reflow, with no React or viewport change
   assert.equal(log.scrollTop, 800);
-  const scroll = top => {
+  const scroll = top => act(() => {
     log.scrollTop = top;
     log.props.onScroll({ currentTarget: log });
-  };
+  });
   scroll(44);
   await grow(1000, 'Another reply');
-  content.resized();
-  log.resized();
+  act(() => { content.resized(); log.resized(); });
   assert.equal(log.scrollTop, 44);
   scroll(960);
   log.scrollHeight = 1150;
-  content.resized();
+  act(() => content.resized());
   assert.equal(log.scrollTop, 1150);
   scroll(50);
   app.chat.turn = 4;
   await app.show(2, 6);
   assert.equal(log.scrollTop, 1150);
 });
+
+test('a delayed scroll event during worker and activity growth keeps following; Latest resumes after reading', async t => {
+  const app = await mountChat(t);
+  const log = app.controls['chat-scroll'];
+  const update = top => act(() => {
+    log.scrollTop = top;
+    log.props.onScroll({ currentTarget: log });
+  });
+  log.scrollHeight = 400;
+  app.chat = { busy: true, messages: [{ who: 'worker', run: 'a', status: 'running', text: 'Launched' }] };
+  await app.show(2, 5);
+  assert.equal(log.scrollTop, 400);
+  log.scrollHeight = 720;
+  update(400); // The previous pin's scroll event arrives after layout, before ResizeObserver.
+  act(() => app.controls['chat-log'].resized());
+  assert.equal(log.scrollTop, 720, 'growth is not an intentional scroll away');
+  assert.equal(app.actions['chat-latest'], undefined);
+  log.scrollTop = 180; // A user scroll can also beat the event and the next render.
+  log.scrollHeight = 940;
+  app.chat.messages[0].text = 'Completed';
+  await app.show(2, 6);
+  assert.equal(log.scrollTop, 180);
+  assert.ok(app.actions['chat-latest']);
+  act(() => app.click('chat-latest'));
+  assert.equal(log.scrollTop, 940);
+  assert.equal(app.actions['chat-latest'], undefined);
+  log.scrollHeight = 1100;
+  app.chat.activity = ['Reviewing the latest changes'];
+  await app.show(2, 7);
+  assert.equal(log.scrollTop, 1100);
+  update(100);
+  log.clientHeight = 0;
+  act(() => log.resized());
+  log.clientHeight = 300;
+  act(() => log.resized());
+  assert.equal(log.scrollTop, 100, 'hiding the dock must preserve scrollback');
+  app.chat.turn = 4;
+  await app.show(2, 8);
+  assert.equal(log.scrollTop, 1100);
+  assert.equal(app.actions['chat-latest'], undefined);
+});
+
+async function readingChat(t) {
+  const app = await mountChat(t);
+  const log = app.controls['chat-scroll'];
+  const scrolled = () => act(() => log.props.onScroll({ currentTarget: log }));
+  log.clientHeight = 200;
+  log.scrollHeight = 900;
+  app.chat.busy = true;
+  await app.show(2, 5);
+  log.scrollTop = 500;
+  scrolled();
+  assert.ok(app.actions['chat-latest']);
+  return { app, log, scrolled, content: app.controls['chat-log'] };
+}
+
+test('enlarging the dock into the bottom margin does not end scrollback', async t => {
+  const { app, log, scrolled, content } = await readingChat(t);
+  log.clientHeight = 388; // Only 12px remain, without moving the reader.
+  act(() => log.resized());
+  assert.equal(log.scrollTop, 500);
+  scrolled(); // A late notification at the same position is not a return.
+  assert.ok(app.actions['chat-latest']);
+  log.scrollHeight += 100;
+  act(() => content.resized());
+  assert.equal(log.scrollTop, 500);
+  log.scrollTop = log.scrollHeight - log.clientHeight;
+  act(() => content.resized()); // Layout can beat the reader's scroll event.
+  scrolled();
+  assert.equal(app.actions['chat-latest'], undefined);
+});
+
+for (const order of ['before', 'after']) {
+  test(`collapsing activity keeps scrollback when the clamped scroll fires ${order} resize`, async t => {
+    const { app, log, scrolled, content } = await readingChat(t);
+    act(() => app.controls['activity-head'].props.onClick());
+    log.scrollHeight = 600;
+    log.scrollTop = log.scrollHeight - log.clientHeight; // Browser clamps to the new end.
+    if (order === 'before') scrolled();
+    act(() => content.resized());
+    if (order === 'after') scrolled();
+    assert.ok(app.actions['chat-latest']);
+    log.scrollHeight += 40;
+    act(() => content.resized());
+    assert.equal(log.scrollTop, 400);
+    log.scrollTop = log.scrollHeight - log.clientHeight; // Still below the pre-clamp offset.
+    scrolled();
+    assert.equal(app.actions['chat-latest'], undefined);
+  });
+}
 
 test('worker draft stays local and must be rebound after a chat change before review', async t => {
   const app = await mountChat(t, {}, []);

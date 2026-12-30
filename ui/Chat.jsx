@@ -370,24 +370,58 @@ function Transcript({ suggest }) {
   const ready = useChatReady();
   const scroll = useRef(null);
   const content = useRef(null);
-  const follow = useRef(true);
-  const pin = () => {
+  const pinnedTop = useRef(0);
+  const pausedTop = useRef(0);
+  const [away, setAway] = useState(false);
+  function latest() {
     const el = scroll.current;
-    if (follow.current && el?.clientHeight) el.scrollTop = el.scrollHeight;
-  };
+    if (!el?.clientHeight) return;
+    el.scrollTop = el.scrollHeight;
+    pinnedTop.current = el.scrollTop;
+    setAway(false);
+  }
+  function track(event) {
+    const el = scroll.current;
+    if (!el?.clientHeight) return;
+    const top = el.scrollTop;
+    if (pinnedTop.current === null) {
+      // A resize can clamp scrollTop and fire scroll. Record the lower offset
+      // without consuming a pending downward scroll before its event arrives.
+      const previous = pausedTop.current;
+      pausedTop.current = event ? top : Math.min(previous, top);
+      if (!event || top <= previous) return;
+    }
+    // A previous pin's scroll event can arrive after the next message grows.
+    // Only movement up, not the larger gap by itself, means the reader left.
+    if (el.scrollHeight - top - el.clientHeight <= 24) {
+      pinnedTop.current = top;
+      setAway(false);
+    } else if (pinnedTop.current !== null && top < pinnedTop.current) {
+      pinnedTop.current = null;
+      pausedTop.current = top;
+      setAway(true);
+    }
+  }
+  function follow() {
+    track(); // Layout can also win the race with a real user scroll.
+    if (pinnedTop.current !== null) latest();
+  }
   useLayoutEffect(() => {
     // The dock can hide a mounted chat. Its viewport also stays the same
     // size while a message, tool feed or late font layout grows inside it.
-    const observer = new ResizeObserver(pin);
+    const observer = new ResizeObserver(follow);
     observer.observe(scroll.current);
     observer.observe(content.current);
     return () => observer.disconnect();
   }, []);
-  useLayoutEffect(() => { follow.current = true; }, [chat.turn]);
-  useLayoutEffect(pin, [chat.turn, chat.messages.length, chat.messages.at(-1)?.text, chat.busy, chat.canRetry]);
-  return <div className="chat-scroll" ref={scroll} onScroll={({ currentTarget: el }) => {
-    if (el.clientHeight) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-  }}>
+  useLayoutEffect(() => {
+    pinnedTop.current = 0;
+    setAway(false);
+    latest();
+  }, [chat.turn]);
+  useLayoutEffect(follow, [chat.messages.length, chat.messages.at(-1)?.text, chat.busy, chat.canRetry,
+    chat.status, chat.activity?.at(-1), chat.received]);
+  return <><div className="chat-scroll" ref={scroll} onScroll={track}>
     <div className="chat-log" ref={content}>
       {!chat.messages.length && <Welcome suggest={suggest} />}
       {chat.messages.map((message, index) => message.who === 'worker'
@@ -401,7 +435,10 @@ function Transcript({ suggest }) {
         <RotateCcw size={13} /> Retry
       </button>}
     </div>
-  </div>;
+  </div>
+    {away && <div className="chat-jump"><button className="tb-btn" data-action="chat-latest"
+      type="button" onClick={latest} title="Jump to the latest message"><ArrowDown size={14}/> Latest</button></div>}
+  </>;
 }
 
 function PromptQueue({ submit, canSubmit, summary = false, editing, setEditing, inputRef }) {

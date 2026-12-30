@@ -3,45 +3,21 @@ import { ChevronDown, ChevronRight, FileCode2, FileSearch, FolderOpen, History, 
   RefreshCw, RotateCcw, Save, Search, TriangleAlert, WrapText, X } from 'lucide-react';
 import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter,
-  highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view';
+  highlightSpecialChars, keymap, lineNumbers, tooltips } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, indentUnit,
   syntaxHighlighting } from '@codemirror/language';
 import { findNext, findPrevious, highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { cpp } from '@codemirror/lang-cpp';
-import { css } from '@codemirror/lang-css';
-import { html } from '@codemirror/lang-html';
-import { javascript } from '@codemirror/lang-javascript';
-import { json } from '@codemirror/lang-json';
-import { markdown } from '@codemirror/lang-markdown';
-import { python } from '@codemirror/lang-python';
-import { rust } from '@codemirror/lang-rust';
-import { sql } from '@codemirror/lang-sql';
-import { xml } from '@codemirror/lang-xml';
+import { diagnosticCount } from '@codemirror/lint';
 import { useStudio } from './bridge.js';
 import { useWorkspaceSettings, workspace } from './workspace-settings.mjs';
+import { currentLanguage, editorLanguage } from './editor-language.mjs';
+import { predictions } from './editor-completions.mjs';
+import { errorLimit, inspectError, nextError } from './editor-diagnostics.mjs';
 import { breadcrumbs, cursorPosition, editorSnapshot, lineAnchor, rememberFile, restoreOffset } from './editor-tools.mjs';
 import './code.css';
-
-function language(path) {
-  const ext = path.split('.').pop().toLowerCase();
-  switch (ext) {
-    case 'js': case 'mjs': case 'cjs': case 'jsx': case 'ts': case 'tsx': case 'mts': case 'cts':
-      return javascript({ jsx: ext.endsWith('x'), typescript: ext.includes('ts') });
-    case 'css': case 'less': case 'scss': case 'sass': return css();
-    case 'html': case 'htm': case 'svelte': case 'vue': return html();
-    case 'json': return json();
-    case 'md': case 'mdx': case 'markdown': return markdown({ pasteURLAsLink: false });
-    case 'py': case 'pyi': return python();
-    case 'rs': return rust();
-    case 'sql': return sql();
-    case 'xml': case 'svg': return xml();
-    case 'c': case 'cc': case 'cpp': case 'h': case 'hpp': return cpp();
-    default: return [];
-  }
-}
 
 const palette = new Compartment();
 const access = new Compartment();
@@ -51,7 +27,7 @@ export function editorOptions({ tabSize, indentSize, wrap, lineNumbers: numbers 
     wrap ? EditorView.lineWrapping : [], numbers ? lineNumbers() : []];
 }
 const colors = theme => theme === 'dark' ? oneDark : syntaxHighlighting(defaultHighlightStyle);
-const permissions = locked => [EditorState.readOnly.of(locked), EditorView.editable.of(!locked)];
+const permissions = locked => [EditorState.readOnly.of(locked), EditorView.editable.of(!locked), predictions(locked)];
 
 function lock(view, locked) {
   if (view && view.state.readOnly !== locked) {
@@ -80,16 +56,19 @@ function display(buffer, parent, data, needle) {
   const state = EditorState.create({ doc: text, extensions: [
     preferences.of(buffer.options), highlightSpecialChars(), history(), foldGutter(), drawSelection(),
     highlightActiveLine(), highlightActiveLineGutter(), highlightSelectionMatches(),
-    indentOnInput(), bracketMatching(), closeBrackets(), autocompletion(), language(path),
+    indentOnInput(), bracketMatching(), closeBrackets(), editorLanguage(path, text),
+    tooltips({ position: 'absolute', tooltipSpace: view => view.dom.getBoundingClientRect() }),
     keymap.of([indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap,
-      ...historyKeymap, ...foldKeymap, ...completionKeymap]),
+      ...historyKeymap, ...foldKeymap]),
     palette.of(colors(buffer.studio.theme)), access.of(permissions(!!buffer.studio.state.review.locked)),
     EditorView.contentAttributes.of({ 'aria-label': path, tabindex: '0' }),
     EditorState.changeFilter.of(tr => !tr.startState.readOnly),
     EditorView.updateListener.of(update => {
       if (update.docChanged) syncDirty(buffer, update.state.doc);
-      if (update.selectionSet || update.docChanged) {
+      if (update.selectionSet || update.docChanged || diagnosticCount(update.startState) !== diagnosticCount(update.state)) {
         buffer.cursor.current?.update(update.state);
+      }
+      if (update.selectionSet || update.docChanged) {
         clearTimeout(buffer.cursorTimer);
         buffer.cursorTimer = setTimeout(() => rememberEditor(buffer), 350);
       }
@@ -287,6 +266,9 @@ const Explorer = memo(forwardRef(function Explorer({ visible, opening, ...tree }
 // the explorer, toolbar or the workspace on every keystroke.
 const LineControl = forwardRef(function LineControl({ view, opening }, ref) {
   const [position, setPosition] = useState(() => cursorPosition(view.state));
+  const language = currentLanguage(view.state);
+  const count = diagnosticCount(view.state);
+  const errors = `${count}${count === errorLimit ? '+' : ''} ${count === 1 ? 'error' : 'errors'}`;
   const [visible, setVisible] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const input = useRef(null);
@@ -317,6 +299,11 @@ const LineControl = forwardRef(function LineControl({ view, opening }, ref) {
     close();
   }
   return <>
+    <span className="code-language" title={`Detected language · ${language.checked ? 'Local syntax checks' : 'No syntax checks'}`}>
+      {language.name}</span>
+    {count > 0 && <button className="code-problems" aria-label={`${errors} · Go to next error`}
+      title="Go to next error" disabled={opening} onClick={() => nextError(view)}>
+      <TriangleAlert size={12} aria-hidden />{errors}</button>}
     <button className="code-position" aria-label={`Go to line, line ${position.line}, column ${position.column}`}
       title="Go to line (Ctrl/Cmd+G)" aria-keyshortcuts="Control+g Meta+g" disabled={opening}
       aria-expanded={visible} onClick={show}>Ln {position.line}, Col {position.column}</button>
@@ -625,7 +612,8 @@ export default function Code() {
       <Explorer ref={explorer} visible={treeOpen} selected={file?.path} blocked={blocked} opening={busy === 'open'}
         call={studio.call} notify={studio.notify} onOpen={load} />
       <div className="code-view editable">
-        <div className="cm-host" hidden={!file} ref={host} style={{ '--editor-font-size': `${fontSize}px` }} />
+        <div className="cm-host" hidden={!file} ref={host} style={{ '--editor-font-size': `${fontSize}px` }}
+          onClick={event => inspectError(buffer.view, event.target)} />
         {!file && <div className="editor-start">
           <FileCode2 size={30} strokeWidth={1.4} />
           <h2>Open a file</h2>

@@ -1,5 +1,9 @@
 .studio-browser { overflow:auto; padding:14px; container-type:inline-size }
 .studio-browser > * { flex:none }
+.browser-slot { flex:1; min-height:0; background:var(--bg) }
+.browser-preview footer, .browser-preview footer span { display:flex; align-items:center; gap:6px }
+.browser-preview footer { flex:none; flex-wrap:wrap; justify-content:space-between; padding:4px 10px; border-top:1px solid var(--border); font-size:11px; color:var(--dim) }
+.browser-preview footer button { font-size:11px; margin-left:auto }
 .browser-bar, .browser-bar label, .browser-bar button, .studio-browser h3, .browser-targets {
   display:flex; align-items:center; gap:8px;
 }

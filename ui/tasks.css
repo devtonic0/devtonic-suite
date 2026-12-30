@@ -9,20 +9,29 @@
 .suite-plan .plan-count { margin:20px 0 8px; font-size:12px; font-variant-numeric:tabular-nums }
 .suite-plan [role=progressbar] { margin-top:8px; border-radius:4px; height:5px; overflow:hidden; background:var(--border2) }
 .suite-plan [role=progressbar] > div { height:100%; background:var(--ok); transition:width .25s }
-.suite-plan ol { list-style:none; padding:0; margin:10px 0 16px }
-.suite-plan li { display:grid; grid-template-columns:auto 1fr auto; gap:8px; align-items:baseline; padding:9px; border-radius:7px }
-.suite-plan li svg { position:relative; top:3px; color:var(--dim) }
-.suite-plan li small, .suite-plan li:is([data-state=completed],[data-state=cancelled]) { color:var(--dim) }
-.suite-plan li[data-state=completed] svg { color:var(--ok) }
-.suite-plan li[data-subtask=true] { margin-left:14px }
-.suite-plan li[data-live=true] { color:var(--ink); background:var(--selected) }
-.suite-plan li[data-live=true] svg { color:var(--accent); animation:plan-spin 2s linear infinite }
+.task-rows { list-style:none; padding:0; margin:10px 0 16px }
+.task-rows li { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:8px; align-items:baseline; padding:9px; border-radius:7px }
+.task-rows li svg { position:relative; top:3px; color:var(--dim) }
+.task-rows li small, .task-rows li:is([data-state=completed],[data-state=cancelled]) { color:var(--dim) }
+.task-rows li[data-state=completed] svg { color:var(--ok) }
+.task-rows li[data-subtask=true] { margin-left:14px }
+.task-rows li[data-live=true] { color:var(--ink); background:var(--selected) }
+.task-rows li[data-live=true] svg { color:var(--accent); animation:plan-spin 2s linear infinite }
+.suite-plan .plan-scroll h2 { margin:0 0 8px; font:600 14px/1.5 Inter,sans-serif }
+.suite-plan .plan-workers { margin-top:16px; border-top:1px solid var(--border); padding-top:14px }
+.suite-plan .plan-workers > header { display:flex; gap:8px; align-items:baseline; justify-content:space-between; flex-wrap:wrap }
+.worker-checklist { container:plan / inline-size; color:var(--text); font-size:13px; overflow-wrap:anywhere }
+.worker-checklist summary { cursor:pointer; line-height:1.6 }
+.worker-checklist summary strong { margin-right:8px; font-weight:550 }
+.worker-checklist [role=status] { font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim) }
+.worker-checklist .task-rows { margin:6px 0; user-select:text }
+.plan-workers .worker-checklist { padding:8px 0; border-top:1px solid var(--border) }
 .suite-plan .tb-btn { display:inline-flex; gap:6px; align-items:center }
 .suite-plan .plan-empty { padding:32px 14px; text-align:center; color:var(--dim) }
 .suite-plan .plan-empty h3 { margin:10px 0; color:var(--text); font-size:15px }
 @keyframes plan-spin { to { transform:rotate(360deg) } }
-@container plan (max-width:350px) { .suite-plan li small { grid-column:2 } }
+@container plan (max-width:350px) { .task-rows li small { grid-column:2 } }
 @media (prefers-reduced-motion:reduce) {
-  .suite-plan li[data-live=true] svg { animation:none }
+  .task-rows li[data-live=true] svg { animation:none }
   .suite-plan [role=progressbar] > div { transition:none }
 }

@@ -59,6 +59,20 @@ class PhoneActionTests(unittest.TestCase):
         self.assertEqual(len(self.chat.state()['chats']), 1)
         self.agent.ask.assert_not_called()
 
+    def test_an_earlier_desktop_session_cannot_replay_a_write_after_restore(self):
+        link = PhoneActions(self.studio)
+        fresh = link.call('state', {})['chat']
+        self.assertEqual(fresh['id'], self.current['id'])
+        self.assertEqual(link.call('state', {})['chat']['version'], fresh['version'])
+        with self.assertRaises(ValueError):
+            link.call('send', dict(self.current, text='stale'), admission=nullcontext())
+        self.assertFalse(self.chat.workspace.busy)
+        self.agent.ask.assert_not_called()
+        self.assertNotEqual(fresh['version'], self.current['version'])
+        self.assertLess(fresh['version'], 2**53)
+        changed = link.call('new', dict(id=fresh['id'], version=fresh['version']), admission=nullcontext())
+        self.assertNotEqual(changed['chat']['id'], fresh['id'])
+
     def test_chat_send_is_tool_free_and_preserves_desktop_drafts(self):
         self.studio.view['drafts'] = {str(self.chat.active): 'Hi there'}
         self.assertTrue(self.chat.workspace.project_access)

@@ -3,14 +3,36 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { browserStorage, watchVisibility, scanVideo } from '../web/browser.mjs';
 
-// A browser installation must not quietly become a durable credential store.
-test('link data lives only in one page and can be removed', async () => {
-  const storage = browserStorage();
-  await storage.setItemAsync('link', 'fixture');
-  assert.equal(await storage.getItemAsync('link'), 'fixture');
-  assert.equal(await browserStorage().getItemAsync('link'), null);
-  await storage.deleteItemAsync('link');
-  assert.equal(await storage.getItemAsync('link'), null);
+test('insecure or denied storage fails closed without surfacing browser diagnostics', async () => {
+  for (const env of [
+    { isSecureContext: true, location: { protocol: 'http:' } },
+    { isSecureContext: true, location: { protocol: 'https:' }, crypto,
+      get indexedDB() { throw Error('private diagnostic'); } },
+  ]) {
+    const storage = browserStorage(env);
+    const failure = { message: 'Cannot access saved phone link.' };
+    await assert.rejects(storage.getItemAsync('link'), failure);
+    await assert.rejects(storage.setItemAsync('link', 'fixture'), failure);
+    await assert.rejects(storage.deleteItemAsync('link'), failure);
+  }
+});
+
+test('a stalled open times out and a late connection cannot start a write', async t => {
+  let expire;
+  t.mock.method(globalThis, 'setTimeout', (callback, ms) => {
+    assert.ok(ms > 0 && ms <= 10000);
+    expire = callback;
+  });
+  const request = {};
+  const storage = browserStorage({ isSecureContext: true, location: { protocol: 'https:' }, crypto,
+    indexedDB: { open: () => request } });
+  const pending = storage.deleteItemAsync('link');
+  expire();
+  await assert.rejects(pending, /Cannot access saved phone link/);
+  const calls = [];
+  request.result = { close: () => calls.push('close'), transaction: () => calls.push('transaction') };
+  request.onsuccess();
+  assert.deepEqual(calls, ['close']);
 });
 
 test('hide and pagehide drop the active connection once; visible and pageshow resume once', () => {

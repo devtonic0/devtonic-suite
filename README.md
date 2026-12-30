@@ -91,11 +91,15 @@ Need a relay address? In **Settings → Mobile companion → Create your own rel
 
 On iPhone, open **that same URL** in Safari, tap **Open phone app**, then **Share → Add to Home Screen → Add**. Launch it from the new icon before pairing. Only install from a host you control and trust. This is a Home Screen web app, not a TestFlight download. See [native builds and other install options](mobile/README.md).
 
-Open a project on the computer and select **Settings → Mobile companion → Link a phone**. In the side panel, enter your [secure WebSocket relay](relay/README.md) origin. Scan the temporary QR in the companion. Compare all six digits and select **Codes match · Link phone** on the computer only if they match. No permanent relay is bundled. Never share the QR or a screenshot of it. Full access is not required. If the controls are unavailable, follow the message beside them to finish a turn, queue, review or save first.
+Open a remembered workspace on the computer and select **Settings → Mobile companion → Link a phone**. In the side panel, enter your [secure WebSocket relay](relay/README.md) origin. Scan the temporary QR in the companion. Compare all six digits and select **Codes match · Link phone** on the computer only if they match. No permanent relay is bundled. Never share the QR or a screenshot of it. Full access is not required. If the controls are unavailable, follow the message beside them to finish a turn, queue, review or save first.
 
 Open the menu in the top corner to switch views. On the web, scroll the conversation itself; the header and message box stay in place.
 
-The phone can view this window's Suite chat history, switch conversations, start a chat, send a message, see active work and the Mission summary, or stop the current turn. Sending can incur provider charges. Phone prompts are chat only, even with Full access enabled on the desktop. Returning to desktop chat starts a fresh model session so phone instructions cannot carry over to project tools. The visible transcript stays put. The phone has no editor, shell, raw configuration, connected mailbox or permission controls. Leave Suite open and the computer awake. Select **Unlink phone** on the computer to revoke access. Closing the window or switching workspaces ends the link. A new link requires another scan.
+The phone can view this window's Suite chat history, switch conversations, start a chat, send a message, see active work and the Mission summary, or stop the current turn. Sending can incur provider charges. Phone prompts are chat only, even with Full access enabled on the desktop. Returning to desktop chat starts a fresh model session so phone instructions cannot carry over to project tools. The visible transcript stays put. The phone has no editor, shell, raw configuration, connected mailbox or permission controls.
+
+**Pair once.** Closing the phone app, restarting Suite or switching projects pauses the connection. Reopen the same saved window under the same profile to reconnect automatically. Keep the computer awake and use a stable relay address. The phone never follows you into a different project or window. Choose **Unlink phone** in Settings to revoke access. If one device is offline, remove the pairing on both. Forgetting a workspace also removes its saved links. Older, memory-only pairings need one new scan after updating both devices.
+
+![Mobile companion settings showing a linked phone and the Unlink phone button](docs/images/phone-linked.png)
 
 ### Desktop tools
 

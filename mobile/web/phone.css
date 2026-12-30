@@ -60,6 +60,10 @@ small, .brand span { font-size: 11px; text-transform: uppercase; letter-spacing:
 .install p, .subtle { text-align: center; font-size: 14px }
 footer { color: var(--dim); font-size: 13px; justify-content: center; gap: 7px }
 footer svg { height: 15px; width: 15px }
+.phone-build { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 12px;
+  color: var(--dim); font-size: 13px; text-align: center; border-top: 1px solid var(--line); padding-top: 4px }
+.phone-build button { color: var(--accent) }
+.phone-build [role=status]:not(:empty) { flex-basis: 100% }
 .hero-icon, .empty svg { width: 44px; height: 44px; color: var(--accent); stroke-width: 1.45 }
 .camera { border-radius: 22px; position: relative; overflow: hidden; aspect-ratio: 1; background: var(--panel); border: 2px solid var(--accent) }
 .camera video { position: absolute; width: 100%; height: 100%; object-fit: cover }

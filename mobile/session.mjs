@@ -1,6 +1,6 @@
 // One foreground owner. No request (including a periodic refresh) crosses an epoch.
 const uncertain = 'Delivery is unconfirmed. Check the conversation before sending again.';
-const offline = 'Check your connection and keep the linked Suite window open. If it closed or switched workspaces, unlink and scan a new code.';
+const offline = 'Check your connection and reopen the same linked workspace window in Suite. Your phone reconnects automatically. Only unlink here and scan again if Suite no longer lists this phone.';
 const publicError = error => ['invitation', 'expired', 'pair', 'storage', 'desktop', 'invalid'].includes(error?.code)
   ? error.message : offline;
 const draftKey = data => JSON.stringify([data.slot, data.project, data.chat.id]);
@@ -157,19 +157,32 @@ export function createSession(link) {
   }
   async function unlink() {
     if (!['online', 'offline'].includes(state.status)) return;
+    return finishUnlink();
+  }
+  async function finishUnlink(desktopDeletion) {
     reset();
     const owner = token;
     show({ status: 'unlinking' });
     drafts.clear();
+    if (desktopDeletion) warning = '';
     try {
-      const confirmed = await link.unlink();
+      const confirmed = await (desktopDeletion ?? link.unlink());
       // A foreground read queues behind this deletion. Keep its result across pauses,
       // but let only the current foreground owner show the welcome screen.
-      unlinkNotice = confirmed ? '' : 'Removed from this phone. Also unlink in Suite on your computer.';
+      unlinkNotice = desktopDeletion ? 'This phone was unlinked on your computer.' :
+        confirmed ? '' : 'Removed from this phone. Also unlink in Suite on your computer.';
       if (owner === token) welcome();
     } catch (error) { if (owner === token) disconnected(error); }
   }
+  link.onUnlinked?.(finishUnlink);
+  link.onChanged?.(() => {
+    reset();
+    drafts.clear();
+    warning = '';
+    unlinkNotice = 'The saved link changed in another window. Reopen this app to use the current link.';
+    if (state.status !== 'paused') welcome();
+  });
   return { read: () => state, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    pause, resume, review, confirm, cancel, poll, edit, act, unlink,
+    pause, resume, review, confirm, cancel, poll, edit, act, unlink, hasDrafts: () => drafts.size > 0,
     dismiss() { warning = unlinkNotice = ''; show({ ...state, notice: '' }); } };
 }

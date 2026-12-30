@@ -224,6 +224,7 @@ test('send, switch, new chat, real task and mission details, display options and
   expect(screen.getByText('Next item')).toBeOnTheScreen();
   expect(screen.getByText('Current phase')).toBeOnTheScreen();
   await visit('Settings');
+  expect(screen.getByText(/reconnects automatically/)).toBeOnTheScreen();
   expect(screen.getByText('Test provider')).toBeOnTheScreen();
   expect(screen.getByText('Test model')).toBeOnTheScreen();
   expect(screen.getByText('Test provider')).toHaveStyle({ color: '#eceef4' });

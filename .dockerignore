@@ -10,7 +10,9 @@
 !mobile/web/manifest.webmanifest
 !mobile/web/phone.css
 !mobile/web/phone.jsx
+!mobile/web/storage.mjs
 !mobile/web/sw.js
+!mobile/web/updates.jsx
 !mobile/web/workspace.jsx
 !relay/package.json
 !relay/package-lock.json

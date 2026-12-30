@@ -3,6 +3,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+import './storage.browser.mjs';
+import './upgrade.browser.mjs';
 
 // Bundle the real workspace and session. Only the transport is a fixture.
 let browser, script;

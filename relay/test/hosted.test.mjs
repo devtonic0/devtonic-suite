@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFile, readdir } from 'node:fs/promises';
 import { createRelay } from '../server.mjs';
 
 async function start(t, options) {
@@ -27,6 +28,7 @@ test('hosted setup exposes no request headers, source, private files or rooms', 
   const html = await page.text();
   assert.match(html, /Copy relay address/);
   assert.match(html, /href="\/phone\/"/);
+  assert.match(html, /id="phone-build"/);
   assert.doesNotMatch(html, /untrusted\.example|<form|<iframe/);
   assert.match((await request('/setup.js')).headers.get('content-type'), /javascript/);
   assert.equal((await request('/health')).status, 204);
@@ -35,4 +37,14 @@ test('hosted setup exposes no request headers, source, private files or rooms', 
     assert.equal((await request(path)).status, 404);
   }
   assert.equal((await request('/', { method: 'POST' })).status, 404);
+});
+
+test('the Docker allowlist includes the complete public phone source', async () => {
+  const root = new URL('../../', import.meta.url);
+  const allow = (await readFile(new URL('.dockerignore', root), 'utf8')).split(/\r?\n/);
+  for (const name of await readdir(new URL('mobile/web/', root))) {
+    if (/\.(m?js|jsx|html|css|webmanifest)$/.test(name)) {
+      assert.ok(allow.includes(`!mobile/web/${name}`), `missing Docker build input: ${name}`);
+    }
+  }
 });

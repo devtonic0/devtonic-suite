@@ -151,6 +151,23 @@ test('a duplicate unlink cannot interrupt desktop revocation or restart polling'
   assert.equal(phone.read().status, 'welcome');
 });
 
+test('desktop unlink beats a late send result and discards drafts even for a matching future chat', async () => {
+  const send = Promise.withResolvers();
+  let unlinked;
+  const { phone } = setup({ onUnlinked(fn) { unlinked = fn; }, request: () => send.promise });
+  await phone.resume();
+  const chat = phone.read().data.chat;
+  phone.edit(chat, 'private');
+  const sending = phone.act('send', chat);
+  await unlinked(Promise.resolve(true));
+  send.resolve(snapshot());
+  assert.equal(await sending, false);
+  assert.equal(phone.read().status, 'welcome');
+  await phone.resume();
+  assert.equal(phone.read().draft, '');
+  assert.equal(phone.read().notice, '');
+});
+
 test('offline retry keeps unlink accessible and does not overlap a second retry', async () => {
   let attempts = 0, finish;
   const { phone } = setup({ resume: async () => {
@@ -162,6 +179,9 @@ test('offline retry keeps unlink accessible and does not overlap a second retry'
   const reconnect = phone.poll();
   assert.equal(phone.read().status, 'offline');
   assert.equal(phone.read().retrying, true);
+  assert.match(phone.read().notice, /same linked workspace/i);
+  assert.match(phone.read().notice, /automatically/i);
+  assert.match(phone.read().notice, /only.*no longer lists/i);
   await phone.poll();
   assert.equal(attempts, 2);
   await phone.unlink();
@@ -176,6 +196,7 @@ test('uncertain delivery warns, keeps draft, and reconnects with fresh state, no
   await phone.resume();
   const chat = phone.read().data.chat;
   phone.edit(chat, 'a message');
+  assert.ok(phone.hasDrafts());
   await phone.act('send', chat);
   assert.equal(phone.read().status, 'offline');
   assert.ok(!JSON.stringify(phone.read()).includes('private diagnostic'));

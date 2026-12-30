@@ -1,14 +1,6 @@
 import jsQR from 'jsqr';
 
-// No keychain in a browser. Keep only the live page's session in memory.
-export function browserStorage() {
-  const data = new Map();
-  return {
-    getItemAsync: async key => data.get(key) ?? null,
-    setItemAsync: async (key, value) => { data.set(key, value); },
-    deleteItemAsync: async key => { data.delete(key); },
-  };
-}
+export { browserStorage } from './storage.mjs';
 
 export function watchVisibility(phone, doc = document, win = window) {
   let active = false, timer;

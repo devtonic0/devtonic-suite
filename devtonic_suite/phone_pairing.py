@@ -83,7 +83,8 @@ def invite(wx, parent, link, code, answer, root):
                 digits.Show()
                 warning.SetLabelText('The phone can read conversations, live activity and Mission, start or select '
                                      'chats, send chat-only messages and stop the active turn. Messages may incur '
-                                     'charges. Unlink in Settings.')
+                                     'charges. This link reconnects when you reopen this workspace window '
+                                     'until you choose Unlink phone in Settings.')
                 warning.Wrap(review.inner)
                 review.label('Project', tone='ink', bold=True)
                 review.preview(str(root), name='Linked project', height=48)

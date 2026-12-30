@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { draftLabel } from '../session.mjs';
+import { PhoneBuild } from './updates.jsx';
 import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
   Menu, MessageSquare, Search, Settings as Gear, ShieldCheck, Square, SquarePen, Unlink as Disconnect, X } from 'lucide-react';
 
@@ -141,7 +142,8 @@ function Settings({ state, phone, light, setLight, large, setLarge }) {
         <button role="switch" aria-checked={checked} key={text} onClick={toggle}>{text}<i/></button>)}
     </section>
     <Unlink phone={phone} disabled={!!state.action}/>
-    <p>The link lives in memory. Unlink before closing or reloading. If the app closes, unlink on the computer and scan a new code.</p>
+    <p>This device reconnects automatically when you reopen the same Suite workspace window. Clearing site data removes the link from this device.</p>
+    <PhoneBuild phone={phone} busy={!!state.action}/>
   </>;
 }
 

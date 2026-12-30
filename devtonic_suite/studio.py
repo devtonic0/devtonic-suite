@@ -289,7 +289,7 @@ class Studio:
                 raise ProjectError('Workspace list changed. Refresh it and try again.')
             if self.confirm_history and self.confirm_history(
                     f'Forget the saved workspace for this folder?\n\n{item["path"]}\n\n'
-                    'This removes chats and drafts from all saved windows. No project files will be deleted.'):
+                    'This removes chats, drafts and phone links from all saved windows. No project files will be deleted.'):
                 self.store.forget(args['id'])
                 return True
             return False

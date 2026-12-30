@@ -672,7 +672,8 @@ class WorkspaceStore:
                         raise ProjectError(_BUSY)
                     leases.enter_context(lease)
                     files[lock] = version
-                    files[name + '.json'] = _revision(folder, name + '.json')
+                    for suffix in ('.json', '.phone', '.phone-key'):
+                        files[name + suffix] = _revision(folder, name + suffix)
                 # A failed catalog commit must leave all snapshots intact.
                 entries.remove(entry)
                 self._update(folder, entries, revision)

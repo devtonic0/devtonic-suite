@@ -5,6 +5,7 @@ import { createLink } from '../link.mjs';
 import { createSession } from '../session.mjs';
 import { browserStorage, scanVideo, watchVisibility } from './browser.mjs';
 import { Workspace, Unlink } from './workspace.jsx';
+import { PhoneBuild, watchUpdates } from './updates.jsx';
 import './phone.css';
 
 function Brand() {
@@ -53,7 +54,7 @@ function Welcome({ phone, state }) {
     <Devices/>
     <div><h1>Link your computer</h1><p>Continue your chat and check progress from your phone.</p></div>
     <ol className="steps surface">
-      <li>In Suite, open a project and go to <strong>Settings → Mobile companion</strong>.</li>
+      <li>In Suite, open a saved workspace and go to <strong>Settings → Mobile companion</strong>.</li>
       <li>Choose <strong>Link a phone</strong> and enter the secure relay address.</li>
       <li>Scan the code and compare all six digits before approving on your computer.</li>
     </ol>
@@ -63,7 +64,7 @@ function Welcome({ phone, state }) {
       <summary><Share/>Install on iPhone<ChevronDown/></summary>
       <p>In Safari, tap Share → Add to Home Screen. Turn on Open as Web App if shown, then tap Add. Open Devtonic from your Home Screen before pairing.</p>
     </details>}
-    {standalone && <p className="subtle">Closing or reloading this app requires a fresh scan.</p>}
+    {standalone && <p className="subtle">This device stays linked until you unlink it in Settings.</p>}
   </>;
 }
 
@@ -78,7 +79,7 @@ function Invitation({ phone, state }) {
   return <>
     <ShieldCheck className="hero-icon"/>
     <div><h1>{review ? 'Check the relay' : 'Compare the code'}</h1>
-      <p>{review ? 'Only connect if this is the address you entered on your computer.' : 'Approve in Suite only if all six digits match. Otherwise, cancel on both devices.'}</p></div>
+      <p>{review ? 'Check the address you entered in Suite. This browser will remember the link until you unlink it. Only continue on a device you trust.' : 'Approve in Suite only if all six digits match. Otherwise, cancel on both devices.'}</p></div>
     <div className="surface invitation"><small>Relay host</small><bdi>{state.host}</bdi>
       {!review && (state.code ? <strong className="digits" aria-label={state.code.split('').join(' ')}>{state.code.slice(0, 3)} {state.code.slice(3)}</strong>
         : <p role="status">Connecting…</p>)}
@@ -110,6 +111,7 @@ function App({ phone }) {
         </> : <p role="status">{state.status === 'connecting' ? 'Connecting to Suite…' : 'Removing link…'}</p>}
     </section>
     <footer><LockKeyhole/>End-to-end encrypted · Chat only</footer>
+    {['welcome', 'offline'].includes(state.status) && <PhoneBuild phone={phone}/>}
   </main>;
 }
 
@@ -124,5 +126,5 @@ if (window.top !== window.self || !window.isSecureContext) {
   window.addEventListener('pagehide', () => { root.hidden = true; });
   window.addEventListener('pageshow', () => { root.hidden = document.hidden; });
   createRoot(root).render(<App phone={phone}/>);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  watchUpdates();
 }

@@ -1,6 +1,7 @@
 """Small, explicit projection of a single Studio. Called only by its serialized worker."""
 import json
 from pathlib import Path
+import secrets
 
 from . import home
 from .project import ProjectError, check_private_text
@@ -54,6 +55,7 @@ class PhoneActions:
         self.epoch = studio.epoch
         self.project = studio.project
         self.profile = home.active_home()
+        self._scope = None
 
     def _check(self):
         if (not self.project or self.studio.project is not self.project or self.studio.epoch != self.epoch
@@ -72,6 +74,13 @@ class PhoneActions:
         studio = self.studio
         chat = studio.chat.state()
         view = {k: chat[k] for k in ('id', 'version', 'busy', 'canStop')}
+        # The desktop's revision counter can repeat after a restart. Issue an
+        # opaque, JS-safe revision to the phone for this live snapshot only.
+        scope = chat['id'], chat['version']
+        if self._scope != scope:
+            self._scope = scope
+            self._ticket = secrets.randbits(53)
+        view['version'] = self._ticket
         view.update(provider=_text(chat['provider'], 128), model=_text(chat['model'], 192),
                     status=_text(chat['status'], 120), queue=len(chat['pending']), canSend=self._can_send(chat),
                     chats=[{'id': c['id'], 'name': _text(c['name'], 80)} for c in chat['chats']],
@@ -92,7 +101,9 @@ class PhoneActions:
                 if type(args['text']) is not str or not 0 < len(args['text']) <= 8000:
                     raise ValueError('Enter a message up to 8,000 characters.')
             if name != 'state':
-                self.studio.phone_action(name, args, admission)
+                if not self._scope or args['id'] != self._scope[0] or args['version'] != self._ticket:
+                    raise ValueError(_CHANGED)
+                self.studio.phone_action(name, dict(args, version=self._scope[1]), admission)
             value = self._state()
             self._check()
             return value

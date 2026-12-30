@@ -276,7 +276,7 @@ function Settings({ state, phone, options, setOptions }) {
       <Detail>Applies to this app session only.</Detail>
     </Card>
     <UnlinkButton phone={phone} disabled={!!state.action}/>
-    <Detail>Closing the linked Suite window or switching workspaces ends the link. Scan a fresh code to reconnect.</Detail>
+    <Detail>This phone reconnects automatically when you reopen the same Suite workspace window. Unlink to remove access.</Detail>
   </ScrollView>;
 }
 

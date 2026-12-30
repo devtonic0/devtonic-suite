@@ -16,7 +16,13 @@ Choose **Settings → Mobile companion → Create your own relay** or follow one
 
 1. **Computer:** open the service's public HTTPS URL (not the provider dashboard). The setup page checks a disposable WebSocket connection. Choose **Copy relay address**, then **Settings → Mobile companion → Link a phone** in Suite. Paste the `wss://` address or the site's HTTPS root. Never paste a dashboard URL, token, invitation, `/phone/` or `/health`.
 2. **Phone:** open the same public URL in Safari and tap **Open phone app**. Choose **Share → Add to Home Screen → Add** and launch the new icon. Use the phone app from **your deployment**: an icon installed from another domain won't work by default. Native apps can also connect.
-3. Scan the private code in Suite using the companion. Match the hostname and all six digits before approving. Leave this computer awake with the window open. After a restart or cold start, open the public URL first, then make a fresh invitation if needed.
+3. Scan the private code in Suite using the companion. Match the hostname and all six digits before approving. After restarting Suite, open the same saved workspace window to reconnect. Leave this computer awake.
+
+### Updating a hosted companion
+
+The relay image includes the phone app. Restarting the same image does not update it. If deploying from a fork, first sync it with `devtonic0/devtonic-suite` on `main`. Deploy the latest commit from the repository root, keeping the same HTTPS domain. The Render Blueprint has automatic deploys off by default.
+
+Open the public root, not an old bookmark to `/phone/`. Check **Phone build**, choose **Open phone app**, then compare that number with the one on the link screen or under **☰ → Settings**. Choose **Check for updates** and **Reload to update** if offered. If only the app is old, close existing tabs and reopen the installed app. If the root page has no build number, check which commit your provider actually built. Do not clear site storage to update; doing so removes your pairing.
 
 **Trust and cost:** only use a web app from a host you control. A server that provides the phone code can change it. Use the independently built native app if you don't trust the relay with client delivery. The relay is public and does not require a hosting login to forward data; other people can consume your quota. Review provider access logging, spending limits and auto-deploy settings. Keep the image updated. Unlinking a phone does **not** stop charges: remove the service in your provider dashboard when finished.
 

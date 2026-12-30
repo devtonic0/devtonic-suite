@@ -56,8 +56,12 @@
 }
 .suite-chat .chat-status {
   display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; max-height:44%;
+  padding:clamp(3px,1.2cqh,7px) 9px; border-radius:9px;
+  border-top:1px solid color-mix(in srgb,var(--accent) 22%,var(--panel));
+  background:color-mix(in srgb,var(--accent) 8%,var(--panel));
   color:var(--dim); font:500 12px/1.4 Inter,sans-serif; overflow-wrap:anywhere;
 }
+.suite-chat .chat-status:has(> .chat-links:only-child:empty) { display:none }
 .suite-chat .chat-links { display:flex; flex:1 1 auto; align-items:center; flex-wrap:wrap; gap:inherit }
 .suite-chat .chat-links:empty { display:none }
 .suite-chat .chat-access { display:flex; align-items:center; flex-wrap:wrap; gap:3px 7px; font-weight:400 }
@@ -124,7 +128,7 @@
 @container suite-chat (max-height:190px) {
   .suite-chat .chat-meta { padding-block:0; min-height:28px }
   .suite-chat .chat-scroll { min-height:20px; padding-block:2px }
-  .suite-chat .chat-status { min-height:26px }
+  .suite-chat .chat-status { min-height:29px; padding:1px 5px }
   .suite-chat .composer { margin-block:2px; padding-block:2px }
   .suite-chat .compose-tools .send-btn { width:28px; height:28px }
 }
@@ -157,11 +161,11 @@
 .suite-model-settings .studio-bar { flex:none; font-size:12px }
 .suite-model-settings .studio-bar .icon-action { gap:6px }
 .suite-model-settings .route-scroll { flex:1; min-height:0; overflow:auto; padding:16px }
-.suite-model-settings .route-card { max-width:550px; margin:auto; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--bg2) }
+.suite-model-settings .route-card { max-width:550px; margin:0 auto; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--bg2) }
+.suite-model-settings .route-card + .route-card { margin-top:12px }
 .suite-model-settings .route-card h2 { display:flex; align-items:center; gap:6px; font-size:14px; font-weight:600; margin:0; letter-spacing:-.2px }
 .suite-model-settings .route-card > p { font-size:12px; margin:6px 0 12px; color:var(--dim) }
 .suite-model-settings .route-card > button { margin-top:10px }
-.suite-model-settings .profile-card { margin-bottom:12px }
 .suite-model-settings .profile-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
 .suite-model-settings .profile-row :is(input,select) { flex:1 1 132px }
 .suite-model-settings .profile-row button { display:inline-flex; align-items:center; gap:4px; min-height:32px }

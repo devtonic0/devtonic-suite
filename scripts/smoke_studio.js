@@ -47,6 +47,14 @@
     const access = () => q('.suite-chat .chat-status [aria-label="Project tools"]');
     await wait('approval mode by default', () => access()?.getAttribute('aria-pressed') === 'true');
     const status = q('.suite-chat .chat-status').getBoundingClientRect();
+    const divider = getComputedStyle(q('.suite-chat .chat-status'));
+    const caption = getComputedStyle(q('.studio'), '::before');
+    if (divider.borderTopStyle !== 'solid' || parseFloat(divider.borderTopWidth) < 0.5
+      || !parseFloat(divider.paddingTop)) throw Error('missing chat status divider');
+    if (divider.backgroundColor === getComputedStyle(q('.suite-chat .chat-scroll')).backgroundColor
+      || divider.backgroundColor === 'rgba(0, 0, 0, 0)') throw Error('chat status blends into transcript');
+    if (!parseFloat(caption.height) || !parseFloat(caption.left) || !parseFloat(caption.right)
+      || caption.pointerEvents !== 'none') throw Error('missing inset title bar separator');
     const frame = q('.suite-chat .chat-status + .composer')?.getBoundingClientRect();
     if (!frame?.width || !status.height || status.bottom > frame.top || Math.abs(frame.left - status.left) > 1
       || Math.abs(frame.right - status.right) > 1 || !q('.composer textarea.chat-input') || !q('.chat-status .chat-workers')?.offsetWidth
@@ -121,6 +129,10 @@
     await wait('permissions default to asking', () => q('.danger-card [role="switch"][aria-checked="false"]')
       && q('[aria-label="Agent permissions"]')?.textContent.includes('Always allow')
       && q('[aria-label="Link a phone"] button')?.textContent === 'Link a phone');
+    const permissions = q('[aria-label="Agent permissions"]');
+    const history = permissions.previousElementSibling;
+    if (!history?.textContent.includes('Electron history') || permissions.getBoundingClientRect().top
+      - history.getBoundingClientRect().bottom < 10) throw Error('missing settings card spacing');
     await wait('verified update ready', () => q('.app-updates')?.textContent.includes('0.1.0a999999')
       && q('.update-ready') && q('.app-updates [role="switch"][aria-checked="true"]:enabled'));
     await wait('update notification', () => q('.update-notice .update-restart:enabled') && q('.update-later'));

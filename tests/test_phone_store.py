@@ -45,14 +45,20 @@ class PhoneStoreTests(unittest.TestCase):
         second, other = self.open()
         self.assertNotEqual(store.slot, second.slot)
         self.assertIsNone(other.load())
+        # Windows byte-range locks are mandatory. Verify that the leak scan
+        # can read every workspace file, including the released leases.
+        second.close()
+        store.close()
+        self.assertIsNone(store.slot)
+        self.assertIsNone(second.slot)
         for path in self.root.iterdir():
             data = path.read_bytes()
             self.assertFalse(self.url.encode() in data or self.key.hex().encode() in data or self.key in data)
             if path.suffix in ('.phone', '.phone-key') and os.name == 'posix':
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        store.close()
         _, restored = self.open()
         self.assertTrue(restored.load() == (self.url, self.key))
+        self.assertTrue(restored.controls)
         with self.assertRaises(ProjectError):
             first.clear()  # A retired lease cannot erase its successor.
         with self.assertRaises(ProjectError):
@@ -62,6 +68,20 @@ class PhoneStoreTests(unittest.TestCase):
         restored.clear()
         self.assertIsNone(restored.load())
         self.assertFalse(list(self.root.glob('*.phone*')))
+
+    def test_older_link_stays_chat_only_until_the_new_scope_is_confirmed(self):
+        store, record = self.open()
+        encode = workspace_store._encode
+        def legacy(value, limit):
+            if isinstance(value, dict) and 'url' in value:
+                value = {k: value[k] for k in ('url', 'key')}
+            return encode(value, limit)
+        with patch.object(workspace_store, '_encode', side_effect=legacy):
+            record.save(self.url, self.key)
+        store.close()
+        _, restored = self.open()
+        self.assertTrue(restored.load() == (self.url, self.key))
+        self.assertFalse(restored.controls)
 
     def test_invalid_record_never_restores_and_can_be_removed(self):
         _, record = self.open()

@@ -272,6 +272,31 @@ test('only v1 operations and exact typed arguments; desktop public errors are no
   link.close();
 });
 
+test('worker controls bind to the displayed chain only and malformed task or worker snapshots are ignored', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const base = { id: 4, version: 13, run: 'ab'.repeat(16) };
+  const row = { id: base.run, revision: 7, count: 29, done: 0, status: 'running', phase: 'Working…',
+    canStop: true, canPause: true, canResume: false };
+  const data = { ...snapshot, workers: [row], tasks: { count: 2, done: 1, items: [{ text: 'Check', status: 'pending' }] } };
+  for (const name of ['workerStop', 'workerPause', 'workerResume']) {
+    const args = name === 'workerStop' ? base : { ...base, revision: 7 };
+    for (const bad of [{ ...args, run: 'xx' }, { ...args, revision: true }, { ...args, full: true }]) {
+      await assert.rejects(link.request(name, bad), /Invalid/);
+    }
+    const pending = link.request(name, args);
+    const req = s.read();
+    assert.equal(req.name, name);
+    assert.deepEqual(req.args, args);
+    s.reply(req.id, { ...data, workers: [{ ...row, canStop: 'yes' }] });
+    s.reply(req.id, { ...data, tasks: { count: 0, done: 2, items: [] } });
+    s.reply(req.id, data);
+    assert.deepEqual(await pending, data);
+  }
+  await assert.rejects(link.request('workerStart', base));
+  link.close();
+});
+
 test('unauthenticated, oversized, stale, wrong direction, unknown and finished replies cannot settle a request', async () => {
   const { link, resume } = harness();
   const s = await resume();

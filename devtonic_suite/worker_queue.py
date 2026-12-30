@@ -40,8 +40,9 @@ def assignment(text, label):
 
 
 class QueueCursor:
-    def __init__(self, read):
+    def __init__(self, read, *, approve=None):
         self.read = read
+        self.approve = approve
         self.index, self.labels = self._listing()
         self.remaining = self.labels[self.index:]
         self.pending = self.waiting
@@ -131,4 +132,4 @@ def project_queue(project, approve, check):
             raise ProjectError('Queue output withheld because it may contain private information.')
         return text
 
-    return QueueCursor(read)
+    return QueueCursor(read, approve=permission)

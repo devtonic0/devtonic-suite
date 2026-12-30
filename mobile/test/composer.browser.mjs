@@ -19,9 +19,9 @@ test.before(async () => {
       const chats = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: 'Journal ' + (i + 1) }));
       const messages = Array.from({ length: 40 }, (_, i) => ({ who: 'assistant', text: 'A note from the trail: ' + i }));
       let id = 1, busy = window.busy;
-      const snapshot = () => ({ project: 'Field Notes', slot: 2, chat: {
+      const snapshot = () => ({ project: 'Field Notes', slot: 2, ...window.changes, chat: {
         id, version: busy ? 1 : 2, busy, canStop: busy, canSend: !busy, plan: [],
-        queue: 0, chats, messages: id === 1 ? [...messages] : [], model: 'Fixture',
+        queue: 0, chats, messages: id === 1 ? [...messages] : [], model: 'Fixture', ...window.changes?.chat,
       } });
       window.requests = [];
       const phone = window.phone = createSession({
@@ -73,6 +73,10 @@ async function workspace(t, { busy = false, width = 390, height = 844, reducedMo
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const focused = locator => locator.evaluate(el => el === document.activeElement);
 const requests = page => page.evaluate(() => window.requests);
+const poll = (page, changes) => page.evaluate(data => {
+  window.changes = data;
+  return window.phone.poll();
+}, changes);
 async function rotate(page, width, height) {
   await page.setViewportSize({ width, height });
   // setViewportSize resolves before the browser dispatches resize.
@@ -111,6 +115,18 @@ test('finishing a turn during a held Stop never sends the next draft', async t =
   assert.deepEqual(await requests(page), ['state', 'send']);
 });
 
+test('a held Stop cannot cancel a different turn after the desktop revision changes', async t => {
+  const page = await workspace(t, { busy: true });
+  await button(page, 'Stop turn').focus();
+  await page.keyboard.down('Space');
+  await poll(page, { chat: { busy: true, canStop: true, canSend: false, version: 3 } });
+  await page.getByText('New arrival').waitFor();
+  await page.keyboard.up('Space');
+  assert.deepEqual(await requests(page), ['state']);
+  await button(page, 'Stop turn').tap();
+  assert.deepEqual(await requests(page), ['state', 'stop']);
+});
+
 test('navigation slides over the same chat, traps focus and dismisses without a request', async t => {
   const page = await workspace(t, { reducedMotion: 'no-preference' });
   const open = button(page, 'Open navigation'), close = button(page, 'Close navigation');
@@ -136,7 +152,7 @@ test('navigation slides over the same chat, traps focus and dismisses without a 
   await page.locator('textarea').evaluate(el => el.focus());
   assert.equal(await focused(close), true, 'the chat behind the drawer is inert');
   await page.waitForFunction(() => window.slides === 1);
-  assert.deepEqual(await nav.getByRole('button').allInnerTexts(), ['Chat', 'History', 'Agents', 'Mission', 'Settings']);
+  assert.deepEqual(await nav.getByRole('button').allInnerTexts(), ['Chat', 'History', 'Agents', 'Workers', 'Tasks', 'Mission', 'Settings']);
   assert.equal(await button(page, 'Chat').getAttribute('aria-current'), 'page');
   await page.keyboard.press('Shift+Tab');
   assert.equal(await focused(button(page, 'Settings')), true);
@@ -180,7 +196,7 @@ test('all destinations fit a narrow phone; history, new chat and per-chat drafts
   await button(page, 'New chat').tap();
   await page.getByRole('heading', { name: 'New journal' }).waitFor();
   assert.equal(await input.inputValue(), '');
-  for (const name of ['Agents', 'Mission', 'Settings']) {
+  for (const name of ['Agents', 'Workers', 'Tasks', 'Mission', 'Settings']) {
     await navigate(page, name);
     await page.getByRole('heading', { name, exact: true }).waitFor();
   }
@@ -193,6 +209,101 @@ test('all destinations fit a narrow phone; history, new chat and per-chat drafts
   await button(page, 'Journal 28').tap();
   assert.equal(await input.inputValue(), 'Another draft');
   assert.deepEqual(await requests(page), ['select', 'new', 'select', 'select']);
+});
+
+test('Workers controls target the displayed run and discard held or stale confirmations', async t => {
+  const page = await workspace(t, { width: 320, height: 568 });
+  const run = { id: 'a'.repeat(32), revision: 5, status: 'running', phase: 'Checking the build',
+    done: 1, count: 4, canPause: true, canStop: true, canResume: false };
+  const completed = { ...run, id: 'b'.repeat(32), status: 'done', phase: '', done: 4, canPause: false, canStop: false };
+  const show = row => poll(page, { workers: [row, completed] });
+  // Inspect the UI/session boundary as well as the action seen by the fixture transport.
+  await page.evaluate(() => {
+    window.controls = [];
+    const act = window.phone.act;
+    window.phone.act = async (name, chat, row) => {
+      const { data } = window.phone.read();
+      window.controls.push([name, chat === data.chat && row === data.workers[0], row.id, row.revision]);
+      return act(name, chat, row);
+    };
+  });
+  await show(run);
+  await navigate(page, 'Workers');
+  await page.getByText(run.phase).waitFor();
+  await page.getByText('1 of 4 complete').waitFor();
+  assert.equal(await button(page, 'Stop chain').count(), 1);
+  assert.equal(await button(page, 'Resume').count(), 0);
+  await button(page, 'Stop chain').tap();
+  const id = page.getByText(run.id, { exact: true });
+  assert.ok(await id.isVisible(), 'the stop confirmation identifies the full run');
+  assert.ok(await id.evaluate(el => el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight) + 1),
+    'the complete ID fits on a narrow phone');
+  assert.ok(await page.locator('.page').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await button(page, 'Cancel').tap();
+  await button(page, 'Stop chain').tap();
+  await button(page, 'Confirm stop').focus();
+  await page.keyboard.down('Space');
+  const next = { ...run, id: 'c'.repeat(32) };
+  await show(next);
+  await button(page, 'Confirm stop').waitFor({ state: 'detached' });
+  await page.keyboard.up('Space');
+  assert.deepEqual(await page.evaluate(() => window.controls), []);
+  await button(page, 'Pause after stage').tap();
+  const paused = { ...next, revision: 6, status: 'paused', canPause: false, canResume: true };
+  await show(paused);
+  assert.ok(await page.getByText(/model charges/).isVisible());
+  await button(page, 'Resume').tap();
+  await show({ ...paused, status: 'gate', revision: 7 });
+  await button(page, 'Recheck gate').tap();
+  await button(page, 'Stop chain').tap();
+  await button(page, 'Confirm stop').tap();
+  assert.deepEqual(await page.evaluate(() => window.controls), [
+    ['workerPause', true, next.id, 5], ['workerResume', true, next.id, 6],
+    ['workerResume', true, next.id, 7], ['workerStop', true, next.id, 7],
+  ]);
+  assert.deepEqual((await requests(page)).filter(name => name !== 'state'),
+    ['workerPause', 'workerResume', 'workerResume', 'workerStop']);
+});
+
+test('Tasks separates live and saved work, including partial lists and unavailable desktops', async t => {
+  const page = await workspace(t, { width: 320, height: 568 });
+  const chat = { busy: true, plan: [{ text: 'Review test', status: 'in_progress' }] };
+  const tasks = { count: 60, done: 26, items: [{ text: 'Check spec', status: 'completed' }, { text: 'Publish', status: 'pending' }] };
+  await page.getByRole('textbox').fill('Keep this');
+  await poll(page, { chat, tasks });
+  await navigate(page, 'Tasks');
+  for (const text of ['Review test', '26 of 60 complete', 'Check spec', 'Publish', /Showing 2 of 60/]) {
+    await page.getByText(text).waitFor();
+  }
+  await poll(page, { chat: { ...chat, busy: false }, tasks: null });
+  await page.getByText('Unfinished').waitFor();
+  await page.getByText(/unavailable/i).waitFor();
+  await navigate(page, 'Workers');
+  await page.getByText(/Update Suite.*pair again/).waitFor();
+  await poll(page, { workers: null });
+  await page.getByText(/unavailable/i).waitFor();
+  await poll(page, { workers: [], tasks: { count: 0, done: 0, items: [] } });
+  await page.getByText(/No worker runs/).waitFor();
+  await navigate(page, 'Tasks');
+  await page.getByText('No saved tasks yet.').waitFor();
+  assert.equal(await page.getByRole('progressbar').count(), 0);
+  await navigate(page, 'Chat');
+  assert.equal(await page.getByRole('textbox').inputValue(), 'Keep this');
+  assert.ok((await requests(page)).every(name => name === 'state'));
+});
+
+test('the disabled composer explains the desktop block without losing its draft', async t => {
+  const page = await workspace(t, { width: 320, height: 568 });
+  const sendReason = 'Choose a model on your computer before sending a message.';
+  await page.getByRole('textbox').fill('Try again');
+  await poll(page, { chat: { canSend: false, sendReason, status: 'Ready' } });
+  assert.equal(await button(page, 'Send message').isDisabled(), true);
+  assert.equal(await page.locator('.activity').innerText(), sendReason);
+  await page.locator('.activity').tap();
+  await page.getByText(sendReason).waitFor();
+  await navigate(page, 'Chat');
+  assert.equal(await page.getByRole('textbox').inputValue(), 'Try again');
+  assert.deepEqual(await requests(page), ['state']);
 });
 
 test('a draft rewraps to fit after rotation without hiding the last line', async t => {
@@ -223,6 +334,45 @@ test('a short landscape keyboard leaves room for a warning, active turn and comp
   await button(page, 'Dismiss').tap();
   assert.equal(await input.inputValue(), 'Keep this draft');
   assert.deepEqual(await requests(page), []);
+});
+
+test('follow content growth even without a new last message, but respect scrolling up', async t => {
+  const page = await workspace(t);
+  const log = page.getByRole('log');
+  const gap = () => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  // Simulate a late reflow inside the transcript without resizing the scrollport.
+  const grow = () => log.evaluate(el => {
+    el.querySelector('article:last-child > div').style.paddingBottom = '240px';
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  const messages = await page.evaluate(() => window.phone.read().data.chat.messages);
+  messages.at(-2).text = 'Still streaming. '.repeat(120);
+  await poll(page, { chat: { messages } });
+  await grow();
+  assert.ok(await gap() <= 1, 'follow same-count snapshots and delayed text reflow');
+  const reading = await log.evaluate(el => { el.scrollTop -= 85; return el.scrollTop; });
+  await button(page, 'Latest').waitFor();
+  messages.push({ who: 'hermes', text: 'Another message' });
+  await poll(page, { chat: { messages } });
+  assert.equal(await log.evaluate(el => el.scrollTop), reading);
+  await button(page, 'Latest').tap();
+  messages.at(-1).text = 'An update. '.repeat(80);
+  await poll(page, { chat: { messages } });
+  assert.ok(await gap() <= 1, 'Latest resumes following later arrivals');
+});
+
+test('an arrival between scrolling up and the scroll event preserves the reading position', async t => {
+  const page = await workspace(t);
+  const log = page.getByRole('log');
+  const reading = await log.evaluate(async el => {
+    el.scrollTop -= 120;
+    const position = el.scrollTop;
+    await window.phone.poll();
+    return position;
+  });
+  await page.getByText('New arrival').waitFor();
+  assert.equal(await log.evaluate(el => el.scrollTop), reading);
+  await button(page, 'Latest').waitFor();
 });
 
 test('keyboard resize follows the bottom but never pulls a reader away from earlier messages', async t => {

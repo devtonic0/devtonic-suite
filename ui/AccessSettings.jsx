@@ -131,7 +131,7 @@ export function AccessSettings({ saving }) {
       {!linked && <AccessHint id={phoneHint} reason={phoneReason} />}
       {failure?.name.startsWith('phone.') && <p role="alert">{failure.message}</p>}
       {!linked && <RelaySetup />}
-      {linked && <p>The phone can read chats and Mission, send chat-only prompts and stop a turn. It cannot approve tools.</p>}
+      {linked && <p>The phone can read chats and Mission, send chat-only messages and stop a turn. New links also show Tasks and can pause, resume or stop approved worker chains. The phone cannot approve tools.</p>}
       {phone === 'unavailable' ? <p role="alert">Check profile permissions and reopen Suite, or unlink to remove the saved pairing.</p>
         : <p>Your phone reconnects when you reopen this workspace window. Unlink to stop access. Full access is not required.</p>}
     </section>

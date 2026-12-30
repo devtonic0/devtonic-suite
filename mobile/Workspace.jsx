@@ -7,6 +7,11 @@ import Folder from 'lucide-react-native/icons/folder';
 import MessageSquare from 'lucide-react-native/icons/message-square';
 import HistoryIcon from 'lucide-react-native/icons/history';
 import Bot from 'lucide-react-native/icons/bot';
+import Workflow from 'lucide-react-native/icons/workflow';
+import ListChecks from 'lucide-react-native/icons/list-checks';
+import Pause from 'lucide-react-native/icons/pause';
+import Play from 'lucide-react-native/icons/play';
+import RotateCcw from 'lucide-react-native/icons/rotate-ccw';
 import Flag from 'lucide-react-native/icons/flag';
 import SettingsIcon from 'lucide-react-native/icons/settings';
 import SquarePen from 'lucide-react-native/icons/square-pen';
@@ -17,12 +22,13 @@ import Circle from 'lucide-react-native/icons/circle';
 import CircleCheck from 'lucide-react-native/icons/circle-check';
 import CircleDashed from 'lucide-react-native/icons/circle-dashed';
 import Square from 'lucide-react-native/icons/square';
-import { Button, Card, Detail, Heading, Label, Notice, UnlinkButton, common as c, useColors } from './ui';
+import { Button, Card, Detail, Heading, Label, Notice, UnlinkButton, common as c, mono, useColors } from './ui';
 import { Chat } from './Chat';
 
-const sections = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Mission: Flag, Settings: SettingsIcon };
+const sections = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Workers: Workflow, Tasks: ListChecks, Mission: Flag, Settings: SettingsIcon };
 const drawerWidth = 316;
 const titleFor = row => row?.name || 'Untitled chat';
+const olderLink = 'Update Suite and the phone app. If you paired before the update, copy your drafts, unlink and pair again to enable Workers and saved tasks.';
 
 function focusButton(button) {
   if (!button) return;
@@ -100,7 +106,7 @@ export function Workspace({ state, phone, options, setOptions }) {
   const [drawer, setDrawer] = useState('closed');
   const menuButton = useRef(null), closeButton = useRef(null);
   const visible = drawer !== 'closed';
-  const { chat, project, slot, mission } = state.data;
+  const { chat, project, slot, mission, workers, tasks } = state.data;
   const workspace = project || 'Linked workspace', windowLabel = slot > 1 ? ` · Window ${slot}` : '';
   const active = chat.chats.find(row => row.id === chat.id);
   const disabled = !!state.action;
@@ -148,6 +154,8 @@ export function Workspace({ state, phone, options, setOptions }) {
         {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
         {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
         {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
+        {tab === 'Workers' && <Workers {...{ workers, chat, phone, disabled }}/>}
+        {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}
         {tab === 'Settings' && <Settings {...{ state, phone, options, setOptions }}/>}
       </View>
@@ -227,10 +235,17 @@ function Agents({ phone, chat, disabled }) {
         <View style={[s.avatar, { backgroundColor: p.tint }]}><Bot size={26} color={p.accent}/></View>
         <View style={c.flex}><Heading>{chat.busy ? 'Turn in progress' : 'No active turn'}</Heading><Detail>{chat.status}</Detail></View>
       </View>
+      {!!chat.sendReason && chat.sendReason !== chat.status && <Detail>{chat.sendReason}</Detail>}
       <Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
       <Field name="Queued" value={String(chat.queue)}/>
-      {chat.canStop && <Button danger title="Stop turn" icon={Square} disabled={disabled} onPress={() => phone.act('stop', chat)}/>}
+      {chat.canStop && <Button key={`${chat.id}:${chat.version}`} danger title="Stop turn" icon={Square} disabled={disabled} onPress={() => phone.act('stop', chat)}/>}
     </Card>
+    <Checklist chat={chat}/>
+    <Detail>Only tasks reported to Suite appear here. A new prompt starts a fresh checklist.</Detail>
+  </ScrollView>;
+}
+function Checklist({ chat }) {
+  return <>
     <Label>Turn checklist</Label>
     <Card>
       {chat.plan.length ? <>
@@ -238,7 +253,63 @@ function Agents({ phone, chat, disabled }) {
         {chat.plan.map((item, i) => <Item key={i} title={item.text} status={item.status} stopped={!chat.busy}/>)}
       </> : <Detail>No checklist reported for this turn.</Detail>}
     </Card>
-    <Detail>Only tasks reported to Suite appear here. A new prompt starts a fresh checklist.</Detail>
+  </>;
+}
+function Tasks({ chat, tasks }) {
+  return <ScrollView contentContainerStyle={c.page}>
+    <Checklist chat={chat}/>
+    <Label>Saved project progress</Label>
+    <Card>{tasks?.count ? <>
+      <Progress count={tasks.count} done={tasks.done}/>
+      {tasks.items.length < tasks.count && <Detail>Showing {tasks.items.length} of {tasks.count} tasks. See the full list in Progress on your computer.</Detail>}
+      {tasks.items.map((item, i) => <Item key={i} title={item.text} status={item.status}/>)}
+    </> : <Detail>{tasks === undefined ? olderLink
+      : tasks === null ? 'Saved progress is unavailable. Check Progress on your computer.' : 'No saved tasks yet.'}</Detail>}</Card>
+  </ScrollView>;
+}
+
+const workerStatus = { starting: 'Starting', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
+  gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
+
+function Worker({ row, chat, phone, disabled }) {
+  const p = useColors();
+  const [confirm, setConfirm] = useState(false);
+  const gate = row.status === 'gate';
+  async function control(name) {
+    setConfirm(false);
+    await phone.act(name, chat, row);
+  }
+  return <Card>
+    <View style={c.row}>
+      <Workflow color={p.accent} size={21}/>
+      <View style={c.flex}><Heading>{workerStatus[row.status]}</Heading><Detail>Run {row.id.slice(0, 8)}</Detail></View>
+    </View>
+    <Progress count={row.count} done={row.done}/>
+    {!!row.phase && <Detail>{row.phase}</Detail>}
+    {row.canResume && !confirm && <Detail>Continuing this chain may incur model charges.</Detail>}
+    {confirm && row.canStop ? <>
+      <View>
+        <Detail>Stop this chain?</Detail>
+        <Detail style={{ fontFamily: mono, fontSize: 12, color: p.fg }}>{row.id}</Detail>
+        <Detail>Remaining stages will be canceled. Completed changes will not be undone.</Detail>
+      </View>
+      <Button key="cancel" title="Cancel" onPress={() => setConfirm(false)}/>
+      <Button key="confirm" danger title="Confirm stop" disabled={disabled} onPress={() => control('workerStop')}/>
+    </> : <>
+      {row.canPause && <Button key="pause" title="Pause after stage" icon={Pause} disabled={disabled} onPress={() => control('workerPause')}/>}
+      {row.canResume && <Button key="resume" title={gate ? 'Recheck gate' : row.status === 'pausing' ? 'Cancel pause' : 'Resume'}
+        icon={gate ? RotateCcw : Play} disabled={disabled} onPress={() => control('workerResume')}/>}
+      {row.canStop && <Button key="stop" danger title="Stop chain" icon={Square} disabled={disabled} onPress={() => setConfirm(true)}/>}
+    </>}
+  </Card>;
+}
+function Workers({ workers, ...props }) {
+  return <ScrollView contentContainerStyle={c.page}>
+    {workers?.length ? <>
+      <Detail>Manage chains approved on your computer. Stopping a chain does not stop the chat.</Detail>
+      {workers.map(row => <Worker key={`${row.id}:${row.revision}`} row={row} {...props}/>)}
+    </> : <Card><Detail>{workers === undefined ? olderLink
+      : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</Detail></Card>}
   </ScrollView>;
 }
 function Mission({ mission }) {

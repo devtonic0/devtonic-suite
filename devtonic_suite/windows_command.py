@@ -53,8 +53,9 @@ def resolve(project, name):
                 path = base / 'python.exe'
                 if _trusted(project, path):
                     return [str(path)]
-    elif name in ('node', 'npm', 'git'):
-        paths = [programs / ('Git/cmd/git.exe' if name == 'git' else 'nodejs/node.exe')]
+    elif name in ('node', 'npm', 'git', 'bash'):
+        tools = {'git': 'Git/cmd/git.exe', 'bash': 'Git/usr/bin/bash.exe'}
+        paths = [programs / tools.get(name, 'nodejs/node.exe')]
         if name == 'npm':
             paths.append(programs / 'nodejs/node_modules/npm/bin/npm-cli.js')
         if all(_trusted(project, path) for path in paths):

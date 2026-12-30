@@ -4,6 +4,7 @@ const offline = 'Check your connection and reopen the same linked workspace wind
 const publicError = error => ['invitation', 'expired', 'pair', 'storage', 'desktop', 'invalid'].includes(error?.code)
   ? error.message : offline;
 const draftKey = data => JSON.stringify([data.slot, data.project, data.chat.id]);
+const workerActions = { workerPause: 'canPause', workerResume: 'canResume', workerStop: 'canStop' };
 
 // The link limits Unicode code points, not the UTF-16 units of maxLength.
 const messageLimit = 8000;
@@ -39,6 +40,10 @@ export function createSession(link) {
   function online(data, notice = warning) {
     unlinkNotice = '';
     show({ status: 'online', data, host: link.host, draft: drafts.get(draftKey(data)) ?? '', notice });
+  }
+  function refused(message) {
+    // Keep the delivery warning, not a history of previous refusals.
+    show({ ...state, action: null, notice: warning ? `${warning} ${message}` : message });
   }
   function disconnected(error) {
     link.close();
@@ -100,8 +105,13 @@ export function createSession(link) {
     try {
       const data = await refreshing;
       if (owner === token) online(data, state.notice);
-    } catch (error) { if (owner === token) disconnected(error); }
-    finally { if (owner === token) refreshing = undefined; }
+    } catch (error) {
+      if (owner !== token) return;
+      // A native dialog can refuse one read. The authenticated connection and
+      // draft are still valid; don't replace the composer with a reconnect page.
+      if (error?.code === 'desktop') refused(publicError(error));
+      else disconnected(error);
+    } finally { if (owner === token) refreshing = undefined; }
   }
   function edit(chat, text) {
     if (state.data?.chat.id !== chat.id || state.action === 'send') return;
@@ -116,6 +126,8 @@ export function createSession(link) {
   }
   async function act(name, chat, target) {
     if (state.status !== 'online' || state.action) return false;
+    const worker = Object.hasOwn(workerActions, name);
+    if (!worker && !['new', 'select', 'send', 'stop'].includes(name)) return false;
     const owner = token;
     const { id, version } = chat;
     const args = { id, version };
@@ -129,25 +141,34 @@ export function createSession(link) {
     if (owner !== token || state.status !== 'online') return false;
     const active = state.data.chat;
     if (active.id !== id || active.version !== version) {
-      show({ ...state, action: null, notice: 'The chat changed on your computer. Review it before continuing.' });
+      refused('The chat changed on your computer. Review it before continuing.');
       return false;
+    }
+    if (worker) {
+      const current = state.data.workers?.find(row => row.id === target?.id);
+      if (!current?.[workerActions[name]] || (name !== 'workerStop' && current.revision !== target.revision)) {
+        refused('Worker changed. Check its status before trying again.');
+        return false;
+      }
+      args.run = current.id;
+      if (name !== 'workerStop') args.revision = current.revision;
     }
     if (name === 'send' && (!args.text || !active.canSend || active.busy || active.queue > 0)) return false;
     if (name === 'stop' && !active.canStop) return false;
     if (['new', 'select'].includes(name) && (active.busy || active.queue > 0)) return false;
     const key = draftKey(state.data);
-    show({ ...state, action: name, notice: '' });
+    show({ ...state, action: name, notice: worker ? warning : '' });
     try {
       const data = await link.request(name, args);
       if (owner !== token) return false;
       if (name === 'send' && drafts.get(key)?.trim() === args.text) drafts.delete(key);
-      warning = '';
+      if (!worker) warning = '';
       online(data);
       return true;
     } catch (error) {
       if (owner !== token) return false;
       if (error?.code === 'desktop' || error?.code === 'invalid') {
-        show({ ...state, action: null, notice: publicError(error) });
+        refused(publicError(error));
       } else {
         if (name === 'send') warning = uncertain;
         disconnected(error);

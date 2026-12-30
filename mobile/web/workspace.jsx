@@ -2,11 +2,13 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { draftLabel } from '../session.mjs';
 import { PhoneBuild } from './updates.jsx';
 import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
-  Menu, MessageSquare, Search, Settings as Gear, ShieldCheck, Square, SquarePen, Unlink as Disconnect, X } from 'lucide-react';
+  ListChecks, Menu, MessageSquare, Pause, Play, RotateCcw, Search, Settings as Gear, ShieldCheck, Square, SquarePen,
+  Unlink as Disconnect, Workflow, X } from 'lucide-react';
 
-const tabs = { Chat: MessageSquare, History: Clock, Agents: Bot, Mission: Flag, Settings: Gear };
+const tabs = { Chat: MessageSquare, History: Clock, Agents: Bot, Workers: Workflow, Tasks: ListChecks, Mission: Flag, Settings: Gear };
 const title = row => row?.name || 'Untitled chat';
 const locked = chat => chat.busy || chat.queue > 0;
+const olderLink = 'Update Suite and the phone app. If you paired before the update, copy your drafts, unlink and pair again to enable Workers and saved tasks.';
 
 export function Unlink({ phone, disabled }) {
   const [confirm, setConfirm] = useState(false);
@@ -20,23 +22,45 @@ export function Unlink({ phone, disabled }) {
 
 function Chat({ phone, state, visit }) {
   const { draft, action, data: { chat } } = state;
-  const transcript = useRef(null), textarea = useRef(null);
+  const transcript = useRef(null), content = useRef(null), textarea = useRef(null);
+  const pinnedTop = useRef(0);
   const [away, setAway] = useState(false);
   const sendable = chat.canSend && !locked(chat) && !action && draft.trim().length > 0;
+  const reason = chat.sendReason || (!chat.busy && chat.queue ? 'Finish queued prompts on your computer.'
+    : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.');
   function latest() {
     const el = transcript.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    pinnedTop.current = el.scrollTop;
     setAway(false);
   }
+  function trackPosition() {
+    const el = transcript.current;
+    if (!el) return;
+    // A delayed scroll event from our last pin can arrive after another reflow.
+    // A bigger gap alone is not a scroll up: the reader must have moved, too.
+    if (el.scrollHeight - el.clientHeight - el.scrollTop <= 24) {
+      pinnedTop.current = el.scrollTop;
+      setAway(false);
+    } else if (pinnedTop.current !== null && el.scrollTop < pinnedTop.current) {
+      pinnedTop.current = null;
+      setAway(true);
+    }
+  }
+  function follow() {
+    trackPosition(); // A poll may win the race with the user's scroll event.
+    if (pinnedTop.current !== null) latest();
+  }
   const last = chat.messages.at(-1)?.text;
-  useLayoutEffect(() => { if (!away) latest(); }, [last, away, chat.messages.length]);
+  useLayoutEffect(follow, [last, chat.messages.length]);
   useLayoutEffect(() => {
-    // Keyboard, rotation and a growing draft can all shrink the log without a new message.
-    if (away) return;
-    const resize = new ResizeObserver(latest);
+    // The keyboard resizes the viewport; reflow and same-length snapshots resize its contents.
+    const resize = new ResizeObserver(follow);
     resize.observe(transcript.current);
+    resize.observe(content.current);
     return () => resize.disconnect();
-  }, [away]);
+  }, []);
   function fitDraft() {
     const el = textarea.current;
     el.style.height = 'auto';
@@ -52,27 +76,25 @@ function Chat({ phone, state, visit }) {
     if (sendable && await phone.act('send', chat)) latest();
   }
   return <div className="conversation">
-    <div ref={transcript} className="transcript" role="log" aria-label="Conversation"
-      onScroll={({ currentTarget: el }) => setAway(el.scrollHeight - el.clientHeight - el.scrollTop > 140)}>
+    <div ref={transcript} className="transcript" role="log" aria-label="Conversation" onScroll={trackPosition}>
       {!chat.messages.length && <div className="empty"><MessageSquare/><h2>Start a conversation</h2>
         <p>Messages appear here and on your computer.</p></div>}
-      {chat.messages.map(({ who, text }, i) => <article className={'message ' + who} key={i}>
+      <div ref={content}>{chat.messages.map(({ who, text }, i) => <article className={'message ' + who} key={i}>
         {who !== 'system' && <small>{who === 'user' ? 'You' : 'Devtonic'}</small>}<div dir="auto">{text}</div>
-      </article>)}
+      </article>)}</div>
     </div>
     {away && <button className="latest" onClick={latest}><ArrowDown/>Latest</button>}
     {(action || chat.busy || !chat.canSend || chat.queue > 0) && <button className="activity" onClick={() => visit('Agents')}>
-      <span>{action === 'send' ? 'Sending…' : !chat.busy && chat.queue ? 'Finish queued prompts on your computer.'
-        : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.'}</span><ChevronRight/>
+      <span>{action === 'send' ? 'Sending…' : reason}</span><ChevronRight/>
     </button>}
     <form className="composer" onSubmit={send}>
       <div className="row"><textarea aria-label="Message" ref={textarea} placeholder="Message Devtonic" rows={1} dir="auto"
         autoCorrect="off" autoComplete="off" spellCheck={false} disabled={!!action}
         value={draft} onChange={e => phone.edit(chat, e.target.value)}/>
-        {/* A held Stop press must never become Send when a poll finishes the turn. */}
-        {chat.canStop ? <button key="stop" type="button" className="round danger" aria-label="Stop turn" disabled={!!action}
+        {/* A held press must not transfer to another turn or action after a poll. */}
+        {chat.canStop ? <button key={'stop-' + chat.version} type="button" className="round danger" aria-label="Stop turn" disabled={!!action}
           onClick={() => phone.act('stop', chat)}><Square/></button>
-          : <button key="send" type="submit" className="round" aria-label="Send message" disabled={!sendable}><ArrowUp/></button>}
+          : <button key={'send-' + chat.version} type="submit" className="round" aria-label="Send message" disabled={!sendable}><ArrowUp/></button>}
       </div>
       <footer><ShieldCheck/>Chat only<span>{draftLabel(draft, chat.model)}</span></footer>
     </form>
@@ -115,12 +137,63 @@ function Fields({ entries }) {
 function Agents({ chat, phone, disabled }) {
   return <><small>Active conversation</small><section className="surface stack">
     <div className="row"><Bot className="accent"/><h2>{chat.busy ? 'Turn in progress' : 'No active turn'}</h2></div>
-    <p>{chat.status}</p><Fields entries={{ Provider: chat.provider, Model: chat.model, Queued: chat.queue }}/>
-    {chat.canStop && <button className="secondary danger" onClick={() => phone.act('stop', chat)} disabled={disabled}><Square/>Stop turn</button>}
-  </section><small>Turn checklist</small><section className="surface stack">
+    <p>{chat.status}</p>{chat.sendReason && chat.sendReason !== chat.status && <p>{chat.sendReason}</p>}
+    <Fields entries={{ Provider: chat.provider, Model: chat.model, Queued: chat.queue }}/>
+    {chat.canStop && <button key={`${chat.id}:${chat.version}`} className="secondary danger" onClick={() => phone.act('stop', chat)} disabled={disabled}><Square/>Stop turn</button>}
+  </section><Checklist chat={chat}/></>;
+}
+function Checklist({ chat }) {
+  return <><small>Turn checklist</small><section className="surface stack">
     {chat.plan.length ? <><Progress done={chat.plan.filter(item => item.status === 'completed').length} count={chat.plan.length}/>
       {chat.plan.map((item, i) => <Item key={i} {...item} stopped={!chat.busy}/>)}</> : <p>No checklist reported for this turn.</p>}
   </section></>;
+}
+function Tasks({ chat, tasks }) {
+  return <><Checklist chat={chat}/><small>Saved project progress</small><section className="surface stack">
+    {tasks?.count ? <>
+      <Progress done={tasks.done} count={tasks.count}/>
+      {tasks.items.length < tasks.count && <p>Showing {tasks.items.length} of {tasks.count} tasks. See the full list in Progress on your computer.</p>}
+      {tasks.items.map((item, i) => <Item key={i} {...item}/>)}
+    </> : <p>{tasks === undefined ? olderLink
+      : tasks === null ? 'Saved progress is unavailable. Check Progress on your computer.' : 'No saved tasks yet.'}</p>}
+  </section></>;
+}
+
+const workerStatus = { starting: 'Starting', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
+  gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
+
+function Worker({ row, chat, phone, disabled }) {
+  const [confirm, setConfirm] = useState(false);
+  const gate = row.status === 'gate';
+  async function control(name) {
+    setConfirm(false);
+    await phone.act(name, chat, row);
+  }
+  return <section className="surface stack" aria-label={'Worker run ' + row.id}>
+    <div className="row"><Workflow className="accent"/><h2>{workerStatus[row.status]}</h2><small className="run-id">Run {row.id.slice(0, 8)}</small></div>
+    <Progress done={row.done} count={row.count}/>
+    {row.phase && <p>{row.phase}</p>}
+    {row.canResume && !confirm && <p>Continuing this chain may incur model charges.</p>}
+    {confirm && row.canStop ? <>
+      <p>Stop this chain?<bdi className="run-id">{row.id}</bdi>Remaining stages will be canceled. Completed changes will not be undone.</p>
+      <div className="worker-actions" key="confirm">
+        <button className="secondary" onClick={() => setConfirm(false)}>Cancel</button>
+        <button className="secondary danger" disabled={disabled} onClick={() => control('workerStop')}>Confirm stop</button>
+      </div>
+    </> : (row.canStop || row.canPause || row.canResume) && <div className="worker-actions" key="controls">
+      {row.canPause && <button className="secondary" disabled={disabled} onClick={() => control('workerPause')}><Pause/>Pause after stage</button>}
+      {row.canResume && <button className="secondary" disabled={disabled} onClick={() => control('workerResume')}>
+        {gate ? <RotateCcw/> : <Play/>}{gate ? 'Recheck gate' : row.status === 'pausing' ? 'Cancel pause' : 'Resume'}
+      </button>}
+      {row.canStop && <button className="secondary danger" disabled={disabled} onClick={() => setConfirm(true)}><Square/>Stop chain</button>}
+    </div>}
+  </section>;
+}
+function Workers({ workers, ...props }) {
+  if (!workers?.length) return <section className="surface"><p>{workers === undefined ? olderLink
+    : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</p></section>;
+  return <><p>Manage chains approved on your computer. Stopping a chain does not stop the chat.</p>
+    {workers.map(row => <Worker key={`${row.id}:${row.revision}`} row={row} {...props}/>)}</>;
 }
 function Mission({ mission }) {
   if (!mission) return <div className="empty"><Flag/><h2>No mission yet</h2><p>Set up Mission in Suite to see progress here.</p></div>;
@@ -231,7 +304,7 @@ function useWorkspaceViewport() {
 
 export function Workspace(props) {
   const { state, phone, large } = props;
-  const { project, slot, chat, mission } = state.data;
+  const { project, slot, chat, mission, workers, tasks } = state.data;
   const [tab, visit] = useState('Chat');
   const [open, setOpen] = useState(false);
   const trigger = useRef(null);
@@ -255,6 +328,8 @@ export function Workspace(props) {
       {tab === 'Chat' ? <Chat key={chat.id} {...{ state, phone, visit }}/> : <div className="page" key={tab}>
         {tab === 'History' && <History {...{ chat, choose, disabled }}/>}
         {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
+        {tab === 'Workers' && <Workers {...{ workers, chat, phone, disabled }}/>}
+        {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}
         {tab === 'Settings' && <Settings {...props}/>}
       </div>}

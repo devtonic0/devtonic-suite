@@ -20,6 +20,7 @@ _MAX_FRAME = 524288
 _MAX_IDS = 4096
 _SKEW = 60
 _FAILURE = 'Could not complete that action. Check the desktop.'
+WORKER_CONTROLS = {'workerStop': 'stop', 'workerPause': 'pause', 'workerResume': 'resume'}
 
 
 def _valid_origin(origin, allow_loopback):
@@ -85,10 +86,17 @@ def _valid_action(name, args):
         return False
     if name in ('state', 'unlink'):
         return not args
-    if name not in ('send', 'new', 'stop', 'select'):
+    if name not in ('send', 'new', 'stop', 'select') and name not in WORKER_CONTROLS:
         return False
     numbers = {'id', 'version', 'target'} if name == 'select' else {'id', 'version'}
-    if args.keys() != (numbers | {'text'} if name == 'send' else numbers):
+    extra = {'text'} if name == 'send' else set()
+    if name in WORKER_CONTROLS:
+        if not isinstance(args.get('run'), str) or not re.fullmatch('[0-9a-f]{32}', args['run']):
+            return False
+        extra = {'run'}
+        if name != 'workerStop':
+            numbers.add('revision')
+    if args.keys() != numbers | extra:
         return False
     if not all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in numbers):
         return False

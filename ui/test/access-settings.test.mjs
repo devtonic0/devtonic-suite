@@ -52,6 +52,8 @@ test('ready controls are clickable, and removing access or unlinking never waits
   const revoke = cards({ chat: { busy: true }, access: { full: true, phone: 'linked' } });
   assert.match(revoke.full, /aria-checked="true"/);
   assert.match(revoke.phone, /Unlink phone/);
+  assert.match(revoke.phone, /Tasks.*pause, resume or stop.*chains/);
+  assert.match(revoke.phone, /cannot approve tools/);
   for (const card of Object.values(revoke)) assert.doesNotMatch(card, /disabled=""|current turn/);
   const unavailable = cards({ access: { count: null } });
   assert.match(unavailable.full, /Check again/);

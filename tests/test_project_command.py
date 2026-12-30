@@ -260,6 +260,102 @@ class TestFixture(unittest.TestCase):
                 self.assertEqual(self.kinds[-2:], ['terminal', 'output'])
                 self.assertEqual(json.loads(self.requests[-2][2])[1:], command.split()[1:])
 
+    @unittest.skipUnless(shutil.which('node', path=project_command._PATH), 'needs system Node')
+    def test_focused_gui_and_ready_commands_are_exact_and_reviewed(self):
+        for command in ('node gui/test.js', 'node scripts/chain/queue.mjs --ready 01-baseline',
+                        'node scripts/chain/queue.mjs --ready 32-final-check'):
+            with self.subTest(command=command):
+                self.requests.clear()
+                self.tools = ProjectTools(self.tools.project, self.approve, self.stopped)
+                script = self.root / command.split()[1]
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.write_text("console.log(JSON.stringify(process.argv.slice(2)));\n")
+                result = self.run_command(command)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+                self.assertEqual(json.loads(self.requests[1][2])[1:], command.split()[1:])
+                self.assertEqual(json.loads(result['output']), command.split()[2:])
+                if '--ready' in command:
+                    self.assertIn('project-supplied', self.requests[1][1])
+
+    @unittest.skipUnless(shutil.which('node', path=project_command._PATH), 'needs system Node')
+    def test_gated_ready_only_runs_for_the_exact_assigned_stage(self):
+        script = self.root / 'scripts/chain/queue.mjs'
+        script.parent.mkdir(parents=True)
+        marker = self.root / 'ran'
+        script.write_text("import {writeFileSync} from 'node:fs'; writeFileSync('ran', process.argv[3]);\n")
+        command = 'node scripts/chain/queue.mjs --ready 01-baseline'
+        for stage in ('01-baseline', '01-base', '02-baseline', None):
+            with self.subTest(stage=stage):
+                marker.unlink(missing_ok=True)
+                self.requests.clear()
+                self.tools = ProjectTools(self.tools.project, self.approve, self.stopped, gated=True, stage_id=stage)
+                result = self.run_command(command)
+                if stage == '01-baseline':
+                    self.assertTrue(result['ok'], result)
+                    self.assertEqual(marker.read_text(), stage)
+                    self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+                else:
+                    self.assertFalse(result['ok'])
+                    self.assertFalse(marker.exists())
+                    self.assertFalse(self.requests)
+
+    @unittest.skipUnless(shutil.which('bash', path=project_command._PATH), 'needs system Bash')
+    def test_focused_vendor_check_does_not_inherit_shell_startup_or_share_declined_output(self):
+        script = self.root / 'scripts/setup-vendor.sh'
+        script.parent.mkdir()
+        script.write_text('[[ $# == 1 && $1 == --check && -z $BASH_ENV && -z $HERMES_HOME ]] || exit 2\n'
+                          'echo checked > marker\necho unshared\n')
+        startup = self.home / 'startup'
+        startup.write_text('touch inherited\n')
+        command = 'bash scripts/setup-vendor.sh --check'
+        self.decide = lambda kind: kind == 'read'
+        self.assertIn('denied', self.run_command(command)['error'])
+        self.assertFalse((self.root / 'marker').exists())
+        self.decide = lambda kind: kind != 'output'
+        with patch.dict(os.environ, BASH_ENV=str(startup), PATH=str(self.root)):
+            result = self.run_command(command)
+        self.assertEqual(self.kinds, ['read', 'terminal', 'terminal', 'output'])
+        self.assertEqual(json.loads(self.requests[-2][2])[1:], command.split()[1:])
+        self.assertEqual((self.root / 'marker').read_text(), 'checked\n')
+        self.assertFalse((self.root / 'inherited').exists())
+        self.assertIn('declined', result['error'])
+        self.assertNotIn('unshared', str(result))
+
+    def test_focused_script_changes_and_links_never_cross_approval(self):
+        for command in ('bash scripts/setup-vendor.sh --check', 'node gui/test.js',
+                        'node scripts/chain/queue.mjs --ready 01-baseline'):
+            if not shutil.which(command.split()[0], path=project_command._PATH):
+                continue
+            with self.subTest(command=command), patch('subprocess.Popen', side_effect=AssertionError) as start:
+                self.requests.clear()
+                self.tools = ProjectTools(self.tools.project, self.approve, self.stopped)
+                script = self.root / command.split()[1]
+                script.parent.mkdir(parents=True, exist_ok=True)
+                script.write_text('original')
+                self.decide = lambda kind: kind == 'read' or bool(script.write_text('replacement'))
+                self.assertIn('changed', self.run_command(command)['error'])
+                self.assertEqual(self.kinds, ['read', 'terminal'])
+                script.unlink()
+                script.symlink_to(self.home / 'outside')
+                self.assertFalse(self.run_command(command)['ok'])
+                self.assertEqual(self.kinds, ['read', 'terminal'])
+                start.assert_not_called()
+
+    def test_focused_commands_do_not_open_other_script_paths_shells_or_gate_actions(self):
+        invalid = ('bash -c true', 'bash scripts/gate.sh --check', 'bash ./scripts/setup-vendor.sh --check',
+                   'bash scripts/setup-vendor.sh', 'bash scripts/setup-vendor.sh --check; true',
+                   'bash scripts/setup-vendor.sh --check\n', 'sh scripts/setup-vendor.sh --check',
+                   'node gui/test.js --flag', 'node ./gui/test.js', 'node other/test.js',
+                   'node scripts/chain/driver.py', 'node scripts/chain/queue.mjs --gate 01-one',
+                   'node scripts/chain/queue.mjs --receipt 01-one')
+        stages = ('00-a', '33-a', '1-a', '001-a', '01-', '01-2', '01-A', '01-a2', '01-a_b', '01-../a',
+                  '01-a: title', '01-a.gate', '01-a --next', '01-a\n', '01-a;echo', ' 01-a', '01-a ', '')
+        for command in (*invalid, *('node scripts/chain/queue.mjs --ready ' + stage for stage in stages)):
+            with self.subTest(command=command):
+                self.assertFalse(self.run_command(command)['ok'])
+                self.assertFalse(self.requests)
+
     def test_node_selector_does_not_enable_arbitrary_scripts_flags_globs_or_private_paths(self):
         with patch('subprocess.Popen', side_effect=AssertionError) as start:
             for args in ('--test .env.js', '--test ../other.test.js', '--test ./dir/test.js', '--test \\tmp\\a.js',
@@ -289,6 +385,168 @@ class TestFixture(unittest.TestCase):
             target.symlink_to(self.home / 'outside')
             self.assertIn('error', self.run_command('node --test sample.test.js'))
             self.assertFalse(self.requests)
+            start.assert_not_called()
+
+    def rust_fixture(self, channel='stable'):
+        # Use short-lived programs to test discovery and the exact argv even on CI without Rust.
+        self.enterContext(patch('platform.machine', return_value='x86_64'))
+        target = 'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'
+        folder = self.home / '.rustup/toolchains' / f'{channel}-x86_64-{target}/bin'
+        folder.mkdir(parents=True)
+        for name in ('cargo', 'rustc', 'rustdoc'):
+            tool = folder / name
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            tool.chmod(0o700)
+        (self.root / 'Cargo.toml').write_text('[workspace]\n')
+        return folder
+
+    def test_cargo_commands_use_the_installed_pinned_toolchain_and_clean_environment(self):
+        stable = self.rust_fixture()
+        pinned = self.rust_fixture('nightly-2026-08-15')
+        (self.root / 'programs').mkdir()
+        (self.root / 'programs/Cargo.toml').write_text('[workspace]\n')
+        config = self.root / 'rust-toolchain.toml'
+        hostile = {key: str(self.root) for key in ('PATH', 'CARGO_HOME', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN',
+                                                   'RUSTC', 'RUSTDOC', 'RUSTC_WRAPPER', 'CARGO_REGISTRY_TOKEN')}
+        for command, channel, tools in [
+                ('cargo test', None, stable), ('cargo check', 'stable', stable),
+                ('cargo build', 'nightly-2026-08-15', pinned), ('cargo build --quiet', None, stable),
+                ('cargo test --quiet', 'nightly-2026-08-15', pinned), ('cargo check --quiet', None, stable),
+                ('cargo test --manifest-path programs/Cargo.toml', 'nightly-2026-08-15', pinned),
+                ('cargo check --quiet --manifest-path programs/Cargo.toml', None, stable),
+                ('cargo build --manifest-path programs/Cargo.toml --quiet', None, stable)]:
+            with self.subTest(command=command), patch.dict(os.environ, hostile), \
+                    patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+                self.requests.clear()
+                self.tools = ProjectTools(self.tools.project, self.approve, self.stopped, gated=bool(channel))
+                if channel:
+                    config.write_text(f'[toolchain]\nchannel = "{channel}"\nprofile = "minimal"\n')
+                else:
+                    config.unlink(missing_ok=True)
+                result = self.run_command(command)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+                self.assertEqual(result['output'].splitlines(), command.split()[1:])
+                argv = json.loads(self.requests[1][2])
+                self.assertEqual(argv, [str(tools / 'cargo'), *command.split()[1:]])
+                self.assertEqual(start.call_args.args[0], argv)
+                env = start.call_args.kwargs['env']
+                self.assertEqual(env['RUSTC'], str(tools / 'rustc'))
+                self.assertEqual(env['RUSTDOC'], str(tools / 'rustdoc'))
+                self.assertEqual(env['HOME'], env['TMPDIR'])
+                self.assertNotEqual(env['HOME'], str(self.home))
+                self.assertNotIn(str(self.root), str(env))
+                self.assertNotIn('HERMES_HOME', env)
+                self.assertNotIn('CARGO_REGISTRY_TOKEN', env)
+
+    def test_focused_commands_do_not_probe_files_after_read_denial(self):
+        self.decide = lambda kind: False
+        with patch.object(self.tools.project, 'read', wraps=self.tools.project.read) as read:
+            for command in ('cargo test', 'node gui/test.js', 'bash scripts/setup-vendor.sh --check',
+                            'node scripts/chain/queue.mjs --ready 01-baseline'):
+                self.assertIn('denied', self.run_command(command)['error'])
+            read.assert_not_called()
+            self.assertEqual(self.kinds, ['read'])
+
+    def test_cargo_never_discovers_an_enclosing_or_linked_manifest(self):
+        self.rust_fixture()
+        (self.root / 'Cargo.toml').rename(self.home / 'Cargo.toml')
+        with patch('subprocess.Popen', side_effect=AssertionError) as start:
+            self.assertFalse(self.run_command('cargo test')['ok'])
+            (self.root / 'Cargo.toml').symlink_to(self.home / 'Cargo.toml')
+            self.assertFalse(self.run_command('cargo test')['ok'])
+            self.assertEqual(self.kinds, ['read'])
+            start.assert_not_called()
+
+    def test_only_unpinned_cargo_can_use_a_complete_trusted_system_installation(self):
+        system = self.home / 'system'
+        self.rust_fixture().rename(system)
+        with patch.object(project_command, '_PATH', str(system)):
+            result = self.run_command('cargo check')
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(json.loads(self.requests[1][2]), [str(system / 'cargo'), 'check'])
+            config = self.root / 'rust-toolchain.toml'
+            config.write_text('[toolchain]\nchannel = "nightly-2025-04-01"\n')
+            self.assertIn('toolchain', self.run_command('cargo check')['error'])
+            config.unlink()
+            (system / 'rustdoc').chmod(0o777)
+            self.assertIn('toolchain', self.run_command('cargo check')['error'])
+            self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+
+    def test_cargo_rejects_nonliteral_manifests_options_and_subcommands_before_approval(self):
+        for tail in ('run', 'fmt', 'install', '+nightly test', '--config x test', 'test -- --list',
+                     'check --quiet --quiet', 'test --quiet\n', 'test; ls', 'build  --quiet', 'test -p name',
+                     'test --manifest-path', 'test --manifest-path programs/Cargo.toml --release',
+                     'test --manifest-path programs/Cargo.toml --manifest-path Cargo.toml',
+                     'test --manifest-path ./Cargo.toml', 'test --manifest-path /Cargo.toml',
+                     'test --manifest-path ../Cargo.toml', 'test --manifest-path foo//Cargo.toml',
+                     'test --manifest-path .git/Cargo.toml', 'test --manifest-path .env/Cargo.toml',
+                     'test --manifest-path credentials/Cargo.toml', 'test --manifest-path other.toml',
+                     'test --manifest-path C:\\repo\\Cargo.toml', 'test --manifest-path scripts/gate.sh'):
+            with self.subTest(tail=tail):
+                self.assertFalse(self.run_command('cargo ' + tail)['ok'])
+                self.assertFalse(self.requests)
+
+    def test_cargo_pin_never_launches_rustup_or_falls_back_to_another_toolchain(self):
+        self.rust_fixture()
+        self.rust_fixture('nightly-2025-02-30')  # A directory name alone does not make this a real channel.
+        config = self.root / 'rust-toolchain.toml'
+        with patch('subprocess.Popen', side_effect=AssertionError) as start:
+            for setting in ('channel = "nightly-1999-01-01"', 'channel = "nightly-2025-02-30"',
+                            'channel = "../../outside"',
+                            'path = "local"', 'channel = "stable"\npath = "local"',
+                            'channel = []', 'channel = "stable/../../"', 'not TOML'):
+                config.write_text('[toolchain]\n' + setting + '\n')
+                with self.subTest(setting=setting):
+                    self.assertIn('toolchain', self.run_command('cargo test')['error'].lower())
+            config.unlink()
+            config.symlink_to(self.home / 'outside')
+            self.assertFalse(self.run_command('cargo test')['ok'])
+            self.assertEqual(self.kinds, ['read'])
+            start.assert_not_called()
+
+    def test_cargo_rechecks_manifest_toolchain_pin_and_all_binaries_after_approval(self):
+        folder = self.rust_fixture()
+        config = self.root / 'rust-toolchain.toml'
+        # Both creating a previously absent pin and replacing it with identical bytes must block launch.
+        for path in (config, config, self.root / 'Cargo.toml', folder / 'cargo', folder / 'rustc', folder / 'rustdoc'):
+            with self.subTest(path=path.name), patch('subprocess.Popen', side_effect=AssertionError) as start:
+                self.requests.clear()
+                self.tools = ProjectTools(self.tools.project, self.approve, self.stopped)
+                def replace(kind):
+                    if kind == 'terminal':
+                        source = self.home / 'replacement'
+                        source.write_text('[toolchain]\nchannel = "stable"\n')
+                        source.chmod(0o700)
+                        source.replace(path)
+                    return True
+                self.decide = replace
+                self.assertIn('changed', self.run_command('cargo test')['error'].lower())
+                self.assertEqual(self.kinds, ['read', 'terminal'])
+                start.assert_not_called()
+
+    def test_cargo_excludes_linked_project_or_profile_tools_and_does_not_follow_parent_path(self):
+        folder = self.rust_fixture()
+        (self.root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "stable"\n')
+        target = folder / 'rustc'
+        fake = self.root / 'rustc'
+        target.rename(fake)
+        with patch('subprocess.Popen', side_effect=AssertionError) as start, patch.dict(os.environ, PATH=str(self.root)):
+            target.symlink_to(fake)
+            self.assertFalse(self.run_command('cargo test')['ok'])
+            target.unlink()
+            os.link(fake, target)
+            self.assertFalse(self.run_command('cargo test')['ok'])
+            target.unlink()
+            fake.rename(target)
+            with patch.dict(os.environ, DEVTONIC_SUITE_EXCLUDE=str(folder)):
+                self.tools = ProjectTools(Project(self.root), self.approve, self.stopped)
+                self.assertFalse(self.run_command('cargo test')['ok'])
+            self.tools = ProjectTools(Project(self.root), self.approve, self.stopped)
+            folder.rename(self.root / 'bin')
+            folder.symlink_to(self.root / 'bin', target_is_directory=True)
+            self.assertFalse(self.run_command('cargo test')['ok'])
+            self.assertEqual(self.kinds, ['read'] * 3)
             start.assert_not_called()
 
     def test_private_runtime_temp_does_not_prevent_commands_or_get_used_as_a_scratch_root(self):

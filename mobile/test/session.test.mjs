@@ -100,6 +100,99 @@ test('an oversized paste is rejected in full and the next edit can use all 8000 
   assert.equal(phone.read().notice, '');
 });
 
+test('a temporary desktop refusal during polling does not kill the chat or consume the draft', async () => {
+  const { phone, link, calls } = setup();
+  const request = link.request;
+  await phone.resume();
+  const chat = phone.read().data.chat;
+  phone.edit(chat, 'from my phone');
+  link.request = async () => { throw Object.assign(new Error('Finish the desktop action.'), { code: 'desktop' }); };
+  const poll = phone.poll();
+  assert.equal(await phone.act('send', chat), false);
+  await poll;
+  assert.equal(phone.read().status, 'online');
+  assert.ok(!phone.read().action);
+  assert.equal(phone.read().draft, 'from my phone');
+  assert.match(phone.read().notice, /desktop action/);
+  link.request = request;
+  assert.equal(await phone.act('send', chat), true);
+  assert.deepEqual(calls, [['send', { id: 1, version: 4, text: 'from my phone' }]]);
+});
+
+test('worker controls are pinned to the observed run and never send a draft or start work', async () => {
+  const worker = { id: 'ab'.repeat(16), revision: 1, canStop: true, canPause: true, canResume: false };
+  const data = { ...snapshot(), workers: [worker] };
+  const { phone, link, calls } = setup({ resume: async () => data });
+  await phone.resume();
+  phone.edit(data.chat, 'keep this');
+  assert.equal(await phone.act('workerResume', data.chat, worker), false);
+  assert.equal(await phone.act('workerPause', data.chat, { ...worker, revision: 0 }), false);
+  assert.equal(await phone.act('workerStop', data.chat, { ...worker, id: 'cd'.repeat(16) }), false);
+  assert.equal(await phone.act('workerStart', data.chat, worker), false);
+  assert.deepEqual(calls, []);
+  const request = link.request;
+  link.request = async (...args) => { await request(...args); return data; };
+  assert.equal(await phone.act('workerPause', data.chat, worker), true);
+  assert.equal(await phone.act('workerStop', data.chat, worker), true);
+  assert.deepEqual(calls, [
+    ['workerPause', { id: 1, version: 4, run: worker.id, revision: 1 }],
+    ['workerStop', { id: 1, version: 4, run: worker.id }],
+  ]);
+  assert.equal(phone.read().draft, 'keep this');
+  const reply = Promise.withResolvers();
+  link.request = name => { assert.equal(name, 'state'); return reply.promise; };
+  const poll = phone.poll();
+  const stop = phone.act('workerStop', data.chat, worker);
+  reply.resolve({ ...data, workers: [{ ...worker, id: 'cd'.repeat(16) }] });
+  await poll;
+  assert.equal(await stop, false);
+  assert.match(phone.read().notice, /worker/i);
+});
+
+test('rejected worker controls keep the unconfirmed send warning through polls', async () => {
+  const worker = { id: 'ab'.repeat(16), revision: 1, canPause: true };
+  const data = { ...snapshot(), workers: [worker] };
+  const requests = [];
+  let refusePoll = false;
+  let refusal = Object.assign(new Error('Finish the desktop action.'), { code: 'desktop' });
+  const { phone } = setup({ resume: async () => data, async request(name) {
+    requests.push(name);
+    if (name === 'send') throw new Error('connection lost');
+    if (name === 'state' && !refusePoll) return data;
+    throw refusal;
+  } });
+  await phone.resume();
+  phone.edit(data.chat, 'send only once');
+  assert.equal(await phone.act('send', data.chat), false);
+  await phone.poll();
+  const warning = phone.read().notice;
+  assert.match(warning, /delivery is unconfirmed/i);
+
+  assert.equal(await phone.act('workerPause', data.chat, worker), false);
+  assert.equal(phone.read().notice, `${warning} ${refusal.message}`);
+  await phone.poll();
+  assert.equal(phone.read().notice, `${warning} ${refusal.message}`);
+  refusePoll = true;
+  await phone.poll();
+  assert.equal(phone.read().notice, `${warning} ${refusal.message}`);
+  refusePoll = false;
+  refusal = Object.assign(new Error('Invalid chat action. Refresh and try again.'), { code: 'invalid' });
+  assert.equal(await phone.act('workerPause', data.chat, worker), false);
+  assert.equal(phone.read().notice, `${warning} ${refusal.message}`);
+  assert.equal(await phone.act('workerPause', data.chat, { ...worker, revision: 0 }), false);
+  assert.match(phone.read().notice, /delivery is unconfirmed.*worker changed/i);
+  assert.equal(await phone.act('workerPause', snapshot(1, 3).chat, worker), false);
+  assert.match(phone.read().notice, /delivery is unconfirmed.*chat changed/i);
+  await phone.poll();
+  assert.match(phone.read().notice, /delivery is unconfirmed.*chat changed/i);
+  assert.equal(phone.read().draft, 'send only once');
+  assert.deepEqual(requests, ['send', 'workerPause', 'state', 'state', 'workerPause', 'state']);
+
+  phone.dismiss();
+  assert.equal(await phone.act('workerPause', data.chat, worker), false);
+  assert.equal(phone.read().notice, refusal.message);
+});
+
 test('a queued desktop prompt blocks sending and switching without discarding the draft', async () => {
   const data = snapshot();
   data.chat.queue = 1;

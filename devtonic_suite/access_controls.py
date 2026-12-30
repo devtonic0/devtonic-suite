@@ -27,6 +27,7 @@ def valid_request(name, args):
 class AccessControls:
     phone_record = None
     _phone_unavailable = False
+    _project_decision = False
 
     def approve_project(self, project, chat, provider, model, kind, summary, detail, *, project_access=True):
         from .home import current_profile
@@ -61,8 +62,12 @@ class AccessControls:
             if not once:
                 text += (f'Always allow: {_RULES[kind]} in this folder '
                          'for this profile and model, including future sessions. Revoke in Settings.\n\n')
-            choice = self.decision(title, text + f'{summary}\n\n{detail}', label,
-                                   always=None if once else 'Always allow')
+            self._project_decision = True
+            try:
+                choice = self.decision(title, text + f'{summary}\n\n{detail}', label,
+                                       always=None if once else 'Always allow')
+            finally:
+                self._project_decision = False
             if choice == 'always' and not once:
                 self.permissions.remember(*scope)
                 return True
@@ -99,6 +104,7 @@ class AccessControls:
             self.phone_record = PhoneStore(studio.store)
             link = PhoneLink.restore(self.phone_record, lambda name, args: self._dispatch_phone(link, actions, name, args))
             if link is not None:
+                actions.controls = self.phone_record.controls is True
                 self.phone = link
                 link.start()
         except Exception:
@@ -182,7 +188,10 @@ class AccessControls:
         mutation = name != 'state'
 
         def valid():
-            return (self.phone is owner and not self.closed and not self.restarting and not self.modal
+            # A native project approval can sit open indefinitely. The phone
+            # can observe or stop work, never accept the prompt or start more.
+            interrupt = self._project_decision and name in ('state', 'stop', 'workerStop', 'workerPause')
+            return (self.phone is owner and not self.closed and not self.restarting and (not self.modal or interrupt)
                     and self.signing_in is None and self.switching is None and not self.writing
                     and self.state['epoch'] == actions.epoch == self.worker.studio.epoch)
 
@@ -203,6 +212,9 @@ class AccessControls:
                 data = actions.call(name, args, admission=owner.admission(valid))
                 if not valid():
                     raise ValueError(_STALE)
+                # The dialog may have opened while the snapshot was being built.
+                if self._project_decision:
+                    actions.restrict_for_project_decision(data)
             except Exception:
                 result.set_exception(ValueError('Action unavailable. Refresh and check the desktop.'))
             else:
@@ -253,7 +265,7 @@ class AccessControls:
         origin = relay_origin(self.wx, self.frame)
         if not origin:
             return
-        actions = PhoneActions(self.worker.studio)
+        actions = PhoneActions(self.worker.studio, controls=True)
         ready = Event()
 
         requested, answer = Future(), Future()

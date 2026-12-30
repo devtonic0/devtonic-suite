@@ -30,6 +30,7 @@ class Workspace:
         self.project = self.approve = None
         self.launch_chain = None
         self.gated_worker = False
+        self.worker_stage_id = None
         self.project_access = False
         self.phone_turn = False
         self.resume_history = []
@@ -315,7 +316,7 @@ class Workspace:
                         and self.project.root == root):
                     launch = partial(self.launch_chain, self.plan) if self.launch_chain else None
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
-                                   launch_chain=launch, gated=self.gated_worker)
+                                   launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 self._session.configure(options, self.plan)
             if not self._stop.is_set():

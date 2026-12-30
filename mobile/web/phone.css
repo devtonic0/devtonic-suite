@@ -115,7 +115,7 @@ body:has(.phone-shell) { position: fixed; inset: 0 }
 .composer footer span { color: var(--dim); margin-left: auto; font-weight: 400 }
 .round { border-radius: 50%; width: 44px; flex: none }
 .activity, .latest { font-size: 14px; color: var(--accent); padding: 0 18px }
-.activity span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.activity span { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4 }
 .latest { place-self: end center; margin-bottom: 8px; border-radius: 26px; background: var(--tint); box-shadow: 0 3px 18px #0003 }
 .empty { color: var(--fg); display: grid; justify-items: center; align-content: center; text-align: center; min-height: 100%; gap: 8px }
 .empty svg { margin-bottom: 10px }
@@ -145,6 +145,11 @@ progress::-moz-progress-bar { background: var(--accent) }
 .item { align-items: flex-start }
 .item svg { margin-top: 2px }
 .item p { font-size: 13px; text-transform: capitalize }
+.run-id { display: block; font: 12px/1.6 ui-monospace, Menlo, monospace; text-transform: none; letter-spacing: normal }
+small.run-id { margin-left: auto }
+bdi.run-id { margin-block: 4px; color: var(--fg) }
+.worker-actions { display: flex; flex-wrap: wrap; gap: 10px }
+.worker-actions button { flex: 1 0 auto; width: auto; max-width: 100%; min-height: 48px; font-size: 16px }
 .scrim { position: absolute; inset: 0; background: #0608138c; transition: background-color .2s, visibility 0s }
 .scrim[inert] { visibility: hidden; background: transparent; transition-delay: 0s, .22s }
 .drawer { height: 100%; width: min(316px, 100% - 52px); display: flex; flex-direction: column; background: var(--panel);

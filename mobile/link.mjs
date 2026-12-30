@@ -16,6 +16,14 @@ const offline = () => failure('offline', 'No response from Suite. Check your net
 const expired = () => failure('expired', 'Invitation expired. Create a fresh QR code in Suite.');
 const storageError = () => failure('storage', 'Cannot access secure storage. Unlock this phone and try again.');
 
+const runId = id => string(id) && /^[0-9a-f]{32}$/.test(id);
+const count = n => integer(n) && n >= 0;
+const progress = r => count(r?.done) && count(r.count) && r.done <= r.count;
+const task = r => string(r?.text) && string(r.status);
+const worker = r => progress(r) && r.count > 0 && r.count <= 32 && runId(r.id) && count(r.revision) &&
+  ['starting', 'running', 'pausing', 'paused', 'gate', 'stopping', 'stopped', 'interrupted', 'failed', 'done'].includes(r.status) &&
+  string(r.phase) && [r.canStop, r.canPause, r.canResume].every(value => typeof value === 'boolean');
+
 function isSnapshot(data) {
   const c = data?.chat, m = data?.mission;
   return string(data?.project) && integer(data.slot) && integer(c?.id) && integer(c.version) &&
@@ -23,7 +31,10 @@ function isSnapshot(data) {
     [c.busy, c.canSend, c.canStop].every(value => typeof value === 'boolean') &&
     rows(c.chats, r => integer(r?.id) && string(r.name)) &&
     rows(c.messages, r => ['hermes', 'user', 'system'].includes(r?.who) && string(r.text)) &&
-    rows(c.plan, r => string(r?.text) && string(r.status)) &&
+    rows(c.plan, task) && (c.sendReason === undefined || string(c.sendReason)) &&
+    (data.workers == null || (rows(data.workers, worker) && data.workers.length <= 12)) &&
+    (data.tasks == null || (progress(data.tasks) && rows(data.tasks.items, task) &&
+      data.tasks.items.length <= Math.min(100, data.tasks.count))) &&
     (m === null || (integer(m?.count) && integer(m.done) && m.done >= 0 && m.count >= m.done &&
       rows(m.upNext, string) && rows(m.phases, r => string(r?.title) && string(r.status))));
 }
@@ -32,6 +43,10 @@ function validRequest(name, args) {
   if (name === 'state' || name === 'unlink') return exact(args, []);
   if (!integer(args?.id) || args.id < 0 || !integer(args.version) || args.version < 0) return false;
   const fields = ['id', 'version'];
+  if (name === 'workerStop') return exact(args, [...fields, 'run']) && runId(args.run);
+  if (name === 'workerPause' || name === 'workerResume') {
+    return exact(args, [...fields, 'run', 'revision']) && runId(args.run) && count(args.revision);
+  }
   if (name === 'new' || name === 'stop') return exact(args, fields);
   if (name === 'select') return exact(args, [...fields, 'target']) && integer(args.target) && args.target >= 0;
   return name === 'send' && exact(args, [...fields, 'text']) && string(args.text) &&

@@ -310,6 +310,24 @@
     if (q('.queue-editor textarea')?.value !== 'Not submitted' || !q('.queue-save').disabled) throw Error('lost queue draft');
     q('.queue-editor button').click();
     await wait('return focus to composer', () => !q('.queue-editor') && document.activeElement === q('.composer .chat-input'));
+    const log = q('.suite-chat .chat-scroll');
+    const bubble = log.querySelector('.msg.hermes .bubble');
+    const gap = () => log.scrollHeight - log.clientHeight - log.scrollTop;
+    const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // Late text layout can grow an existing message without resizing the dock.
+    bubble.style.minHeight = `${log.clientHeight + 450}px`;
+    await painted();
+    if (log.scrollTop < 400 || gap() > 1) throw Error('chat failed to follow growing message');
+    log.scrollTop = 50;
+    await painted();
+    bubble.style.minHeight = `${log.clientHeight + 700}px`;
+    await painted();
+    if (Math.abs(log.scrollTop - 50) > 1) throw Error('chat lost reading position');
+    log.scrollTop = log.scrollHeight;
+    await painted();
+    bubble.style.removeProperty('min-height');
+    await painted();
+    if (gap() > 1) throw Error('chat failed to reattach');
     input(q('.chat-input'), '');
     panel('usage');
     await wait('load counters', () => q('.dt-usage .du-find:enabled')?.offsetWidth);

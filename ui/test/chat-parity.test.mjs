@@ -263,7 +263,11 @@ async function mountChat(t, setup = {}, runs) {
   const mounted = {};
   compileFunction(bundle.outputFiles[0].text, ['module', 'require', 'CSS', 'ResizeObserver'])(mounted,
     id => id === 'react' ? client : id === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : require(id),
-    { supports: () => true }, class { observe() {} disconnect() {} });
+    { supports: () => true }, class {
+      constructor(resize) { this.resize = resize; }
+      observe(node) { node.resized = this.resize; }
+      disconnect() {}
+    });
   const { StudioContext, Chat, Setup, Workers } = mounted.exports;
   const drafts = { 1: 'other draft', 2: 'my draft' };
   const call = async (...args) => {
@@ -298,6 +302,41 @@ async function mountChat(t, setup = {}, runs) {
   await app.show(2, 4);
   return app;
 }
+
+test('chat follows growing content and a new turn, but preserves scrollback until the reader returns', async t => {
+  const app = await mountChat(t);
+  const log = app.controls['chat-scroll'];
+  const grow = async (height, text) => {
+    log.scrollHeight = height;
+    app.chat = { ...app.chat, busy: true, messages: [{ who: 'system', text }] };
+    await app.show(2, 5);
+  };
+  await grow(300, 'First message');
+  assert.equal(log.scrollTop, 300);
+  await grow(550, 'A longer message at the same index');
+  assert.equal(log.scrollTop, 550);
+  const content = app.controls['chat-log'];
+  log.scrollHeight = 800;
+  content.resized(); // delayed reflow, with no React or viewport change
+  assert.equal(log.scrollTop, 800);
+  const scroll = top => {
+    log.scrollTop = top;
+    log.props.onScroll({ currentTarget: log });
+  };
+  scroll(44);
+  await grow(1000, 'Another reply');
+  content.resized();
+  log.resized();
+  assert.equal(log.scrollTop, 44);
+  scroll(960);
+  log.scrollHeight = 1150;
+  content.resized();
+  assert.equal(log.scrollTop, 1150);
+  scroll(50);
+  app.chat.turn = 4;
+  await app.show(2, 6);
+  assert.equal(log.scrollTop, 1150);
+});
 
 test('worker draft stays local and must be rebound after a chat change before review', async t => {
   const app = await mountChat(t, {}, []);

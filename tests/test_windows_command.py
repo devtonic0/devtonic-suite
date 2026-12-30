@@ -89,6 +89,38 @@ class WindowsPolicyTests(_Fixture):
                     self.assertIn('--no-ext-diff', argv)
                     self.assertIn('--no-textconv', argv)
 
+    def test_focused_checks_use_only_installed_git_bash_node_and_rust_toolchain(self):
+        self.folders[0x28] = self.home
+        bash = self.programs / 'Git/usr/bin/bash.exe'
+        rust = self.home / '.rustup/toolchains/nightly-2026-08-15-x86_64-pc-windows-msvc/bin'
+        for tool in (bash, rust / 'cargo.exe', rust / 'rustc.exe', rust / 'rustdoc.exe'):
+            tool.parent.mkdir(parents=True, exist_ok=True)
+            tool.touch()
+        (self.root / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "nightly-2026-08-15"\n')
+        for command, binary, script in [('bash scripts/setup-vendor.sh --check', bash, 'scripts/setup-vendor.sh'),
+                                        ('node gui/test.js', self.node, 'gui/test.js'),
+                                        ('cargo test', rust / 'cargo.exe', 'Cargo.toml')]:
+            with self.subTest(command=command), patch('platform.machine', return_value='AMD64'):
+                self.requests.clear()
+                self.tools = ProjectTools(self.tools.project, self.approve, self.stopped)
+                (self.root / script).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / script).touch()
+                result = self.run_command(command)
+                self.assertTrue(result['ok'], result)
+                argv, cwd, env, _ = self.start.call_args.args
+                self.assertEqual(argv, [str(binary), *command.split()[1:]])
+                self.assertEqual([kind for kind, _ in self.requests], ['read', 'terminal', 'output'])
+                self.assertEqual(json.loads(self.requests[1][1]), argv)
+                self.assertEqual(cwd, self.root)
+                if command.startswith('cargo '):
+                    self.assertEqual(env['RUSTC'], str(rust / 'rustc.exe'))
+                    self.assertEqual(env['RUSTDOC'], str(rust / 'rustdoc.exe'))
+        self.start.reset_mock()
+        os.link(rust / 'rustdoc.exe', self.root / 'linked.exe')
+        with patch('platform.machine', return_value='AMD64'):
+            self.assertFalse(self.run_command('cargo test')['ok'])
+        self.start.assert_not_called()
+
     def test_never_falls_back_to_aliases_batch_files_or_project_tools(self):
         self.node.unlink()
         for path in (self.node.with_suffix('.cmd'), self.node.parent / 'npm.cmd', self.root / 'node.exe'):

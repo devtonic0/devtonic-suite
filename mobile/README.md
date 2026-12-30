@@ -12,7 +12,9 @@ The companion shares one Suite window’s **active chat**. Switching chats on th
 
 The Home Screen app saves an encrypted link in this browser's IndexedDB using a non-exportable Web Crypto key. Use only a trusted device and site: scripts from the same origin can use that key. Changing browsers, switching to a different installation or site, clearing or losing site data, and private browsing can require pairing again. Safari cannot block screenshots or guarantee that iOS hides app-switcher snapshots. Use the native app when those protections matter.
 
-Once linked, tap the **menu** at the top left to open Chat, History, Agents, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
+Once linked, tap the **menu** at the top left to open Chat, History, Agents, Workers, Tasks, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
+
+**Workers** shows progress for chains already authorized on the computer. Pause after a stage, resume, recheck an external gate or confirm a stop for that run. Resume may incur model charges. **Stop turn** in Chat does not stop a worker. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. Worker instructions, reports, files and tool approvals stay on the computer. If the link predates these controls, update both apps, unlink and pair again to confirm the new scope.
 
 ![Chat before and after moving the bottom tabs into the side menu](../docs/images/phone-navigation.png)
 
@@ -57,6 +59,8 @@ The run commands generate native projects locally. Rebuild after changing native
 - Keep both clocks synchronized (60-second tolerance). For failed pairing, check the certificate and relay, create a new invitation and rescan. If the camera was denied, allow it in phone settings. No account, sign-in, push delivery, arbitrary commands, tool approvals or automatic retries of sends.
 
 ## v1 transport for integration tests
+
+New pairings also receive `workers` and `tasks`. Worker requests use the current chat `id` and `version` plus `run` for `workerStop`, and `run` and `revision` for `workerPause` and `workerResume`. Never target a replacement run or retry an unconfirmed write automatically. A missing field means the link lacks that capability; `null` means the desktop could not load it.
 
 `link.mjs` imports no platform modules. Call it from Node 22 after `npm ci` in `mobile/`. The injected socket constructor must implement the WebSocket event properties (`onopen`, `onmessage` with `event.data` as text, `onclose`, `onerror`), `send(text)` and `close()`. Do not enable redirects.
 

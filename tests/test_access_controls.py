@@ -382,3 +382,28 @@ class AccessControlTests(unittest.TestCase):
         h.worker.jobs.get_nowait()()
         self.assertEqual(result.result(timeout=.1), actions.call.return_value)
         h.reply.assert_not_called()
+
+    def test_project_decision_keeps_phone_connected_and_stop_available_but_not_approval(self):
+        h = self.host
+        h.wx = Mock()
+        h.wx.CallAfter = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+        h.worker.studio.state = Mock(return_value=h.state)
+        actions = Mock(epoch=33)
+        h.phone = Mock()
+        def choose(*args, **kwargs):
+            self.assertTrue(h.modal)
+            for name in ('state', 'stop', 'workerStop', 'workerPause', 'send', 'workerResume', 'new'):
+                reply = Future()
+                h.queue_phone(h.phone, actions, name, {}, reply)
+                if name in ('state', 'stop', 'workerStop', 'workerPause'):
+                    self.assertFalse(h.worker.jobs.empty(), name)
+                    h.worker.jobs.get_nowait()()
+                    self.assertEqual(reply.result(timeout=.1), actions.call.return_value)
+                else:
+                    self.assertIsInstance(reply.exception(timeout=.1), ValueError)
+            return False
+        h.decision.side_effect = choose
+        self.assertFalse(h.approve_project(*self.scope, 'edit', 'Review', 'diff'))
+        self.assertFalse(h.pending)
+        self.assertFalse(h.modal)
+        h.permissions.remember.assert_not_called()

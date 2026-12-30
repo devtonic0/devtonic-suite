@@ -81,10 +81,10 @@ def invite(wx, parent, link, code, answer, root):
                 caption.SetLabelText('Only link if your phone shows the same six digits.')
                 digits.SetLabelText(code.result())
                 digits.Show()
-                warning.SetLabelText('The phone can read conversations, live activity and Mission, start or select '
-                                     'chats, send chat-only messages and stop the active turn. Messages may incur '
-                                     'charges. This link reconnects when you reopen this workspace window '
-                                     'until you choose Unlink phone in Settings.')
+                warning.SetLabelText('The phone can read chats, Tasks, Mission and worker status, switch or start '
+                                     'chats, send chat-only messages, stop a turn, and pause, resume or stop approved '
+                                     'chains. Messages and resumed work may incur charges. Tool approvals stay here. '
+                                     'This window reconnects until you unlink the phone in Settings.')
                 warning.Wrap(review.inner)
                 review.label('Project', tone='ink', bold=True)
                 review.preview(str(root), name='Linked project', height=48)

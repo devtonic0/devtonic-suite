@@ -80,6 +80,15 @@ class BoundaryTests(unittest.TestCase):
 
     def test_action_allowlist_even_without_optional_dependencies(self):
         active = {'id': 1, 'version': 0}
+        target = dict(active, run='ac' * 16)
+        for op in ('workerPause', 'workerResume', 'workerStop'):
+            args = target if op == 'workerStop' else dict(target, revision=5)
+            self.assertTrue(phone_link._valid_action(op, args))
+            for bad in (dict(args, run='aa'), dict(args, run='x' * 32), dict(args, id=False),
+                        dict(args, command='anything'), dict(args, revision=True), active):
+                self.assertFalse(phone_link._valid_action(op, bad))
+        self.assertFalse(phone_link._valid_action('workerStart', target))
+        self.assertFalse(phone_link._valid_action('workerStop', dict(target, revision=1)))
         for name, args in [('state', {}), ('unlink', {}), ('send', dict(active, text='a' * 8000)),
                            ('new', active), ('stop', active), ('select', dict(active, target=2))]:
             self.assertTrue(phone_link._valid_action(name, args))

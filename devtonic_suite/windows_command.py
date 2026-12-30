@@ -53,9 +53,14 @@ def resolve(project, name):
                 path = base / 'python.exe'
                 if _trusted(project, path):
                     return [str(path)]
-    elif name in ('node', 'npm', 'git', 'bash'):
-        tools = {'git': 'Git/cmd/git.exe', 'bash': 'Git/usr/bin/bash.exe'}
-        paths = [programs / tools.get(name, 'nodejs/node.exe')]
+    elif name == 'git':
+        # Git for Windows can hard-link cmd/git.exe to git-lfs.exe. Check
+        # the separate bin wrapper under Program Files, never a PATH alias.
+        for path in (programs / 'Git/cmd/git.exe', programs / 'Git/bin/git.exe'):
+            if _trusted(project, path):
+                return [str(path)]
+    elif name in ('node', 'npm', 'bash'):
+        paths = [programs / ('Git/usr/bin/bash.exe' if name == 'bash' else 'nodejs/node.exe')]
         if name == 'npm':
             paths.append(programs / 'nodejs/node_modules/npm/bin/npm-cli.js')
         if all(_trusted(project, path) for path in paths):

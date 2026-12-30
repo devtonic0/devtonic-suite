@@ -251,6 +251,115 @@ test('send, switch, new chat, real task and mission details, display options and
   expect(screen.getByLabelText('Scan QR code')).toBeOnTheScreen();
 });
 
+const windows = [1, 2].map(slot => ({ project: snapshot.project, slot, id: String(slot).repeat(32) }));
+const workspace = { ...snapshot, windows, window: windows[1].id, workers: [],
+  work: { canPrompt: true, canStart: true, promptReason: '', startReason: '' } };
+
+test('open windows switch only on request, clear mode and retire controls even for matching chats', async () => {
+  const { phone, link } = await mount(workspace);
+  const control = jest.spyOn(phone, 'act').mockResolvedValue(true);
+  phone.switchWindow = jest.fn(async () => { await phone.poll(); return true; });
+  const first = { ...workspace, window: windows[0].id, slot: 1 };
+  link.request.mockResolvedValueOnce(first);
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'A draft');
+  const ordinary = screen.getByLabelText('Send message');
+  await press('Project work');
+  expect(ordinary).not.toBeOnTheScreen();
+  expect(screen.getByText(/desktop permissions/i)).toBeOnTheScreen();
+  const held = screen.getByLabelText('Send project prompt');
+  await press('Open navigation');
+  expect(screen.getByRole('button', { name: 'Test workspace · Window 2', selected: true })).toBeDisabled();
+  expect(phone.switchWindow).not.toHaveBeenCalled();
+  await press('Test workspace · Window 1');
+  expect(phone.switchWindow).toHaveBeenCalledWith(windows[0]);
+  expect(held).not.toBeOnTheScreen();
+  expect(screen.getByText('Test workspace · Window 1')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
+  expect(control).not.toHaveBeenCalled();
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'Run tests');
+  await press('Project work');
+  expect(screen.getByLabelText('Message').props.value).toBe('Run tests');
+  await press('Send project prompt');
+  expect(control.mock.calls).toEqual([['work', first.chat]]);
+  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
+});
+
+test('project prompts use the current draft once and revert to ordinary sends', async () => {
+  const { link, phone } = await mount(workspace);
+  const type = text => fireEvent.changeText(screen.getByLabelText('Message'), text);
+  await type('Run tests');
+  await press('Project work');
+  const held = screen.getByLabelText('Send project prompt');
+  const next = { ...workspace, chat: { ...workspace.chat, version: 9 } };
+  link.request.mockResolvedValue(next);
+  await act(async () => phone.poll());
+  expect(held).not.toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
+  await press('Project work');
+  await press('Send project prompt');
+  expect(screen.getByLabelText('Message').props.value).toBe('');
+  await type('Explain');
+  await press('Send message');
+  const base = { id: 4, version: 9, window: workspace.window };
+  expect(link.request.mock.calls).toEqual([
+    ['state', { window: workspace.window }], ['work', { ...base, text: 'Run tests' }], ['send', { ...base, text: 'Explain' }],
+  ]);
+});
+
+test('project work refusal explains both actions without hiding the worker list', async () => {
+  const work = { canStart: false, canPrompt: false, startReason: 'Another chain is active.', promptReason: 'Enable access in Suite.' };
+  const workers = [{ id: 'd'.repeat(32), status: 'running', phase: 'Packaging', count: 2, done: 1, revision: 2, canStop: true }];
+  const { link } = await mount({ ...workspace, work, workers });
+  expect(screen.getByLabelText('Project work')).toBeDisabled();
+  expect(screen.getByText(work.promptReason)).toBeOnTheScreen();
+  await visit('Workers');
+  expect(screen.getByLabelText('New worker')).toBeDisabled();
+  expect(screen.getByText(work.startReason)).toBeOnTheScreen();
+  expect(screen.getByText('Packaging')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Stop chain')).toBeEnabled();
+  expect(link.request).not.toHaveBeenCalled();
+});
+
+test('worker launch reviews exact stages and route again after a revision; queue is a separate choice', async () => {
+  const { phone, link } = await mount(workspace);
+  const control = jest.spyOn(phone, 'act').mockResolvedValue(true);
+  await visit('Workers');
+  await press('New worker');
+  const review = () => screen.getByLabelText('Review launch');
+  expect(review()).toBeDisabled();
+  await fireEvent.changeText(screen.getByLabelText('Stage 1'), '🍏'.repeat(4001));
+  expect(review()).toBeDisabled();
+  await fireEvent.changeText(screen.getByLabelText('Stage 1'), '🍏'.repeat(4000));
+  expect(review()).toBeEnabled();
+  await fireEvent.changeText(screen.getByLabelText('Stage 1'), 'Inspect');
+  await press('Add stage');
+  expect(review()).toBeDisabled();
+  await fireEvent.changeText(screen.getByLabelText('Stage 2'), 'Fix');
+  await press('Review launch');
+  for (const text of ['Inspect', 'Fix', 'First', 'Test model', 'Test provider', /model charges/, /commands/]) {
+    expect(screen.getByText(text)).toBeOnTheScreen();
+  }
+  const held = screen.getByLabelText('Confirm start');
+  const chat = { ...workspace.chat, version: 9, model: 'Different' };
+  link.request.mockResolvedValueOnce({ ...workspace, chat });
+  await act(async () => phone.poll());
+  expect(held).not.toBeOnTheScreen();
+  expect(screen.queryByLabelText('Confirm start')).toBeNull();
+  expect(screen.getByLabelText('Stage 2').props.value).toBe('Fix');
+  await press('Review launch');
+  expect(screen.getByText('Different')).toBeOnTheScreen();
+  expect(control).not.toHaveBeenCalled();
+  await press('Confirm start');
+  expect(control.mock.calls).toEqual([['workerStart', chat, ['Inspect', 'Fix']]]);
+  await press('New worker');
+  await press('Project queue');
+  await press('Review launch');
+  expect(screen.getByText(/queue.mjs/)).toBeOnTheScreen();
+  expect(control).toHaveBeenCalledTimes(1);
+  await press('Confirm start');
+  expect(control.mock.calls[1]).toEqual(['workerQueue', chat]);
+});
+
 test('Workers only controls the chosen run and resets confirmation on a changed revision', async () => {
   const run = { id: 'a'.repeat(32), status: 'running', done: 1, count: 4, phase: 'Checking the build',
     revision: 5, canStop: true, canPause: true, canResume: false };

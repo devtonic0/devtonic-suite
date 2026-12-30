@@ -133,29 +133,36 @@ export default function Config() {
   const [data, change] = useState(null);
   const [error, setError] = useState('');
   const [query, search] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const saving = submitting || !!writing?.effort;
   const dirty = data !== saved;
-  const locked = routeLocked(state, writing);
+  const revision = state.config?.revision;
+  const stale = !!saved && saved.revision !== revision;
+  const needsRefresh = !dirty && (!saved || stale);
+  const locked = stale || routeLocked(state, writing);
   useEffect(() => {
+    // The composer also writes Config. Refresh a clean panel, but never
+    // replace an edited snapshot or rebase its optimistic revision.
+    if (!needsRefresh) return;
     let current = true;
     Promise.all([call('config.schema'), call('config.read')]).then(([fields, initial]) => {
-      if (current) { setSchema(fields); change(initial); setSaved(initial); }
+      if (current) { setSchema(fields); change(initial); setSaved(initial); setError(''); }
     }, e => { if (current) setError(e.message); });
     return () => { current = false; };
-  }, [call]);
+  }, [call, revision, needsRefresh]);
   useEffect(() => { markDirty('config', dirty); }, [dirty, markDirty]);
   useEffect(() => { search(''); }, [page]);
   async function save(event) {
     event.preventDefault();
     if (!dirty || locked || saving) return;
-    setSaving(true); setError(''); markWriting('config', true);
+    setSubmitting(true); setError(''); markWriting('config', true);
     try {
       const next = await call('config.save', data);
       change(next); setSaved(next);
     } catch (e) { setError(e.message); }
-    finally { markWriting('config', false); setSaving(false); }
+    finally { markWriting('config', false); setSubmitting(false); }
   }
-  if (!data || !schema) return <div className="editor-start" role="status">{error || 'Loading Config…'}</div>;
+  if (needsRefresh) return <div className="editor-start" role="status">{error || 'Loading Config…'}</div>;
   function setValue(id, value) { change({ ...data, values: { ...data.values, [id]: value } }); }
   const portable = page === 'portable';
   const fields = Object.entries(portable ? schema.portable : schema.live).filter(([key]) =>
@@ -186,7 +193,9 @@ export default function Config() {
       </>}
     </div>
     {error && <p className="cfg-feedback" role="alert">{error}</p>}
-    {locked && !saving && <p className="cfg-feedback" role="status">Finish the turn, queue, review or file save to apply changes.</p>}
+    {locked && !saving && <p className="cfg-feedback" role="status">{stale
+      ? 'Config changed. Copy your edits before discarding to load the latest settings.'
+      : 'Finish the turn, queue, review or file save to apply changes.'}</p>}
     <footer>
       <button className="tb-btn" type="button" disabled={saving} onClick={async () => {
         if (await confirm('Reset Agent preferences, personalities, routing and CLI preset? Save Config to apply. Connections are not affected.'))

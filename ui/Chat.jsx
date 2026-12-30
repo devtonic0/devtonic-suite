@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight
 import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
 import WorkspaceSettings from './WorkspaceSettings.jsx';
-import { WorkerMessage, WorkerSummary } from './Workers.jsx';
+import { activeWorker, WorkerMessage, WorkerSummary } from './Workers.jsx';
 import { HistorySettings } from './History.jsx';
 import { AccessSettings } from './AccessSettings.jsx';
 import { accessLabel } from './access-state.mjs';
@@ -29,7 +29,7 @@ function useChatReady() {
   return validModel(chat.model) && connected(entries.find(entry => entry.id === chat.provider), setup);
 }
 
-function ProfileButton({ compact = false, disabled = false }) {
+function ProfileButton({ disabled = false }) {
   const { state, act, notify, writing } = useStudio();
   const { entries } = useCatalog();
   const [loading, setLoading] = useState(false);
@@ -44,10 +44,10 @@ function ProfileButton({ compact = false, disabled = false }) {
     }
     setLoading(false);
   }
-  return <button type="button" className={compact ? 'chat-router' : 'tb-btn'} aria-label="Use profile model"
+  return <button type="button" className="tb-btn" aria-label="Use profile model"
     title={chat.turn || chat.canRetry ? 'Start a new chat to use the profile model' : ready ? `Use ${setup.profile} · ${setup.model}` : 'Set up a profile model'}
     disabled={loading || disabled || routeLocked(state, writing) || !!chat.turn || chat.canRetry} onClick={load}>
-    {loading ? 'Loading…' : compact ? <><UserRound size={14} aria-hidden /><span>Profile model</span></> : 'Use profile model'}
+    {loading ? 'Loading…' : 'Use profile model'}
   </button>;
 }
 
@@ -219,8 +219,63 @@ function ModelPicker() {
       </div>
       <ModelSettings onApplied={close} />
     </div>}
-    <ProfileButton compact />
   </>;
+}
+
+const effortKey = 'agent.reasoning_effort';
+
+// Keep the schema and write guard above the keyed toolbar. The host advances
+// the chat version on Config saves, which retires the old controls.
+function useReasoningEffort(sending) {
+  const { state, call, dirty, writing, markWriting, notify } = useStudio();
+  const { config, workers } = state;
+  const { effort: saving, ...otherWrites } = writing || {};
+  const [choices, setChoices] = useState([]);
+  const pending = useRef(false);
+  const available = !!config?.revision && !config.error;
+  useEffect(() => {
+    if (!available) return;
+    let live = true;
+    call('config.schema').then(schema => {
+      const options = schema?.live?.[effortKey];
+      if (live && Array.isArray(options) && options.every(v => typeof v === 'string')) setChoices(options);
+    }, error => { if (live) notify(error.message); });
+    return () => { live = false; };
+  }, [call, available, notify]);
+  const value = config?.[effortKey];
+  const reason = !available || !choices.includes(value) ? 'Reasoning effort unavailable. Check Config.'
+    : dirty?.config ? 'Save or discard your Config changes first.'
+    : activeWorker(workers?.runs?.[0]) ? 'Finish the worker chain before changing reasoning effort.'
+    : sending || routeLocked(state, otherWrites) ? 'Finish the turn, queue, review or save first.' : '';
+  const revision = reason ? null : config.revision;
+  const current = useRef(null);
+  useLayoutEffect(() => {
+    current.current = revision;
+    return () => { current.current = null; };
+  }, [revision]);
+  async function change(next) {
+    if (!revision || saving || pending.current || value === next || !choices.includes(next)) return;
+    pending.current = true;
+    markWriting('effort', true);
+    try {
+      const saved = await call('config.read');
+      if (current.current !== revision || saved.revision !== revision || saved.values[effortKey] !== value) {
+        return notify('Config or workspace changed. Check the current reasoning effort and try again.');
+      }
+      const result = await call('config.save', { ...saved, values: { ...saved.values, [effortKey]: next } });
+      if (result?.values?.[effortKey] !== next) return notify('Could not confirm reasoning effort. Check Config.');
+      notify(`Profile reasoning effort: ${next || 'Default'}.`);
+    } catch (error) { notify(error.message); }
+    finally { pending.current = false; markWriting('effort', false); }
+  }
+  const title = saving ? 'Saving reasoning effort…' : reason || 'Reasoning effort for this profile, where supported by the model';
+  return <label className="effort-picker" title={title}>
+    <span>Effort</span>
+    <select className="chat-effort" aria-label="Reasoning effort" title={title} value={value ?? ''} disabled={!revision || !!saving}
+      onChange={event => change(event.target.value)}>
+      {choices.map(option => <option key={option} value={option}>{option || 'Default'}</option>)}
+    </select>
+  </label>;
 }
 
 // Local webviews do not all expose the asynchronous Clipboard API on file pages.
@@ -469,7 +524,7 @@ function ChatAccess({ disabled }) {
       onClick={() => act('chat.access', { ...scope(chat), enabled: !enabled })}>
       {full ? <ShieldAlert size={14} aria-hidden /> : <ShieldCheck size={14} aria-hidden />}{mode}
     </button>
-    {phone ? <span role="status">Phone turn · chat only</span>
+    {phone ? <span role="status">{chat.remoteWork ? 'Phone turn · project work' : 'Phone turn · chat only'}</span>
       : full ? <span>Tools run without asking</span>
       : access?.full ? <span>Full access off here</span>
       : enabled && !!access?.count && <span>Matches auto-approved</span>}
@@ -680,7 +735,7 @@ function useDrafts() {
 }
 
 export default function Chat() {
-  const { state, act, open, notify, markDirty, setConfigPage } = useStudio();
+  const { state, act, open, notify, markDirty, setConfigPage, writing } = useStudio();
   const { project, review, chat, config } = state;
   const { input, edit, drafts, saver } = useDrafts();
   const auto = config?.routes?.[chat.provider]?.enabled;
@@ -709,7 +764,8 @@ export default function Chat() {
   const inFlight = useRef(false);
   const [sending, setSending] = useState(false);
   const ready = useChatReady();
-  const canSubmit = !sending && !chat.missing && !review.locked && !!project && ready && !!input.trim();
+  const effort = useReasoningEffort(sending);
+  const canSubmit = !sending && !writing?.effort && !writing?.config && !chat.missing && !review.locked && !!project && ready && !!input.trim();
   const queued = chat.busy || !!chat.pending.length;
   useEffect(() => {
     const focus = () => composer.current?.focus();
@@ -787,6 +843,7 @@ export default function Chat() {
         onChange={e => edit(e.target.value)} onKeyDown={keyDown} />
       <div key={`tools-${actionKey}`} className="compose-tools">
         <ModelPicker />
+        {effort}
         <button type="button" className={`chat-router auto-mode${auto ? ' enabled' : ''}`} aria-label="Configure Auto routing"
           title={auto ? 'Auto routing enabled · Edit tiers' : 'Configure automatic model switching'}
           onClick={() => { setConfigPage('auto'); open('config'); }}>Auto{auto && ' on'}</button>

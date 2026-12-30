@@ -1,4 +1,5 @@
 """Only temporary Suite profiles, no external scripts, accounts or network."""
+from contextlib import contextmanager, nullcontext
 import json
 from io import BytesIO
 import os
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from devtonic_suite import home, studio, workspace_store
+from devtonic_suite.phone_actions import PhoneActions
 from devtonic_suite.project import Project, ProjectError
 from devtonic_suite.studio_chat import ChatController
 
@@ -349,6 +351,9 @@ class WorkerTests(unittest.TestCase):
                 app.chains.start(app, self.steps, plan=ws.plan)
             app.chains.confirm.assert_not_called()
             ws.phone_turn = False
+            with self.assertRaises(ProjectError):
+                app.chains.start(app, self.steps, plan=ws.plan, phone_admission=nullcontext())
+            app.chains.confirm.assert_not_called()
             with self.assertRaisesRegex(ProjectError, 'declined'):
                 app.chains.start(app, self.steps, plan=ws.plan)
             self.assertIn('custom · actual', app.chains.confirm.call_args.args[0])
@@ -501,9 +506,170 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual((row['status'], prompts, row['results']), ('stopped', [], []))
         self.assertEqual(commands, ['node scripts/chain/queue.mjs --list'])
 
+    @staticmethod
+    def phone_scope(view, **args):
+        return dict(id=view['chat']['id'], version=view['chat']['version'], **args)
+
+    def test_reviewed_phone_starts_reserve_once_without_a_second_desktop_decision(self):
+        app = self.desk(allow=False)
+        channel = PhoneActions(app, controls=True, work=True)
+        view = channel.call('state', {})
+        store = app.chains.store
+        for steps in (['First'], self.steps, ['Stage'] * 32, None):
+            name = 'workerQueue' if steps is None else 'workerStart'
+            args = self.phone_scope(view, **({} if steps is None else {'steps': steps}))
+            self.assertEqual(view['work'], dict(canPrompt=True, promptReason='', canStart=True, startReason=''))
+            with self.subTest(count=len(steps or [])):
+                events = []
+
+                @contextmanager
+                def admit():
+                    events.append('enter')
+                    try:
+                        yield
+                    finally:
+                        events.append('exit')
+
+                reserve = store.reserve
+                def reserving(*args, **kwargs):
+                    events.append('reserve')
+                    return reserve(*args, **kwargs)
+
+                def spawn(*args, revision):
+                    events.append('spawn')
+                    self.launches.append((args, revision))
+
+                app.chains.spawn.side_effect = spawn
+                with patch.object(store, 'reserve', reserving):
+                    launched = channel.call(name, args, admission=admit())
+                self.assertEqual(events, ['enter', 'reserve', 'spawn', 'exit'])
+                worker = launched['workers'][0]
+                run = worker['id']
+                self.assertEqual(self.launches[-1], ((store, run, 'custom', 'demo', steps), home.revision()))
+                self.assertEqual(store.rows()[0]['labels'], steps or ['Read the project queue'])
+                self.assertEqual(app.chat.pending_workers(), [run])
+                self.assertFalse(launched['work']['canStart'])
+                self.assertTrue(launched['work']['startReason'])
+                self.assertTrue(worker['canStop'])
+                self.assertNotIn('Inspect the test', str(launched))
+                self.assertFalse(app.chat.workspace.busy)
+                with self.assertRaises(ValueError):
+                    channel.call('workerQueue', self.phone_scope(launched), admission=nullcontext())
+                view = channel.call('workerStop', self.phone_scope(launched, run=run), admission=nullcontext())
+                self.assertEqual(view['workers'][0]['status'], 'stopped')
+                self.assertFalse(app.chat.pending_workers())
+                with self.assertRaises(ValueError):
+                    channel.call(name, args, admission=nullcontext())
+        app.chains.confirm.assert_not_called()
+        self.assertEqual(len(self.launches), 4)
+
+    def test_phone_stop_reaches_running_worker_and_prevents_the_next_stage(self):
+        from devtonic_suite.worker_runner import execute
+        from devtonic_suite.workspace import Workspace
+        app = self.desk(allow=False)
+        channel = PhoneActions(app, controls=True, work=True)
+        args = self.phone_scope(channel.call('state', {}), steps=self.steps)
+        view = channel.call('workerStart', args, admission=nullcontext())
+        (_, run, provider, model, steps), _ = self.launches[0]
+        session, started, cancelled = Mock(), Event(), Event()
+        def answer(text):
+            started.set()
+            cancelled.wait(4)
+            return 'STATUS: DONE\nToo late'
+        session.ask.side_effect = answer
+        session.cancel.side_effect = cancelled.set
+        thread = Thread(target=execute, args=(self.journal(), run, steps, Mock(return_value=False)),
+                        kwargs=dict(route=[provider, model], workspace=lambda: Workspace(lambda **_: session)))
+        thread.start()
+        try:
+            self.assertTrue(started.wait(2))
+            app.chains.poll(app, force=True)
+            channel.call('workerStop', self.phone_scope(view, run=run), admission=nullcontext())
+            self.assertTrue(cancelled.wait(2))
+        finally:
+            cancelled.set()
+            thread.join(4)
+        self.assertFalse(thread.is_alive())
+        session.ask.assert_called_once()
+        session.cancel.assert_called_once()
+        row, = self.journal().rows()
+        self.assertEqual((row['status'], row['results']), ('stopped', []))
+        app.chains.confirm.assert_not_called()
+
+    def test_phone_start_cannot_bypass_scope_route_project_or_stage_guards(self):
+        app = self.desk()
+        channel = PhoneActions(app, controls=True, work=True)
+        scope = self.phone_scope(channel.call('state', {}))
+        for steps in (None, [], ['x'] * 33, [' '], [False], ['password=fixture'], ['x' * 4001], ['😀' * 4000] * 7):
+            with self.assertRaises(ValueError):
+                channel.call('workerStart', dict(scope, steps=steps), admission=nullcontext())
+        for key in ('steps', 'provider', 'model', 'confirmed', 'script'):
+            with self.assertRaises(ValueError):
+                channel.call('workerQueue', {**scope, key: True}, admission=nullcontext())
+        with self.assertRaises(ValueError):
+            channel.call('workerStart', dict(scope, steps=self.steps, window='ab' * 16), admission=nullcontext())
+        for controls, work in ((True, False), (False, True), (1, True), (True, 1)):
+            limited = PhoneActions(app, controls=controls, work=work)
+            view = limited.call('state', {})
+            self.assertNotIn('work', view)
+            for action, fields in (('workerStart', {'steps': self.steps}), ('workerQueue', {})):
+                with self.assertRaises(ValueError):
+                    limited.call(action, self.phone_scope(view, **fields), admission=nullcontext())
+        app.chat.handle('chat.new', {'id': app.chat.active})
+        with self.assertRaises(ValueError):
+            channel.call('workerQueue', scope, admission=nullcontext())
+        for access, model in ((False, 'demo'), (True, 'auto')):
+            app.chat.workspace.project_access = access
+            app.chat.handle('chat.route', dict(id=app.chat.active, provider='custom', model=model))
+            view = channel.call('state', {})
+            self.assertFalse(view['work']['canStart'])
+            self.assertTrue(view['work']['startReason'])
+            with self.assertRaises(ValueError):
+                channel.call('workerStart', self.phone_scope(view, steps=self.steps), admission=nullcontext())
+        self.assertEqual(self.journal().rows(), [])
+        app.chains.confirm.assert_not_called()
+        app.chains.spawn.assert_not_called()
+
+    def test_phone_grant_and_chat_revision_rechecked_after_worker_preflight(self):
+        app = self.desk()
+        channel = PhoneActions(app, controls=True, work=True)
+        for change in ('work', 'controls', 'chat'):
+            channel.work = channel.controls = True
+            args = self.phone_scope(channel.call('state', {}), steps=self.steps)
+
+            def change_scope(*args, **kwargs):
+                if change == 'chat':
+                    app.chat.handle('chat.new', {'id': app.chat.active})
+                else:
+                    setattr(channel, change, False)
+
+            with patch.object(app.chains, 'poll', change_scope), self.assertRaises(ValueError):
+                channel.call('workerStart', args, admission=nullcontext())
+        self.assertEqual(self.journal().rows(), [])
+        app.chains.spawn.assert_not_called()
+        app.chains.confirm.assert_not_called()
+
+    def test_unlink_during_worker_preflight_leaves_no_reservation_or_process(self):
+        from devtonic_suite.phone_link import PhoneLink
+        app = self.desk()
+        channel = PhoneActions(app, controls=True, work=True)
+        link = PhoneLink('wss://example.test', bool, dict)
+        link._status = 'linked'
+        args = self.phone_scope(channel.call('state', {}))
+        checked = []
+        def preflight(*args, **kwargs):
+            checked.append(True)
+            self.assertFalse(link._lock.locked())
+            link.close(unlink=True)
+        with patch.object(app.chains, 'poll', preflight), self.assertRaises(ValueError):
+            channel.call('workerQueue', args, admission=link.admission(lambda: True))
+        self.assertTrue(checked)
+        self.assertEqual(link.status(), 'closed')
+        self.assertEqual(self.journal().rows(), [])
+        app.chains.spawn.assert_not_called()
+        app.chains.confirm.assert_not_called()
+
     def test_paired_phone_controls_only_the_displayed_run_not_the_chat_or_next_chain(self):
-        from contextlib import nullcontext
-        from devtonic_suite.phone_actions import PhoneActions
         app = self.desk()
         store = self.journal()
         run = self.create(store)
@@ -737,7 +903,6 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.journal().rows(), [])
 
     def test_chain_result_follows_origin_across_new_chat_and_restart_not_phone_or_history(self):
-        from devtonic_suite.phone_actions import PhoneActions
         app = self.desk()
         origin = app.chat.active
         run = self.start(app)

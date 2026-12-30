@@ -2,7 +2,11 @@
 
 **Mobile companion** remembers a phone across app and desktop restarts. Update both devices and pair once in a saved workspace. Reopen that window to reconnect; use **Settings → Mobile companion → Unlink phone** to revoke access. Keep the same relay address. If hosting the app, deploy the latest commit and compare **Phone build** on the relay page and in the companion’s Settings.
 
-In the phone menu, **Workers** lets you pause, resume or stop a chain you approved on the computer. **Tasks** shows the current checklist and saved project progress. **Stop turn** in Chat cancels only the reply. If your existing link predates worker controls, copy unsent drafts, unlink and pair again to grant access. Starting chains and approving tools still require the computer.
+**Already linked?** Copy unsent phone drafts, unlink and pair once more to add permissions. While comparing codes on the computer, choose **Share open workspaces** to switch between open saved windows in this profile, and **Allow project work** for one-off project prompts and worker launches. Both are optional. Keep the linked window open. Project work follows desktop permissions, including Full access, and can incur charges. Approve tools only on the computer.
+
+In the phone menu, open **Workers → New worker**. Enter one prompt, add stages for a chain or choose a trusted project queue. Review and confirm on the phone. **Workers** also lists recent runs and lets you pause, resume or stop a chain. **Stop turn** in Chat cancels just the reply. **Tasks** shows the current checklist and saved project progress.
+
+Desktop Chat now has a profile-wide **Effort** picker for models that support reasoning. The sidebar starts with **Workspace** expanded and **Google** and **Project** collapsed. Toggle any heading to remember a different layout.
 
 **Ask first** lets a project chat request access as it works. Review what you share, file diffs, commands and output in Suite’s review panel. Only run commands in trusted projects: they run as your OS user. Choose **Chat only** to disable project tools.
 

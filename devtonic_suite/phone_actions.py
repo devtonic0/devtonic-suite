@@ -1,16 +1,19 @@
 """Small, explicit projection of a single Studio. Called only by its serialized worker."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
 
 from . import home
 from .phone_link import WORKER_CONTROLS, _valid_action
+from .profile import public_route
 from .project import ProjectError, check_private_text
 from .studio_insights import InsightsController
 from .worker_store import ACTIVE
 
 
 _CHANGED = 'Desktop changed. Refresh and try again.'
+_WORK = ('work', 'workerStart', 'workerQueue')
 
 
 def _text(value, limit):
@@ -85,12 +88,13 @@ def _workers(chains):
 
 
 class PhoneActions:
-    def __init__(self, studio, *, controls=False):
+    def __init__(self, studio, *, controls=False, work=False):
         self.studio = studio
         self.epoch = studio.epoch
         self.project = studio.project
         self.profile = home.active_home()
         self.controls = controls
+        self.work = work is True
         self._worker = None
         self._scope = None
 
@@ -121,6 +125,37 @@ class PhoneActions:
                 return 'Check the model connection in Suite on the computer.'
         return ''
 
+    @property
+    def _work_enabled(self):
+        return self.controls is True and self.work is True
+
+    def _work_state(self, chat, reason):
+        ws = self.studio.chat.workspace
+        if not reason and (chat['projectTools'] is not True or not ws.approve or ws.project is not self.project):
+            reason = 'Choose a project-enabled chat or turn on project tools on the computer.'
+        if not reason and not public_route(chat['provider'], chat['model']):
+            reason = 'Check the provider and model on the computer.'
+        start = reason
+        chains = self.studio.chains
+        if not start:
+            if not chains or not chains.store or chains.state['error']:
+                start = 'Workers unavailable. Check Workers on the computer.'
+            elif 'auto' in (chat['provider'].casefold(), chat['model'].casefold()):
+                start = 'Choose a specific provider and model on the computer to start workers.'
+            elif chains.state['runs'] and chains.state['runs'][0]['status'] in ACTIVE:
+                start = 'Wait for the active chain to finish or stop it in Workers.'
+        return dict(canPrompt=not reason, canStart=not start,
+                    promptReason=_text(reason, 160), startReason=_text(start, 160))
+
+    @contextmanager
+    def _admit_work(self, admission, scope):
+        # Preflight can outlast either the link or the selected conversation.
+        with admission:
+            if not self._work_enabled:
+                raise ValueError(_CHANGED)
+            self.studio.chat.check_scope(*scope)
+            yield
+
     def _state(self):
         studio = self.studio
         chat = studio.chat.state()
@@ -145,12 +180,17 @@ class PhoneActions:
             workers = _workers(studio.chains)
             self._worker = workers[0].copy() if workers else None
             data.update(workers=workers, tasks=_tasks(self.project))
+            if self._work_enabled:
+                data['work'] = self._work_state(chat, reason)
         return data
 
     @staticmethod
     def restrict_for_project_decision(data):
         """Limit only this outgoing snapshot, not the underlying chat or run."""
-        data['chat'].update(canSend=False, sendReason='Answer the project approval prompt on the computer before sending.')
+        reason = 'Answer the project approval prompt on the computer before sending.'
+        data['chat'].update(canSend=False, sendReason=reason)
+        if 'work' in data:
+            data['work'].update(canPrompt=False, canStart=False, promptReason=reason, startReason=reason)
         for worker in data.get('workers') or ():
             worker['canResume'] = False
 
@@ -166,7 +206,8 @@ class PhoneActions:
             self.studio.chains.control(self.studio, row['id'], action, args.get('revision'))
 
     def call(self, name, args, *, admission=None):
-        if (not _valid_action(name, args) or name == 'unlink' or name != 'state' and admission is None):
+        if (not _valid_action(name, args) or 'window' in args or name == 'unlink'
+                or (name != 'state' and admission is None) or (name in _WORK and not self._work_enabled)):
             raise ValueError('Unsupported phone request.')
         try:
             self._check()
@@ -176,8 +217,15 @@ class PhoneActions:
                 if name in WORKER_CONTROLS:
                     self._control(name, args, admission)
                 else:
-                    if name == 'send' and self._send_reason(self.studio.chat.state()):
-                        raise ValueError('Finish work or set up the chat on the computer first.')
+                    if name == 'send' or name in _WORK:
+                        chat = self.studio.chat.state()
+                        reason = self._send_reason(chat)
+                        if name in _WORK:
+                            work = self._work_state(chat, reason)
+                            reason = work['promptReason' if name == 'work' else 'startReason']
+                            admission = self._admit_work(admission, self._scope)
+                        if reason:
+                            raise ValueError(_CHANGED)
                     self.studio.phone_action(name, dict(args, version=self._scope[1]), admission)
             value = self._state()
             self._check()

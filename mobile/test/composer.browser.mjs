@@ -24,10 +24,17 @@ test.before(async () => {
         queue: 0, chats, messages: id === 1 ? [...messages] : [], model: 'Fixture', ...window.changes?.chat,
       } });
       window.requests = [];
+      window.payloads = [];
       const phone = window.phone = createSession({
         close() {}, resume: async () => snapshot(),
         request: async (name, args) => {
           window.requests.push(name);
+          window.payloads.push(args);
+          if (name === 'state' && args?.window && window.changes.windows) {
+            const row = window.changes.windows.find(item => item.id === args.window);
+            if (window.holdSwitch) await new Promise(resolve => { window.release = resolve; });
+            window.changes = { ...window.changes, project: row.project, slot: row.slot, window: row.id };
+          }
           if (name === 'select') id = args.target;
           if (name === 'new') {
             id = chats.length + 1;
@@ -51,7 +58,7 @@ test.before(async () => {
 });
 test.after(() => browser?.close());
 
-async function workspace(t, { busy = false, width = 390, height = 844, reducedMotion = 'reduce' } = {}) {
+async function workspace(t, { busy = false, width = 390, height = 844, reducedMotion = 'reduce', changes } = {}) {
   const page = await browser.newPage({ offline: true, isMobile: true, hasTouch: true, viewport: { width, height }, reducedMotion });
   const errors = [], network = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -64,7 +71,7 @@ async function workspace(t, { busy = false, width = 390, height = 844, reducedMo
   page.setDefaultTimeout(5000);
   await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><div id="root"></div>');
   await page.addStyleTag({ path: fileURLToPath(new URL('../web/phone.css', import.meta.url)) });
-  await page.evaluate(value => { window.busy = value; }, busy);
+  await page.evaluate(values => Object.assign(window, values) && null, { busy, changes });
   await page.addScriptTag({ content: script });
   await page.getByRole('log').waitFor();
   return page;
@@ -209,6 +216,118 @@ test('all destinations fit a narrow phone; history, new chat and per-chat drafts
   await button(page, 'Journal 28').tap();
   assert.equal(await input.inputValue(), 'Another draft');
   assert.deepEqual(await requests(page), ['select', 'new', 'select', 'select']);
+});
+
+const windows = [1, 2].map(slot => ({ project: 'Field Notes', slot, id: String(slot).repeat(32) }));
+const live = { windows, window: windows[1].id, workers: [], chat: { provider: 'Test provider' },
+  work: { canPrompt: true, canStart: true, promptReason: '', startReason: '' } };
+
+test('live windows switch only by choice, isolate drafts, and reset one-turn project work', async t => {
+  const page = await workspace(t, { width: 320, height: 568, changes: live });
+  const input = page.getByRole('textbox'), mode = button(page, 'Project work');
+  assert.equal(await mode.count(), 1);
+  await input.fill('A draft');
+  await mode.tap();
+  assert.equal(await button(page, 'Send message').count(), 0);
+  await page.getByText(/desktop permissions/i).waitFor();
+  await button(page, 'Open navigation').tap();
+  assert.ok(await button(page, 'Field Notes · Window 2').isDisabled());
+  assert.deepEqual(await requests(page), []);
+  await page.evaluate(() => { window.holdSwitch = true; });
+  const first = button(page, 'Field Notes · Window 1');
+  await first.tap();
+  await page.waitForFunction(() => !!window.release);
+  assert.ok(await first.isDisabled());
+  await page.evaluate(() => { window.holdSwitch = false; window.release(); });
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.match(await page.locator('.topbar').innerText(), /Window 1/);
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await button(page, 'Chat only').getAttribute('aria-pressed'), 'true');
+  await input.fill('Run tests');
+  const send = button(page, 'Send message');
+  await send.focus();
+  await page.keyboard.down('Space');
+  await mode.evaluate(el => el.click());
+  await page.keyboard.up('Space');
+  assert.deepEqual(await requests(page), ['state']);
+  await button(page, 'Send project prompt').tap();
+  assert.equal(await button(page, 'Chat only').getAttribute('aria-pressed'), 'true');
+  assert.equal(await input.inputValue(), '');
+  await navigate(page, 'Field Notes · Window 2');
+  assert.equal(await input.inputValue(), 'A draft');
+  await send.tap();
+  assert.deepEqual(await requests(page), ['state', 'work', 'state', 'send']);
+  assert.deepEqual(await page.evaluate(() => window.payloads), [
+    { window: windows[0].id }, { window: windows[0].id, id: 1, version: 2, text: 'Run tests' },
+    { window: windows[1].id }, { window: windows[1].id, id: 1, version: 2, text: 'A draft' },
+  ]);
+});
+
+test('worker launches require fresh review of stages, desktop target, costs and tools', async t => {
+  const page = await workspace(t, { width: 320, height: 568, changes: live });
+  await navigate(page, 'Workers');
+  const start = button(page, 'New worker'), review = button(page, 'Review launch'), confirm = button(page, 'Confirm start');
+  assert.equal(await start.count(), 1);
+  await start.tap();
+  const stage = n => page.getByRole('textbox', { name: `Stage ${n}`, exact: true });
+  assert.ok(await review.isDisabled());
+  await stage(1).fill('Inspect');
+  await button(page, 'Add stage').tap();
+  assert.ok(await review.isDisabled());
+  await stage(2).fill('Fix');
+  await review.tap();
+  for (const text of ['Inspect', 'Fix', 'Journal 1', 'Test provider', 'Fixture', /model charges/, /commands/]) {
+    assert.ok(await page.getByText(text, { exact: true }).isVisible());
+  }
+  assert.ok(await page.locator('.page').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await confirm.focus();
+  await page.keyboard.down('Space');
+  await poll(page, { ...live, chat: { ...live.chat, version: 3 } });
+  await confirm.waitFor({ state: 'detached' });
+  await page.keyboard.up('Space');
+  assert.equal(await stage(2).inputValue(), 'Fix');
+  await review.tap();
+  assert.deepEqual(await requests(page), ['state']);
+  await confirm.tap();
+  await start.tap();
+  await stage(1).fill('Check');
+  await review.tap();
+  await confirm.tap();
+  await start.tap();
+  await button(page, 'Project queue').tap();
+  await review.tap();
+  assert.ok(await page.getByText(/queue.mjs/).isVisible());
+  assert.deepEqual(await requests(page), ['state', 'workerStart', 'workerStart']);
+  await confirm.tap();
+  const base = { window: live.window, id: 1, version: 3 };
+  assert.deepEqual(await requests(page), ['state', 'workerStart', 'workerStart', 'workerQueue']);
+  assert.deepEqual(await page.evaluate(() => window.payloads.slice(1)), [
+    { ...base, steps: ['Inspect', 'Fix'] }, { ...base, steps: ['Check'] }, base,
+  ]);
+});
+
+test('worker stage limits count Unicode characters and aggregate UTF-8 bytes', async t => {
+  const page = await workspace(t, { changes: live });
+  await navigate(page, 'Workers');
+  const start = button(page, 'New worker'), review = button(page, 'Review launch'), add = button(page, 'Add stage');
+  assert.equal(await start.count(), 1);
+  await start.tap();
+  const stage = n => page.getByRole('textbox', { name: `Stage ${n}`, exact: true });
+  await stage(1).fill('🍏'.repeat(4001));
+  assert.ok(await review.isDisabled());
+  for (let i = 1; i <= 6; i++) {
+    await stage(i).fill('🍏'.repeat(4000));
+    await add.tap();
+  }
+  await stage(7).fill('🍏'.repeat(1000));
+  assert.ok(await review.isEnabled());
+  await stage(7).fill('🍏'.repeat(1001));
+  assert.ok(await review.isDisabled());
+  await button(page, 'Remove stage 7').tap();
+  assert.ok(await review.isEnabled());
+  for (let i = 7; i <= 32; i++) await add.click();
+  assert.ok(await add.isDisabled());
+  assert.deepEqual(await requests(page), []);
 });
 
 test('Workers controls target the displayed run and discard held or stale confirmations', async t => {

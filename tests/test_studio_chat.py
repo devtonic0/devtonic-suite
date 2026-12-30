@@ -121,6 +121,13 @@ class StudioChatTests(unittest.TestCase):
             self.chat.handle('chat.send', args)
         self.factory.assert_not_called()
 
+    def test_renderer_cannot_turn_a_send_into_phone_work(self):
+        self.assertIs(self.chat.state()['remoteWork'], False)
+        for field in ('phone_work', 'remoteWork', 'work', 'phone_admission'):
+            with self.subTest(field=field), self.assertRaises(ProjectError):
+                self.send('unauthorized', **{field: True})
+        self.factory.assert_not_called()
+
     def test_actions_cannot_smuggle_in_files_drafts_or_an_alternate_profile(self):
         with patch.object(profile, 'config_path') as config:
             with self.assertRaises(ProjectError):

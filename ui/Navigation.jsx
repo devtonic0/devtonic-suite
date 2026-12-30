@@ -26,8 +26,12 @@ export function PanelLabel({ id, label }) {
 
 function SidebarGroup({ name, children }) {
   const key = `collapsed.${name}`;
-  const [collapsed, setCollapsed] = useState(() => preference(key) === '1');
-  if (name !== 'Google' && name !== 'Project') return <section><h2>{name}</h2>{children}</section>;
+  const [collapsed, setCollapsed] = useState(() => {
+    const saved = preference(key);
+    if (saved === '0' || saved === '1') return saved === '1';
+    return name === 'Google' || name === 'Project';
+  });
+  if (name === 'Account') return <section><h2>{name}</h2>{children}</section>;
   const id = `sidebar-${name}`;
   function toggle() {
     preference(key, collapsed ? '0' : '1');

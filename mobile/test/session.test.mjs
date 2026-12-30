@@ -13,6 +13,238 @@ function setup(overrides = {}) {
   return { phone: createSession(link), calls, link };
 }
 
+// Two indistinguishable display labels, chat IDs and revisions, but different destinations.
+const a = { id: 'a'.repeat(32), project: 'Project', slot: 1 };
+const b = { ...a, id: 'b'.repeat(32) };
+const work = { canPrompt: true, canStart: true, promptReason: '', startReason: '' };
+const routed = (window = a.id, windows = [a, b]) => ({ ...snapshot(), window, windows, work });
+function windows() {
+  const calls = [];
+  return { ...setup({ resume: async () => routed(), async request(name, args) {
+    calls.push([name, args]);
+    return routed(args.window);
+  } }), calls };
+}
+
+test('window switching only reads; polls and writes use that ID, never the identical label or chat', async () => {
+  const { phone, calls } = windows();
+  await phone.resume();
+  const first = phone.read().data.chat;
+  phone.edit(first, 'A only');
+  phone.edit(first, 'x'.repeat(8001));
+  assert.equal(await phone.switchWindow({ ...b, id: 'c'.repeat(32) }), false);
+  assert.equal(await phone.switchWindow(b), true);
+  assert.equal(phone.read().draft, '');
+  assert.equal(phone.read().notice, '');
+  const second = phone.read().data.chat;
+  phone.edit(second, 'B only');
+  await phone.poll();
+  phone.edit(first, 'held edit');
+  assert.equal(phone.read().draft, 'B only');
+  for (const name of ['new', 'select', 'send', 'work', 'workerQueue']) {
+    assert.equal(await phone.act(name, first), false);
+  }
+  assert.equal(await phone.act('send', { ...second }), false, 'unbound copy');
+  assert.equal(await phone.act('send', second), true, 'same-window poll must not invalidate identical revision');
+  assert.equal(await phone.switchWindow(a), true);
+  assert.equal(phone.read().draft, 'A only');
+  assert.deepEqual(calls, [
+    ['state', { window: b.id }], ['state', { window: b.id }],
+    ['send', { id: 1, version: 4, window: b.id, text: 'B only' }], ['state', { window: a.id }],
+  ]);
+});
+
+test('window fallback during a poll cancels held actions and never transplants drafts or warnings', async () => {
+  for (const name of ['send', 'work', 'workerStart', 'workerQueue', 'new', 'select', 'stop', 'workerStop']) {
+    const worker = { id: 'e'.repeat(32), canStop: true };
+    const { phone, link, calls } = windows();
+    await phone.resume();
+    phone.edit(phone.read().data.chat, 'anchor');
+    await phone.switchWindow(b);
+    const { chat } = phone.read().data;
+    chat.canStop = true;
+    phone.read().data.workers = [worker];
+    phone.edit(chat, 'other');
+    const read = Promise.withResolvers();
+    link.request = (op, args) => { calls.push([op, args]); return read.promise; };
+    const poll = phone.poll();
+    const target = { workerStart: ['check'], select: 2, workerStop: worker }[name];
+    const action = phone.act(name, chat, target);
+    const anchor = routed(a.id, [a]);
+    anchor.chat.canStop = true;
+    anchor.workers = [worker];
+    read.resolve(anchor);
+    await poll;
+    assert.equal(await action, false);
+    assert.equal(phone.read().data.window, a.id);
+    assert.equal(phone.read().draft, 'anchor');
+    assert.match(phone.read().notice, /window.*closed|no longer|workspace.*changed/i);
+    assert.ok(!phone.read().action);
+    assert.deepEqual(calls, [['state', { window: b.id }], ['state', { window: b.id }]]);
+  }
+});
+
+test('window switching checks fresh membership, a mismatched reply, overlap and late completion', async () => {
+  const { phone, link, calls } = windows();
+  await phone.resume();
+  phone.edit(phone.read().data.chat, 'anchor');
+  const poll = phone.poll();
+  const switching = phone.switchWindow(b);
+  assert.equal(await phone.switchWindow(b), false);
+  await poll;
+  assert.equal(await switching, true);
+  assert.deepEqual(calls, [['state', { window: a.id }], ['state', { window: b.id }]]);
+  link.request = async () => routed(b.id, [b]);
+  assert.equal(await phone.switchWindow(a), false);
+  assert.equal(phone.read().data.window, b.id);
+  assert.ok(phone.read().notice);
+  link.request = async () => routed(b.id);
+  await phone.poll();
+  const reply = Promise.withResolvers();
+  link.request = () => reply.promise;
+  const late = phone.switchWindow(a);
+  assert.equal(await phone.act('new', phone.read().data.chat), false);
+  phone.pause();
+  reply.resolve(routed());
+  assert.equal(await late, false);
+  assert.deepEqual(phone.read(), { status: 'paused' });
+});
+
+test('window reconnect restores only the selected live ID without exposing the anchor in between', async () => {
+  const { phone, link, calls } = windows();
+  await phone.resume();
+  phone.edit(phone.read().data.chat, 'private anchor');
+  await phone.switchWindow(b);
+  phone.edit(phone.read().data.chat, 'private other');
+  phone.pause();
+  const shown = [];
+  const off = phone.subscribe(() => { if (phone.read().data) shown.push(phone.read().data.window); });
+  await phone.resume();
+  off();
+  assert.deepEqual(shown, [b.id]);
+  assert.equal(phone.read().draft, 'private other');
+  phone.pause();
+  link.resume = async () => routed(a.id, [a]);
+  await phone.resume();
+  assert.equal(phone.read().draft, 'private anchor');
+  assert.match(phone.read().notice, /closed|no longer/i);
+  assert.deepEqual(calls, [['state', { window: b.id }], ['state', { window: b.id }]]);
+});
+
+test('window mismatch on a write is not success, never clears the draft or adopts the other window', async () => {
+  const { phone, link } = windows();
+  await phone.resume();
+  const { chat } = phone.read().data;
+  phone.edit(chat, 'only here');
+  link.request = async () => routed(b.id);
+  assert.equal(await phone.act('send', chat), false);
+  assert.equal(phone.read().data.window, a.id);
+  assert.equal(phone.read().draft, 'only here');
+  assert.match(phone.read().notice, /unconfirmed/i);
+});
+
+test('project work is opt-in, takes the chat draft; launches copy explicit steps only and never take the draft', async () => {
+  for (const multi of [false, true]) {
+    const data = multi ? routed() : { ...snapshot(), work };
+    data.chat.canSend = false; // Chat-only and project work have independent capabilities.
+    const calls = [];
+    const { phone } = setup({ resume: async () => data,
+      async request(name, args) { calls.push([name, args]); return data; } });
+    await phone.resume();
+    const { chat } = phone.read().data;
+    const base = { id: 1, version: 4, ...(multi ? { window: a.id } : {}) };
+    const steps = ['Check', 'Report'];
+    phone.edit(chat, '  change this  ');
+    assert.equal(await phone.act('workerStart', chat, steps), true);
+    assert.equal(await phone.act('workerQueue', chat), true);
+    assert.equal(phone.read().draft, '  change this  ');
+    assert.equal(await phone.act('send', chat), false);
+    assert.equal(await phone.act('work', chat), true);
+    assert.equal(phone.read().draft, '');
+    assert.deepEqual(calls, [['workerStart', { ...base, steps }], ['workerQueue', base],
+      ['work', { ...base, text: 'change this' }]]);
+  }
+});
+
+test('project work refuses invalid stages, lost permissions, busy chats and queued prompts before dispatch', async () => {
+  const data = { ...snapshot(), work };
+  const { phone, calls, link } = setup({ resume: async () => data });
+  await phone.resume();
+  phone.edit(data.chat, 'keep');
+  link.request = async op => { calls.push(op); return data; };
+  assert.equal(await phone.act('workerStart', data.chat, ['check']), true);
+  assert.deepEqual(calls.splice(0), ['workerStart']);
+  for (const bad of [undefined, [], [' '], ['\0'], [1], ['x'.repeat(4001)], Array(33).fill('x'),
+    Array(7).fill('🍏'.repeat(4000))]) assert.equal(await phone.act('workerStart', data.chat, bad), false);
+  assert.equal(await phone.act('workerQueue', data.chat, ['not a queue']), false);
+  for (const name of ['work', 'workerStart', 'workerQueue']) {
+    for (const disabled of [{ ...data, work: undefined }, { ...data, work: { ...work, canPrompt: false, canStart: false } },
+      { ...data, chat: { ...data.chat, busy: true } }, { ...data, chat: { ...data.chat, queue: 2 } }]) {
+      link.request = async op => { calls.push(op); return op === 'state' ? disabled : data; };
+      const polling = phone.poll();
+      const pending = phone.act(name, data.chat, name === 'workerStart' ? ['check'] : undefined);
+      await polling;
+      assert.equal(await pending, false);
+      assert.equal(await phone.act(name, data.chat, name === 'workerStart' ? ['check'] : undefined), false);
+      assert.ok(!phone.read().action);
+      assert.equal(phone.read().draft, 'keep');
+      assert.deepEqual(calls.splice(0), ['state']);
+      await phone.resume();
+    }
+  }
+});
+
+test('project work pins the reviewed stages while an earlier poll completes', async () => {
+  const { phone, calls } = windows();
+  await phone.resume();
+  const stages = ['original'];
+  const polling = phone.poll();
+  const launched = phone.act('workerStart', phone.read().data.chat, stages);
+  stages[0] = 'replacement';
+  await polling;
+  assert.equal(await launched, true);
+  assert.deepEqual(calls.at(-1), ['workerStart', { id: 1, version: 4, window: a.id, steps: ['original'] }]);
+});
+
+test('project work warns only in the originating window, never replays and forgets drafts on revocation', async () => {
+  for (const name of ['work', 'workerStart', 'workerQueue']) {
+    let changed;
+    const calls = [];
+    const { phone } = setup({ resume: async () => routed(), onChanged(fn) { changed = fn; },
+      async request(op, args) {
+        calls.push(op);
+        if (op !== 'state') throw Error('private');
+        return routed(args.window);
+      } });
+    await phone.resume();
+    await phone.switchWindow(b);
+    const { chat } = phone.read().data;
+    phone.edit(chat, 'keep this');
+    assert.equal(await phone.act(name, chat, name === 'workerStart' ? ['check'] : undefined), false);
+    assert.equal(phone.read().status, 'offline');
+    await phone.poll();
+    assert.equal(phone.read().data.window, b.id);
+    assert.equal(phone.read().draft, 'keep this');
+    const warning = phone.read().notice;
+    assert.match(warning, name === 'work' ? /unconfirmed.*conversation/i : /unconfirmed.*Workers.*starting again/i);
+    if (name !== 'work') assert.equal(await phone.act('workerQueue', phone.read().data.chat), false);
+    assert.equal(await phone.switchWindow(a), true);
+    assert.equal(phone.read().notice, '');
+    assert.equal(phone.read().draft, '');
+    assert.equal(await phone.switchWindow(b), true);
+    assert.equal(phone.read().notice, warning);
+    assert.deepEqual(calls, ['state', name, 'state', 'state', 'state']);
+    changed();
+    assert.equal(phone.hasDrafts(), false);
+    assert.equal(phone.read().data, undefined);
+    await phone.resume();
+    assert.equal(phone.read().data.window, a.id);
+    await phone.switchWindow(b);
+    assert.equal(phone.read().draft, '');
+    assert.equal(phone.read().notice, '');
+  }
+});
+
 function assertEditsKeepWarning(phone) {
   const { data: { chat }, draft, notice } = phone.read();
   phone.edit(chat, 'x'.repeat(8001));

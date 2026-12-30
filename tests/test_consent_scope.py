@@ -167,8 +167,9 @@ class ConsentScopeTests(unittest.TestCase):
                 with patch.object(h.permissions, method, side_effect=ProjectError('private details')):
                     for name in ('phone.pair', 'access.status', 'phone.unlink'):
                         phone = 'closed' if name == 'phone.unlink' else 'linked'
+                        scope = dict(work=False, windows=False) if phone == 'linked' else {}
                         self.assertEqual(self.request(name), dict(id=5, data=dict(
-                            full=False, count=None, phone=phone)))
+                            full=False, count=None, phone=phone, **scope)))
                     link.close.assert_called_once()
                 self.assertFalse(h.permissions.full_access(self.project))
                 self.assertFalse(h.permissions.allows(*self.scope, 'edit'))
@@ -182,7 +183,7 @@ class ConsentScopeTests(unittest.TestCase):
                 h.permissions.set_full_access(self.project, True)
                 with patch.object(h.permissions, method, return_value=result):
                     self.assertEqual(self.request('access.status')['data'],
-                                     dict(full=False, count=None, phone='reconnecting'))
+                                     dict(full=False, count=None, phone='reconnecting', work=False, windows=False))
                 self.assertFalse(h.permissions.full_access(self.project))
 
     def approve(self, kind='read', detail='preview'):

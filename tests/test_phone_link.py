@@ -78,6 +78,32 @@ class BoundaryTests(unittest.TestCase):
         link.start()
         self.assertEqual(link.status(), 'closed')
 
+    def test_window_scopes_are_exact_and_cannot_unlink_another_window(self):
+        target = {'window': 'af' * 16}
+        for name, args in [('state', {}), ('send', dict(id=1, version=2, text='Hello')),
+                           ('workerStop', dict(id=3, version=4, run='aa' * 16))]:
+            self.assertTrue(phone_link._valid_action(name, {**target, **args}))
+            for bad in (True, None, 1, 'ab' * 15, 'zz' * 16, '00' * 16 + '\n', '../window'):
+                self.assertFalse(phone_link._valid_action(name, dict(args, window=bad)))
+        self.assertFalse(phone_link._valid_action('unlink', target))
+        self.assertFalse(phone_link._valid_action('state', dict(target, project='workspace')))
+
+    def test_remote_work_actions_accept_only_prompts_stages_or_project_queue(self):
+        scope = {'id': 1, 'version': 7}
+        for fields in (scope, dict(scope, window='ac' * 16)):
+            for name, extra in [('work', {'text': 'Check the build'}), ('workerStart', {'steps': ['Check', 'Test']}),
+                                ('workerQueue', {})]:
+                args = {**fields, **extra}
+                self.assertTrue(phone_link._valid_action(name, args), name)
+                for key in ('provider', 'model', 'root', 'tools', 'approval', 'command', 'full', 'allow'):
+                    self.assertFalse(phone_link._valid_action(name, {**args, key: 'anything'}))
+                self.assertFalse(phone_link._valid_action(name, dict(args, version=True)))
+        for text in (None, '', ' ', 'a' * 8001, '\ud800', '\x00'):
+            self.assertFalse(phone_link._valid_action('work', dict(scope, text=text)))
+        for steps in (None, 'one', [], [False], [''], ['a'] * 33, ['b' * 4001], ['\ud800'], ['a\x00'],
+                      ['x' * 4000] * 26):
+            self.assertFalse(phone_link._valid_action('workerStart', dict(scope, steps=steps)))
+
     def test_action_allowlist_even_without_optional_dependencies(self):
         active = {'id': 1, 'version': 0}
         target = dict(active, run='ac' * 16)

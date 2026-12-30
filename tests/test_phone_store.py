@@ -69,6 +69,36 @@ class PhoneStoreTests(unittest.TestCase):
         self.assertIsNone(restored.load())
         self.assertFalse(list(self.root.glob('*.phone*')))
 
+    def test_optional_work_and_all_windows_permissions_are_separate_and_bound_to_the_link(self):
+        for work, windows in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(work=work, windows=windows):
+                store, record = self.open()
+                record.work, record.windows = work, windows
+                record.save(self.url, self.key)
+                store.close()
+                owner, reopened = self.open()
+                self.assertTrue(reopened.load() == (self.url, self.key))
+                self.assertEqual((reopened.work, reopened.windows), (work, windows))
+                reopened.clear()
+                self.assertIsNone(reopened.load())
+                self.assertFalse(reopened.work or reopened.windows)
+                owner.close()
+
+    def test_controls_only_record_never_inherits_work_or_window_grants(self):
+        store, record = self.open()
+        encode = workspace_store._encode
+        def previous(value, limit):
+            if isinstance(value, dict) and 'url' in value:
+                value = {k: value[k] for k in ('url', 'key', 'controls')}
+            return encode(value, limit)
+        with patch.object(workspace_store, '_encode', side_effect=previous):
+            record.save(self.url, self.key)
+        store.close()
+        _, restored = self.open()
+        self.assertTrue(restored.load() == (self.url, self.key))
+        self.assertTrue(restored.controls)
+        self.assertFalse(restored.work or restored.windows)
+
     def test_older_link_stays_chat_only_until_the_new_scope_is_confirmed(self):
         store, record = self.open()
         encode = workspace_store._encode

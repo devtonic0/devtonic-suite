@@ -23,7 +23,7 @@ class PhoneStore:
             raise ProjectError('Remember this workspace before linking a phone.')
         self.name = self.window.name + '.phone'
         self.key_name = self.name + '-key'
-        self.controls = False
+        self.controls = self.work = self.windows = False
 
     @contextmanager
     def _access(self):
@@ -45,7 +45,7 @@ class PhoneStore:
         return bytes(files._encode(['phone:1', self.name, self.store._scope, lease, version[:4]], _LIMIT))
 
     def load(self):
-        self.controls = False
+        self.controls = self.work = self.windows = False
         with self._access() as folder:
             raw, _ = files._read(folder, self.name, _LIMIT)
             if raw is None:
@@ -57,8 +57,11 @@ class PhoneStore:
                 key = bytes.fromhex(files._decode(material)['key'])
                 plain = AESGCM(key).decrypt(wrapped[:12], wrapped[12:], self._binding(version))
                 value = files._decode(plain)
-                if (value.keys() not in ({'url', 'key'}, {'url', 'key', 'controls'})
-                        or not isinstance(value['url'], str) or type(value.get('controls', False)) is not bool):
+                if (value.keys() not in ({'url', 'key'}, {'url', 'key', 'controls'},
+                                         {'url', 'key', 'controls', 'work', 'windows'})
+                        or not isinstance(value['url'], str)
+                        or any(type(value.get(k, False)) is not bool for k in ('controls', 'work', 'windows'))
+                        or 'work' in value and not value['controls']):
                     raise ValueError
                 session = bytes.fromhex(value['key'])
                 if len(session) != 32:
@@ -69,6 +72,7 @@ class PhoneStore:
             self.window.check(folder)
             # Do not expand a pairing made before the worker disclosure.
             self.controls = value.get('controls', False)
+            self.work, self.windows = value.get('work', False), value.get('windows', False)
             return value['url'], session
 
     def save(self, url, session):
@@ -77,7 +81,8 @@ class PhoneStore:
         with self._access() as folder:
             if files._revision(folder, self.name) is not None:
                 raise ProjectError('Unlink the current phone before linking another.')
-            plain = bytes(files._encode({'url': url, 'key': session.hex(), 'controls': True}, 768))
+            plain = bytes(files._encode({'url': url, 'key': session.hex(), 'controls': True,
+                                         'work': self.work is True, 'windows': self.windows is True}, 768))
             key, nonce = token_bytes(32), token_bytes(12)
             # A crash before the sealed record is published leaves only an
             # unused wrapping key. Never reuse it for another pairing.

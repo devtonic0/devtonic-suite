@@ -71,6 +71,17 @@ test('saved links remain revocable offline and temporary workspaces explain how 
   assert.match(cards({ slot: 0 }).phone, /disabled=""/);
 });
 
+test('pairing describes separate desktop-only grants and displays only the active scopes', () => {
+  assert.match(cards().phone, /Allow project work.*Share open workspaces/);
+  for (const work of [false, true]) for (const windows of [false, true]) {
+    const access = changeAccess({ full: false, count: 0, phone: 'linked', work, windows });
+    const view = cards({ access }).phone;
+    assert.ok(view.includes(work ? 'Project work enabled' : 'Chat only'));
+    assert.ok(view.includes(windows ? 'All open workspaces' : 'This window only'));
+    assert.doesNotMatch(view, /<input|role="switch"/);
+  }
+});
+
 test('relay setup is available before pairing, never asks for credentials and disappears when linked', () => {
   for (const phone of [cards().phone, cards({ project: '' }).phone]) {
     assert.match(phone, /Create your own relay/);

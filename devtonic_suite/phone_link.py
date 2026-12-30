@@ -84,12 +84,19 @@ def _connect(url):
 def _valid_action(name, args):
     if not isinstance(name, str) or not isinstance(args, dict):
         return False
+    if 'window' in args:
+        if name == 'unlink' or not isinstance(args['window'], str) or not re.fullmatch('[0-9a-f]{32}', args['window']):
+            return False
+        args = args.copy()
+        del args['window']
     if name in ('state', 'unlink'):
         return not args
-    if name not in ('send', 'new', 'stop', 'select') and name not in WORKER_CONTROLS:
+    if name not in ('send', 'work', 'new', 'stop', 'select', 'workerStart', 'workerQueue') and name not in WORKER_CONTROLS:
         return False
     numbers = {'id', 'version', 'target'} if name == 'select' else {'id', 'version'}
-    extra = {'text'} if name == 'send' else set()
+    extra = {'text'} if name in ('send', 'work') else set()
+    if name == 'workerStart':
+        extra = {'steps'}
     if name in WORKER_CONTROLS:
         if not isinstance(args.get('run'), str) or not re.fullmatch('[0-9a-f]{32}', args['run']):
             return False
@@ -100,7 +107,13 @@ def _valid_action(name, args):
         return False
     if not all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in numbers):
         return False
-    if name == 'send':
+    if name == 'workerStart':
+        from .worker_store import steps_for
+        try:
+            steps_for(args['steps'])
+        except ValueError:
+            return False
+    if name in ('send', 'work'):
         text = args['text']
         if not isinstance(text, str) or len(text) > 8000 or not text.strip() or '\0' in text:
             return False
@@ -185,6 +198,10 @@ class PhoneLink:
         self._record = None
         self._notice = None
         self._notice_sent = Event()
+        # Set only by the native code-comparison sheet, never by the remote peer.
+        self.work = self.windows = False
+        self.window_channel = secrets.token_hex(16)
+        self.window_lease = None
 
     @classmethod
     def restore(cls, record, dispatch, **options):
@@ -198,6 +215,8 @@ class PhoneLink:
         link = cls(origin, lambda _: False, dispatch, **options)
         link._room, link._url, link._key = room, url, key
         link._record = record
+        link.work = getattr(record, 'work', False) is True
+        link.windows = getattr(record, 'windows', False) is True
         link._status = 'reconnecting'
         return link
 
@@ -207,6 +226,7 @@ class PhoneLink:
         with self._lock:
             if self._status != 'linked' or not self._active() or self._record is not None:
                 raise ValueError('Phone link not confirmed.')
+            record.work, record.windows = self.work, self.windows
             record.save(self._url, self._key)
             self._record = record
 
@@ -241,6 +261,9 @@ class PhoneLink:
     def close(self, *, unlink=False):
         """Closing a workspace stops access. Only an explicit unlink forgets it."""
         with self._lock:
+            # Invalidate a request still queued in a different desktop process.
+            if self.window_lease is not None:
+                self.window_lease.close()
             if unlink:
                 self._forget()
                 if self._status == 'linked':

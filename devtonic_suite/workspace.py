@@ -33,12 +33,13 @@ class Workspace:
         self.worker_stage_id = None
         self.project_access = False
         self.phone_turn = False
+        self.phone_work = False
         self.resume_history = []
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
         self.turn_stats = None
         self.reviewing = False
-        self._review_session = None
+        self._one_shot = None
         self._key = None
         self._prompt = None
         self._pending = []
@@ -105,6 +106,7 @@ class Workspace:
         self.pause_connection()
         self._key = None
         self._prompt = None
+        self.phone_turn = self.phone_work = False
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
         self.turn_stats = None
@@ -112,7 +114,7 @@ class Workspace:
         self.cancel_failed = False
         self.paused = False
 
-    def send(self, root, model, provider, prompt, *, phone_admission=None):
+    def send(self, root, model, provider, prompt, *, phone_admission=None, phone_work=False):
         if self.busy or self._pending:
             raise RuntimeError('Finish or clear the current queue first.')
         if not root or not Path(root).is_dir():
@@ -124,12 +126,17 @@ class Workspace:
         # Once unlinked, a queued phone request must not start a paid turn.
         remote = phone_admission is not None
         with phone_admission if remote else nullcontext():
+            if remote and self.resume_history:
+                raise ValueError('Finish the current context action first.')
+            if phone_work and (not remote or self.project_access is not True or not self.approve
+                               or not self.project or self.project.root != key[0]):
+                raise ValueError('Project tools unavailable.')
             if key != self._key:
                 resume = self.resume_history if self._key is None else []
                 self.reset()
                 self._key = key
                 self.resume_history = resume
-            self._start(prompt.strip(), phone=remote)
+            self._start(prompt.strip(), phone=remote, phone_work=phone_work)
 
     def send_review(self, request):
         """One confirmed request, never a queued prompt or retry candidate."""
@@ -141,7 +148,7 @@ class Workspace:
             self._key = key
         self._start(None, request)
 
-    def _start(self, prompt, request=None, *, retry=False, phone=False):
+    def _start(self, prompt, request=None, *, retry=False, phone=False, phone_work=False):
         # The queue retains the selected base route. Classify the final text
         # only when admitted; Retry and confirmed file reviews cannot drift.
         root, model, provider = self._key
@@ -149,20 +156,21 @@ class Workspace:
             # Latch before starting the background turn. Retrying a phone prompt
             # never upgrades it to a local tool-capable prompt.
             self.phone_turn = phone
+            self.phone_work = phone_work
             self.actual_model, self.tier = (model, '') if request is not None else preferences.route(
                 self.options.get('routes', {}), provider, model, prompt)
-        # A review changes the displayed model, not the ordinary chat's history.
-        # A phone can continue a conversation, but its input must never be
-        # replayed into a session that regains desktop tools (even on Retry).
-        if request is None and self._session is not None and (
-                self.actual_model != self._session_model or self._session_remote and not self.phone_turn):
+        # Reviews and explicit phone work never touch the retained session.
+        # Keep ordinary phone chat separate from desktop history in both
+        # directions, including on Retry and when a local queue starts.
+        if request is None and not self.phone_work and self._session is not None and (
+                self.actual_model != self._session_model or self._session_remote != self.phone_turn):
             self._retire_session()
         self.plan = TurnPlan()
         self.turn_stats = None
         self.busy = True
         self.reviewing = request is not None
         self.cancel_failed = False
-        self._prompt = prompt
+        self._prompt = None if self.phone_work else prompt  # No replay of a one-shot project grant.
         self._asking.clear()
         self._stop.clear()
         key = root, self.actual_model, provider
@@ -264,26 +272,21 @@ class Workspace:
             return stale
         if self._stop.is_set():
             return 'stopped', 'Turn stopped.'
-        session = self._review_session = self.factory(project_root=request.project.root,
-                                                      model=request.model, provider=provider)
+        session = self._one_shot = self.factory(project_root=request.project.root,
+                                                model=request.model, provider=provider)
+        message = request.message
         try:
-            message = request.message
-            try:
-                request.recheck()  # Session setup can take time.
-            except ProjectError:
-                return stale
-            if self._stop.is_set():
-                return 'stopped', 'Turn stopped.'
-            self._asking.set()
-            answer = self._run_turn(session, message)
-            try:
-                return 'review', request.parse(answer)
-            except ProjectError as exc:
-                return 'error', str(exc)
-        finally:
-            self._review_session = None
-            with suppress(Exception):
-                session.close()
+            request.recheck()  # Session setup can take time.
+        except ProjectError:
+            return stale
+        if self._stop.is_set():
+            return 'stopped', 'Turn stopped.'
+        self._asking.set()
+        answer = self._run_turn(session, message)
+        try:
+            return 'review', request.parse(answer)
+        except ProjectError as exc:
+            return 'error', str(exc)
 
     def _ask(self, key, prompt, request):
         root, model, provider = key
@@ -300,28 +303,33 @@ class Workspace:
                 result = self._review(request, provider)
                 return
             desktop = self.factory is open_session and bool(self.options)
-            if self._session is None:
+            session = None if self.phone_work else self._session
+            if session is None:
+                factory = self.factory
                 if desktop:
                     from .studio_agent import StudioSession
-                    self._session = StudioSession(project_root=root, model=model, provider=provider)
-                    if self.resume_history and model == self._key[1]:
-                        self._session.resume(self.resume_history)
-                    self.resume_history = []
+                    factory = StudioSession
+                session = factory(project_root=root, model=model, provider=provider)
+                if self.phone_work:
+                    self._one_shot = session
                 else:
-                    self._session = self.factory(project_root=root, model=model, provider=provider)
-                self._session_model = model
-            self._session_remote = self.phone_turn
+                    self._session = session
+                    if desktop and self.resume_history and not self.phone_turn and model == self._key[1]:
+                        session.resume(self.resume_history)
+                    self.resume_history = []
+                    self._session_model = model
+                    self._session_remote = self.phone_turn
             if desktop:
-                if (not self.phone_turn and self.project_access and self.approve and self.project
+                if ((not self.phone_turn or self.phone_work) and self.project_access and self.approve and self.project
                         and self.project.root == root):
-                    launch = partial(self.launch_chain, self.plan) if self.launch_chain else None
+                    launch = partial(self.launch_chain, self.plan) if self.launch_chain and not self.phone_turn else None
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
                                    launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
-                self._session.configure(options, self.plan)
+                session.configure(options, self.plan)
             if not self._stop.is_set():
                 self._asking.set()
-                text = self._run_turn(self._session, prompt)
+                text = self._run_turn(session, prompt)
                 if isinstance(text, str) and text.strip():
                     result = ('answer', text.strip())
         except ImportError:
@@ -332,6 +340,10 @@ class Workspace:
             # Provider exceptions can include request headers, account details and keys.
             result = ('error', 'Check your connection, provider and model. If not configured, see Agent setup (F1).')
         finally:
+            if self._one_shot is not None:
+                session, self._one_shot = self._one_shot, None
+                with suppress(Exception):
+                    session.close()
             self._results.put(result)
 
     def stop(self):
@@ -345,7 +357,7 @@ class Workspace:
         if self._stop.is_set():
             return
         self._stop.set()
-        session = self._review_session if self.reviewing else self._session
+        session = self._one_shot if self.reviewing or self.phone_work else self._session
         if session is not None:
             try:
                 session.cancel()

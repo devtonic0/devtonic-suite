@@ -98,7 +98,7 @@ function Connect({ phone, state, scanner, setScanner, error, scan }) {
         <Devices/>
         <View style={{ gap: 8 }}>
           <Text accessibilityRole="header" style={[s.headline, { color: p.fg }]}>Link your computer</Text>
-          <Detail style={c.body}>Continue your chat and check progress from your phone.</Detail>
+          <Detail style={c.body}>Follow open windows, chat and manage workers. Enable project work on your computer only if you want this phone to use its tools.</Detail>
         </View>
         <Card>
           <Step number="1">In Suite, open a saved workspace and go to Settings → Mobile companion.</Step>
@@ -111,7 +111,7 @@ function Connect({ phone, state, scanner, setScanner, error, scan }) {
         {error && <Button title="Open phone settings" onPress={() => Linking.openSettings().catch(() => {})}/>}
       </> : <Invitation phone={phone} state={state}/>}
     </View>
-    <View style={[c.row, { justifyContent: 'center' }]}><Lock size={15} color={p.dim}/><Detail>End-to-end encrypted · Chat only</Detail></View>
+    <View style={[c.row, { justifyContent: 'center' }]}><Lock size={15} color={p.dim}/><Detail>End-to-end encrypted</Detail></View>
   </ScrollView>;
 }
 
@@ -140,7 +140,7 @@ export function Companion({ phone }) {
   return <Palette.Provider value={p}>
     <StatusBar barStyle={options.dark ? 'light-content' : 'dark-content'}/>
     <SafeAreaView style={[c.flex, { backgroundColor: p.bg }]}>
-      {state.status === 'online' ? <Workspace {...{ phone, state, options, setOptions }}/> :
+      {state.status === 'online' ? <Workspace key={state.data.window} {...{ phone, state, options, setOptions }}/> :
         ['connecting', 'unlinking'].includes(state.status) ? <View style={[c.flex, { gap: 16, justifyContent: 'center', alignItems: 'center' }]}>
           <Mark size={42}/><ActivityIndicator color={p.accent}/>
           <Detail>{state.status === 'connecting' ? 'Connecting to Suite…' : 'Removing link…'}</Detail>

@@ -1,6 +1,7 @@
 // Devtonic Suite v1. No React Native imports: the same client runs in the interop tests.
 import { gcm } from '@noble/ciphers/aes.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/ciphers/utils.js';
+import { validMessage, validSteps } from './session.mjs';
 
 const STORE = 'devtonic.suite.link.v1';
 const MAX_FRAME = 524288;
@@ -24,6 +25,14 @@ const worker = r => progress(r) && r.count > 0 && r.count <= 32 && runId(r.id) &
   ['starting', 'running', 'pausing', 'paused', 'gate', 'stopping', 'stopped', 'interrupted', 'failed', 'done'].includes(r.status) &&
   string(r.phase) && [r.canStop, r.canPause, r.canResume].every(value => typeof value === 'boolean');
 
+function validWindows({ window, windows }) {
+  if (window === undefined && windows === undefined) return true;
+  return runId(window) && Array.isArray(windows) && windows.length > 0 && windows.length <= 32 &&
+    windows.every(row => exact(row, ['id', 'project', 'slot']) && runId(row.id) &&
+      string(row.project) && integer(row.slot) && row.slot > 0) &&
+    new Set(windows.map(row => row.id)).size === windows.length && windows.some(row => row.id === window);
+}
+
 function isSnapshot(data) {
   const c = data?.chat, m = data?.mission;
   return string(data?.project) && integer(data.slot) && integer(c?.id) && integer(c.version) &&
@@ -32,6 +41,10 @@ function isSnapshot(data) {
     rows(c.chats, r => integer(r?.id) && string(r.name)) &&
     rows(c.messages, r => ['hermes', 'user', 'system'].includes(r?.who) && string(r.text)) &&
     rows(c.plan, task) && (c.sendReason === undefined || string(c.sendReason)) &&
+    validWindows(data) && (data.work === undefined ||
+      (exact(data.work, ['canPrompt', 'canStart', 'promptReason', 'startReason']) &&
+       typeof data.work.canPrompt === 'boolean' && typeof data.work.canStart === 'boolean' &&
+       string(data.work.promptReason) && string(data.work.startReason))) &&
     (data.workers == null || (rows(data.workers, worker) && data.workers.length <= 12)) &&
     (data.tasks == null || (progress(data.tasks) && rows(data.tasks.items, task) &&
       data.tasks.items.length <= Math.min(100, data.tasks.count))) &&
@@ -40,17 +53,21 @@ function isSnapshot(data) {
 }
 
 function validRequest(name, args) {
-  if (name === 'state' || name === 'unlink') return exact(args, []);
+  if (name === 'unlink') return exact(args, []);
+  const route = args?.window === undefined ? [] : ['window'];
+  if (route.length && !runId(args.window)) return false;
+  if (name === 'state') return exact(args, route);
   if (!integer(args?.id) || args.id < 0 || !integer(args.version) || args.version < 0) return false;
-  const fields = ['id', 'version'];
+  const fields = ['id', 'version', ...route];
+  if (name === 'workerStart') return exact(args, [...fields, 'steps']) && validSteps(args.steps);
+  if (name === 'workerQueue') return exact(args, fields);
   if (name === 'workerStop') return exact(args, [...fields, 'run']) && runId(args.run);
   if (name === 'workerPause' || name === 'workerResume') {
     return exact(args, [...fields, 'run', 'revision']) && runId(args.run) && count(args.revision);
   }
   if (name === 'new' || name === 'stop') return exact(args, fields);
   if (name === 'select') return exact(args, [...fields, 'target']) && integer(args.target) && args.target >= 0;
-  return name === 'send' && exact(args, [...fields, 'text']) && string(args.text) &&
-    args.text.trim().length > 0 && !/[\u0000\ud800-\udfff]/u.test(args.text) && Array.from(args.text).length <= 8000;
+  return (name === 'send' || name === 'work') && exact(args, [...fields, 'text']) && validMessage(args.text);
 }
 
 function endpoint(url, allowLoopback) {

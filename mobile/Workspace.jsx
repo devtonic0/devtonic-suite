@@ -22,8 +22,9 @@ import Circle from 'lucide-react-native/icons/circle';
 import CircleCheck from 'lucide-react-native/icons/circle-check';
 import CircleDashed from 'lucide-react-native/icons/circle-dashed';
 import Square from 'lucide-react-native/icons/square';
-import { Button, Card, Detail, Heading, Label, Notice, UnlinkButton, common as c, mono, useColors } from './ui';
+import { Button, Card, Choice, Detail, Heading, Label, Notice, UnlinkButton, common as c, mono, useColors } from './ui';
 import { Chat } from './Chat';
+import { validSteps, windowTitle } from './session.mjs';
 
 const sections = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Workers: Workflow, Tasks: ListChecks, Mission: Flag, Settings: SettingsIcon };
 const drawerWidth = 316;
@@ -44,7 +45,7 @@ function HeaderButton({ label, ...props }) {
 
 // Keep the drawer inside the protected safe area. A separate Android dialog can
 // blur the activity, which intentionally pauses the phone session.
-function Navigation({ workspace, windowLabel, tab, busy, visit, closing, setDrawer, closeButton }) {
+function Navigation({ workspace, windowLabel, tab, data, phone, disabled, visit, closing, setDrawer, closeButton }) {
   const p = useColors();
   const progress = useAnimatedValue(0);
   const dismiss = () => setDrawer('closing');
@@ -84,8 +85,22 @@ function Navigation({ workspace, windowLabel, tab, busy, visit, closing, setDraw
         </HeaderButton>
       </View>
       <ScrollView contentContainerStyle={s.sections}>
+        {data.windows && <>
+          <Label>Open workspaces</Label>
+          {data.windows.map(row => {
+            const current = row.id === data.window, label = windowTitle(data, row);
+            return <Pressable key={row.id} accessibilityRole="button" accessibilityLabel={label}
+              accessibilityState={{ selected: current, disabled: disabled || current }} disabled={disabled || current}
+              onPress={async () => { if (await phone.switchWindow(row)) { visit('Chat'); dismiss(); } }}
+              style={({ pressed }) => [c.row, s.windowRow, pressed && { backgroundColor: p.tint }]}>
+              <Text style={[c.flex, c.small, { color: current ? p.ink : p.fg }]}>{label}</Text>
+              {current ? <Check size={18} color={p.ink}/> : <ChevronRight size={18} color={p.dim}/>}
+            </Pressable>;
+          })}
+          <View style={{ borderBottomWidth: 1, borderColor: p.line, marginVertical: 6 }}/>
+        </>}
         {Object.entries(sections).map(([name, Icon]) => {
-          const selected = name === tab, running = name === 'Agents' && busy;
+          const selected = name === tab, running = name === 'Agents' && data.chat.busy;
           return <Pressable key={name} accessibilityRole="button" accessibilityLabel={name}
             accessibilityState={{ selected, busy: running }} onAccessibilityEscape={dismiss}
             onPress={() => { visit(name); dismiss(); }}
@@ -107,7 +122,7 @@ export function Workspace({ state, phone, options, setOptions }) {
   const menuButton = useRef(null), closeButton = useRef(null);
   const visible = drawer !== 'closed';
   const { chat, project, slot, mission, workers, tasks } = state.data;
-  const workspace = project || 'Linked workspace', windowLabel = slot > 1 ? ` · Window ${slot}` : '';
+  const workspace = project || 'Linked workspace', windowLabel = state.data.windows || slot > 1 ? ` · Window ${slot}` : '';
   const active = chat.chats.find(row => row.id === chat.id);
   const disabled = !!state.action;
   const switchingLocked = disabled || chat.busy || chat.queue > 0;
@@ -129,7 +144,7 @@ export function Workspace({ state, phone, options, setOptions }) {
   }
   return <KeyboardAvoidingView style={c.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     onKeyDown={({ nativeEvent }) => { if (visible && nativeEvent.key === 'Escape') setDrawer('closing'); }}>
-    <View style={c.flex} pointerEvents={visible ? 'none' : 'auto'} accessibilityElementsHidden={visible}
+    <View key={state.data.window} style={c.flex} pointerEvents={visible ? 'none' : 'auto'} accessibilityElementsHidden={visible}
       importantForAccessibility={visible ? 'no-hide-descendants' : 'auto'}
       onClickCapture={visible ? event => event.stopPropagation() : undefined}
       onFocus={visible ? () => { Keyboard.dismiss(); focusButton(closeButton.current); } : undefined}>
@@ -154,13 +169,14 @@ export function Workspace({ state, phone, options, setOptions }) {
         {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
         {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
         {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
-        {tab === 'Workers' && <Workers {...{ workers, chat, phone, disabled }}/>}
+        {tab === 'Workers' && <Workers data={state.data} {...{ workers, chat, phone, disabled }}/>}
         {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}
         {tab === 'Settings' && <Settings {...{ state, phone, options, setOptions }}/>}
       </View>
     </View>
-    {visible && <Navigation {...{ workspace, windowLabel, tab, visit, setDrawer, closeButton }} closing={drawer === 'closing'} busy={chat.busy}/>}
+    {visible && <Navigation {...{ workspace, windowLabel, tab, visit, setDrawer, closeButton, phone, disabled }}
+      closing={drawer === 'closing'} data={state.data}/>}
   </KeyboardAvoidingView>;
 }
 
@@ -303,10 +319,75 @@ function Worker({ row, chat, phone, disabled }) {
     </>}
   </Card>;
 }
-function Workers({ workers, ...props }) {
-  return <ScrollView contentContainerStyle={c.page}>
+function Launch({ data, phone, disabled, list }) {
+  const p = useColors();
+  const { chat, work, project, slot } = data;
+  const [steps, setSteps] = useState(null);
+  const [queue, setQueue] = useState(false);
+  const [review, setReview] = useState(null);
+  const name = titleFor(chat.chats.find(row => row.id === chat.id));
+  const target = JSON.stringify([data.window, project, slot, chat.id, chat.version, name, chat.provider, chat.model]);
+  const ready = work.canStart && !chat.busy && !chat.queue && !disabled;
+  const reviewing = ready && review === target;
+  useEffect(() => {
+    if (!reviewing) setReview(null);
+    if (reviewing) list.current?.scrollTo({ y: 0, animated: false });
+  }, [reviewing, list]);
+  const reason = !work.canStart || chat.busy || chat.queue > 0 ? <Detail>{work.startReason || 'Finish the current turn and queued prompts first.'}</Detail> : null;
+  if (!steps) return <><Button primary icon={Workflow} title="New worker" disabled={!ready}
+    onPress={() => { setQueue(false); setSteps(['']); }}/>{reason}</>;
+  async function start() {
+    if (!reviewing) return;
+    setReview(null);
+    const started = queue ? await phone.act('workerQueue', chat) : await phone.act('workerStart', chat, steps);
+    if (started) setSteps(null);
+  }
+  const description = 'Runs scripts/chain/queue.mjs on your computer to choose up to 32 stages. Only use a project queue you trust.';
+  if (reviewing) return <Card key="review">
+    <Heading>Review worker launch</Heading>
+    <Field name="Project" value={project}/><Field name="Window" value={String(slot)}/><Field name="Chat" value={name}/>
+    <Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
+    {queue ? <Detail>{description}</Detail> : steps.map((step, i) => <View key={i}>
+      <Label>Stage {i + 1} of {steps.length}</Label><Text selectable style={[c.body, { color: p.fg }]}>{step}</Text>
+    </View>)}
+    <Detail>Each stage can incur model charges, share project files, edit files and run commands under desktop permissions. Workers may continue after you disconnect.</Detail>
+    <Button title="Edit request" onPress={() => setReview(null)}/>
+    <Button primary title="Confirm start" onPress={start}/>
+  </Card>;
+  const valid = queue || validSteps(steps);
+  return <Card key="edit">
+    <Heading>New worker</Heading>
+    <Choice labels={['Custom stages', 'Project queue']} value={queue ? 'Project queue' : 'Custom stages'}
+      disabled={disabled} onChange={choice => setQueue(choice === 'Project queue')}/>
+    {queue ? <Detail>{description}</Detail> : <>
+      <Detail>Write one prompt for a single worker. Add stages to run a chain in order.</Detail>
+      {steps.map((step, i) => <View key={i} style={{ gap: 6 }}>
+        <View style={[c.row, { justifyContent: 'space-between' }]}><Label>Stage {i + 1}</Label>
+          {steps.length > 1 && <Button key={steps.length} danger compact icon={X} title={`Remove stage ${i + 1}`} disabled={disabled}
+            onPress={() => setSteps(steps.filter((_, n) => n !== i))}/>}
+        </View>
+        <TextInput accessibilityLabel={`Stage ${i + 1}`} multiline editable={!disabled} value={step}
+          onChangeText={value => setSteps(steps.map((old, n) => n === i ? value : old))}
+          autoCorrect={false} autoComplete="off" textContentType="none" importantForAutofill="no" textAlignVertical="top"
+          placeholder="What should the worker do?" placeholderTextColor={p.dim}
+          style={[c.body, { color: p.fg, backgroundColor: p.raised, borderWidth: 1, borderColor: p.edge,
+            borderRadius: 12, padding: 12, minHeight: 96, maxHeight: 180 }]}/>
+      </View>)}
+      <Detail style={!valid && steps.every(Boolean) && { color: p.amber }}>Use 1–32 nonempty plain text stages, up to 4,000 characters each and 100,000 UTF-8 bytes total.</Detail>
+      <Button title="Add stage" disabled={disabled || steps.length >= 32} onPress={() => setSteps([...steps, ''])}/>
+    </>}
+    {reason}
+    <Button key={target} primary title="Review launch" disabled={!ready || !valid} onPress={() => { Keyboard.dismiss(); setReview(target); }}/>
+    <Button title="Cancel" disabled={disabled} onPress={() => setSteps(null)}/>
+  </Card>;
+}
+function Workers({ workers, data, ...props }) {
+  const list = useRef(null);
+  return <ScrollView ref={list} contentContainerStyle={c.page} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+    {data.work ? <Launch key={data.chat.id} data={data} list={list} {...props}/> :
+      <Detail>To start workers, save drafts, update Suite, unlink and pair again with Allow project work on your computer.</Detail>}
     {workers?.length ? <>
-      <Detail>Manage chains approved on your computer. Stopping a chain does not stop the chat.</Detail>
+      <Detail>Stopping a chain does not stop the chat.</Detail>
       {workers.map(row => <Worker key={`${row.id}:${row.revision}`} row={row} {...props}/>)}
     </> : <Card><Detail>{workers === undefined ? olderLink
       : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</Detail></Card>}
@@ -335,7 +416,10 @@ function Settings({ state, phone, options, setOptions }) {
     <Card>
       <Field name="Workspace" value={project}/><Field name="Window" value={String(slot)}/>
       <Field name="Relay" value={state.host}/><Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
-      <Detail>Phone messages use Chat only. Tools, permissions and account settings stay on the computer.</Detail>
+      <Detail>{state.data.work ? 'Project work and worker launches use desktop permissions and may incur charges.'
+        : 'Messages use Chat only. To start work, pair again with Allow project work.'} Tool approvals stay on the computer.</Detail>
+      <Detail>{state.data.windows ? 'Switch open workspaces in the menu. Keep the originally linked window open.'
+        : 'To switch windows, pair again with Share open workspaces.'}</Detail>
     </Card>
     <Label>Phone display</Label>
     <Card>
@@ -363,6 +447,7 @@ const s = StyleSheet.create({
   drawerLabel: { marginBottom: 3, fontSize: 10, letterSpacing: 0.8 },
   folder: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   sections: { paddingHorizontal: 12, paddingVertical: 16, gap: 5 },
+  windowRow: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 },
   section: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14, gap: 15 },
   chatRow: { paddingHorizontal: 14, paddingVertical: 15, borderWidth: 1, borderRadius: 14 },
   avatar: { alignItems: 'center', justifyContent: 'center', borderRadius: 14, width: 48, height: 48 },

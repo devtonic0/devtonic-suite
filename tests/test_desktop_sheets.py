@@ -155,6 +155,11 @@ class SheetTests(unittest.TestCase):
 
         def compare(panel):
             self.assertFalse(any(isinstance(w, wx.StaticBitmap) and w.IsShownOnScreen() for w in descendants(panel)))
+            work = panel.FindWindowByName('Allow project work', panel)
+            windows = panel.FindWindowByName('Share open workspaces', panel)
+            self.assertFalse(work.GetValue())
+            self.assertFalse(windows.GetValue())
+            work.SetValue(True)
             labels = ' '.join(w.GetLabelText() for w in descendants(panel) if isinstance(w, wx.StaticText))
             self.assertIn('012345', labels.replace(' ', ''))
             self.assertFalse(answer.done())
@@ -167,6 +172,8 @@ class SheetTests(unittest.TestCase):
         result = phone_pairing.invite(wx, self.frame, link, code, answer, 'Sample project')
         self.finished()
         self.assertTrue(result)
+        self.assertIs(link.work, True)
+        self.assertIs(link.windows, False)
 
     def test_expiry_cannot_authorize_a_late_code(self):
         link = Mock()

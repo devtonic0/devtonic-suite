@@ -9,7 +9,11 @@
       await new Promise(resolve => setTimeout(resolve, 40));
     }
   };
-  const panel = id => q(`[data-panel="${id}"]`).click();
+  const panel = id => {
+    const button = q(`.rail [data-panel="${id}"]`);
+    if (!button?.offsetWidth) throw Error(`hidden panel: ${id}`);
+    button.click();
+  };
   const input = (node, value) => {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value);
     node.dispatchEvent(new Event('input', { bubbles: true }));
@@ -63,22 +67,29 @@
     const visible = selector => !!q(`.rail ${selector}`)?.offsetWidth;
     const initialCompact = !!q('.rail.compact');
     const switchSidebar = () => q('.rail .identity button').click();
-    await wait('sidebar disclosures', () => toggle('Google')?.offsetWidth && toggle('Project')?.offsetWidth);
-    toggle('Google').click();
-    await wait('hide Google only', () => toggle('Google').getAttribute('aria-expanded') === 'false' && !visible('[data-panel=gmail]')
-      && !visible('[data-panel=calendar]') && visible('[data-panel=mission]'));
-    toggle('Project').click();
-    await wait('hide project tools', () => !visible('[data-panel=mission]') && !visible('[aria-label="Open system terminal"]')
-      && visible('[data-panel=workers]'));
+    const expanded = (name, open) => toggle(name)?.offsetWidth && toggle(name).getAttribute('aria-expanded') === String(open);
+    await wait('default sidebar groups', () => expanded('Workspace', true) && expanded('Google', false) && expanded('Project', false)
+      && visible('[data-panel=workers]') && !visible('[data-panel=gmail]') && !visible('[data-panel=calendar]')
+      && !visible('[data-panel=mission]') && !visible('[aria-label="Open system terminal"]'));
+    toggle('Workspace').click();
+    await wait('hide workspace links, not panels', () => expanded('Workspace', false) && !visible('[data-panel=workers]')
+      && !visible('[data-panel=chat]') && q('.chat-input')?.offsetWidth);
+    q('.rail .find').click();
+    const findWorkers = () => [...document.querySelectorAll('.finder[open] [role=option]')].find(button => button.textContent === 'Workers');
+    await wait('find a collapsed panel', findWorkers);
+    findWorkers().click();
+    await wait('open hidden Workers', () => q('.suite-workers')?.offsetWidth && expanded('Workspace', false));
     switchSidebar();
-    await wait('preserve collapsed groups after resizing', () => !!q('.rail.compact') !== initialCompact && toggle('Google').offsetWidth
-      && toggle('Project').offsetWidth && !visible('[data-panel=gmail]') && !visible('[data-panel=git]'));
+    await wait('preserve collapsed groups after resizing', () => !!q('.rail.compact') !== initialCompact && expanded('Workspace', false)
+      && expanded('Google', false) && expanded('Project', false) && !visible('[data-panel=code]') && !visible('[data-panel=git]'));
     toggle('Google').click();
-    await wait('show Google only', () => visible('[data-panel=gmail]') && !visible('[data-panel=git]'));
+    await wait('show Google only', () => visible('[data-panel=gmail]') && !visible('[data-panel=git]') && !visible('[data-panel=workers]'));
     toggle('Project').click();
+    await wait('show project tools', () => visible('[data-panel=git]') && !visible('[data-panel=workers]'));
+    toggle('Workspace').click();
     switchSidebar();
-    await wait('restore sidebar groups', () => !!q('.rail.compact') === initialCompact && visible('[data-panel=git]')
-      && visible('[aria-label="Open system terminal"]'));
+    await wait('expand sidebar groups', () => !!q('.rail.compact') === initialCompact && visible('[data-panel=git]')
+      && visible('[aria-label="Open system terminal"]') && visible('[data-panel=gmail]') && visible('[data-panel=workers]'));
     panel('workers');
     await wait('worker controls', () => q('.suite-workers [data-action="review-queue"]:enabled')?.offsetWidth);
     q('.suite-workers [data-action="review-queue"]').click();
@@ -239,10 +250,25 @@
     await wait('add task', () => q('.todo-text') && !q('.prog-head .tb-btn').disabled);
     q('.prog-head .tb-btn').click();
     await wait('saved progress', () => q('.prog-head [role="status"]')?.textContent === 'Saved');
-    panel('code');
-    q('.composer [aria-label="Use profile model"]').click();
-    await wait('public route', () => q('.chat-model')?.textContent.includes('suite-loopback'));
+    panel('settings');
+    const profileModel = () => q('.suite-model-settings [aria-label="Use profile model"]:enabled');
+    await wait('profile model in Settings', () => profileModel()?.offsetWidth);
+    if (q('.composer [aria-label="Use profile model"]')) throw Error('profile button in composer');
+    profileModel().click();
+    await wait('public route loaded', () => q('.workspace-notice')?.textContent.includes('Profile model loaded')
+      && q('.chat-model')?.textContent.includes('suite-loopback'));
     input(q('.chat-input'), 'Inspect this file');
+    panel('config');
+    const effort = () => q('.composer select[aria-label="Reasoning effort"]');
+    const cfg = s => q('.suite-config ' + s);
+    const effortSaved = value => effort()?.offsetWidth && !effort().disabled && effort().value === value
+      && cfg('[aria-label="Reasoning effort"]')?.value === value && cfg('[data-action="save-config"]')?.textContent === 'Saved';
+    await wait('default reasoning effort', () => effortSaved('') && effort().querySelector('option[value="high"]'));
+    for (const value of ['high', '']) {
+      effort().value = value;
+      effort().dispatchEvent(new Event('change', { bubbles: true }));
+      await wait(`saved effort: ${value || 'default'}`, () => effortSaved(value) && q('.chat-input').value === 'Inspect this file');
+    }
     panel('review');
     const reviewButton = label => Array.from(document.querySelectorAll('.suite-review button'))
       .find(button => button.textContent.trim() === label && !button.disabled);
@@ -251,7 +277,7 @@
     await wait('review selection', () => reviewButton('Preview prompt'));
     reviewButton('Preview prompt').click();
     await wait('review consent', () => q('.sr-message')?.textContent.includes('greeting') && q('.sr-primary')?.disabled);
-    if (!q('.composer .send-btn').disabled) throw Error('chat unlocked during file preview');
+    if (!q('.composer .send-btn').disabled || !effort().disabled) throw Error('chat unlocked during file preview');
     if (!q('.suite-chat .chat-status [data-action="open-review"]:enabled')) throw Error('missing review shortcut above composer');
     reviewButton('Cancel').click();
     await wait('cancel without sending', () => !q('.sr-message') && !q('.composer .send-btn').disabled);
@@ -268,6 +294,7 @@
       await wait(`queued ${index + 1}`, () => rows().length === index + 1);
     }
     const originalRow = rows()[0];
+    if (!effort().disabled) throw Error('reasoning effort unlocked during queue');
     rows()[1].querySelector('.queue-up').click();
     await wait('move prompt', () => rows()[0].textContent.includes('Second waiting'));
     if (originalRow.isConnected) throw Error('stale queue control reused');
@@ -347,12 +374,11 @@
     await wait('reset unit prices', () => !rate('input').value && !rate('output').value
       && !q('.du-metrics').textContent.includes('≈$0.0018'));
     panel('config');
-    const cfg = s => q('.suite-config ' + s);
     await wait('profile Config', () => cfg('[aria-label="Personality"]') && cfg('[aria-label="Prompt for missing variables"]'));
     const persona = cfg('[aria-label="Personality"]');
     persona.value = 'Concise';
     persona.dispatchEvent(new Event('change', { bubbles: true }));
-    await wait('personality changed', () => cfg('[data-action="save-config"]:enabled'));
+    await wait('dirty Config blocks composer changes', () => cfg('[data-action="save-config"]:enabled') && effort().disabled);
     cfg('[aria-label="Prompt for missing variables"]').click();
     await wait('apply persona without popups', () => cfg('[aria-label="Personality"]').value === 'Concise'
       && cfg('[aria-label="Prompt for missing variables"][aria-checked="false"]'));

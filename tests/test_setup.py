@@ -184,10 +184,10 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(store.reserve('custom', 'demo', ['Fixture']))
 
     def test_final_launch_check_excludes_a_config_writer_before_reservation(self):
+        # Bind the real project when the chat opens, just as the desktop does.
+        self.chat.approve = Mock()
         store, other = self.worker_projects()
         chains = self.studio.chains
-        self.chat.workspace.approve = Mock()
-        self.chat.workspace.project_access = True
         chains.confirm.return_value = True
         writer = Studio(ChatController(factory=Mock()), setup=self.host, chains=type(chains)(self.user, Mock(), Mock()))
         self.addCleanup(writer.close)

@@ -297,6 +297,87 @@ test('worker controls bind to the displayed chain only and malformed task or wor
   link.close();
 });
 
+test('window and work extensions are independently optional, complete and bounded', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const row = { id: hex(16), project: snapshot.project, slot: snapshot.slot };
+  const windows = Array.from({ length: 32 }, () => ({ ...row, id: hex(16) }));
+  windows[31] = row;
+  const routed = { window: row.id, windows };
+  const work = { canPrompt: true, canStart: false, promptReason: '', startReason: 'Busy' };
+  for (const fields of [routed, { work }, { ...routed, work }]) {
+    const pending = link.request('state');
+    const { id } = s.read();
+    const data = { ...snapshot, ...fields };
+    for (const bad of [{ window: row.id }, { windows }, { ...routed, windows: [] },
+      { ...routed, windows: windows.slice(0, -1) }, { ...routed, windows: [row, row] },
+      { ...routed, windows: [...windows, { ...row, id: hex(16) }] },
+      ...[{ id: 'A'.repeat(32) }, { id: 3 }, { project: false }, { slot: 0 }, { slot: 1.5 }]
+        .map(change => ({ ...routed, windows: [row, { ...windows[0], ...change }] })),
+      { work: null }, ...[{ canPrompt: 1 }, { canStart: 'yes' }, { promptReason: null }, { startReason: undefined }]
+        .map(change => ({ work: { ...work, ...change } }))]) s.reply(id, { ...snapshot, ...bad });
+    s.reply(id, data);
+    assert.deepEqual(await pending, data);
+  }
+  link.close();
+});
+
+test('state and all writes accept an exact window ID except unlink; work never accepts launch arguments', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const base = { id: 4, version: 13 }, run = hex(16), window = hex(16);
+  const data = { ...snapshot, window, windows: [{ id: window, project: snapshot.project, slot: snapshot.slot }] };
+  const text = '🍏'.repeat(8000);
+  for (const [name, args] of [['state', {}], ['stop', base], ['new', base], ['select', { ...base, target: 7 }],
+    ['workerPause', { ...base, run, revision: 7 }], ['workerResume', { ...base, run, revision: 7 }],
+    ['workerStop', { ...base, run }], ['send', { ...base, text: 'message' }], ['work', { ...base, text }],
+    ['workerStart', { ...base, steps: ['check\nthis', '\tthen that'] }], ['workerQueue', base]]) {
+    for (const route of [{ window }, {}]) {
+      const expected = { ...args, ...route };
+      const pending = link.request(name, expected);
+      if (!s.sent.length) await pending;
+      const req = s.read();
+      assert.equal(req.name, name);
+      assert.deepEqual(req.args, expected);
+      const reply = route.window ? data : snapshot;
+      s.reply(req.id, reply);
+      assert.deepEqual(await pending, reply);
+    }
+    for (const bad of [null, 1, [window], 'A'.repeat(32), 'a'.repeat(31), undefined]) {
+      await assert.rejects(link.request(name, { ...args, window: bad }), { code: 'invalid' });
+    }
+  }
+  await assert.rejects(link.request('unlink', { window }), { code: 'invalid' });
+  for (const bad of [' ', 3, 'bad\0text', '\ud800', text + 'x']) {
+    await assert.rejects(link.request('work', { ...base, text: bad }), { code: 'invalid' });
+  }
+  await assert.rejects(link.request('work', { ...base, text, steps: ['other'] }), { code: 'invalid' });
+  await assert.rejects(link.request('workerQueue', { ...base, steps: [] }), { code: 'invalid' });
+  assert.equal(s.sent.length, 0);
+  link.close();
+});
+
+test('workerStart validates dense plain steps by code points and aggregate UTF-8 bytes before sending', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const base = { id: 4, version: 13 };
+  const full = [...Array(6).fill('🍏'.repeat(4000)), 'x'.repeat(4000)];
+  for (const steps of [full, Array(32).fill('a')]) {
+    const pending = link.request('workerStart', { ...base, steps });
+    if (!s.sent.length) await pending;
+    const req = s.read();
+    assert.deepEqual(req.args.steps, steps);
+    s.reply(req.id);
+    await pending;
+  }
+  for (const steps of ['a', [], Array(33).fill('a'), [...full, 'a'], new Array(1), ['x', 3], [' \n\t'],
+    ['\udfff'], ['a\0'], ['a\rb'], ['a\u200eb'], ['🍏'.repeat(4001)]]) {
+    await assert.rejects(link.request('workerStart', { ...base, steps }), { code: 'invalid' });
+  }
+  assert.equal(s.sent.length, 0);
+  link.close();
+});
+
 test('unauthenticated, oversized, stale, wrong direction, unknown and finished replies cannot settle a request', async () => {
   const { link, resume } = harness();
   const s = await resume();

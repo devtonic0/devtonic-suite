@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { draftLabel } from '../session.mjs';
+import { draftLabel, validSteps, windowTitle } from '../session.mjs';
 import { PhoneBuild } from './updates.jsx';
 import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
   ListChecks, Menu, MessageSquare, Pause, Play, RotateCcw, Search, Settings as Gear, ShieldCheck, Square, SquarePen,
@@ -21,11 +21,16 @@ export function Unlink({ phone, disabled }) {
 }
 
 function Chat({ phone, state, visit }) {
-  const { draft, action, data: { chat } } = state;
+  const { draft, action, data: { chat, work } } = state;
   const transcript = useRef(null), content = useRef(null), textarea = useRef(null);
   const pinnedTop = useRef(0);
   const [away, setAway] = useState(false);
-  const sendable = chat.canSend && !locked(chat) && !action && draft.trim().length > 0;
+  const [selection, select] = useState(null);
+  const target = JSON.stringify([chat.version, chat.provider, chat.model]);
+  const available = work?.canPrompt && !locked(chat);
+  const project = !!available && selection === target;
+  useLayoutEffect(() => { if (!available || selection !== target) select(null); }, [available, selection, target]);
+  const sendable = (project || chat.canSend) && !locked(chat) && !action && draft.trim().length > 0;
   const reason = chat.sendReason || (!chat.busy && chat.queue ? 'Finish queued prompts on your computer.'
     : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.');
   function latest() {
@@ -73,7 +78,9 @@ function Chat({ phone, state, visit }) {
   }, []);
   async function send(event) {
     event.preventDefault();
-    if (sendable && await phone.act('send', chat)) latest();
+    if (!sendable) return;
+    select(null);
+    if (await phone.act(project ? 'work' : 'send', chat)) latest();
   }
   return <div className="conversation">
     <div ref={transcript} className="transcript" role="log" aria-label="Conversation" onScroll={trackPosition}>
@@ -84,8 +91,8 @@ function Chat({ phone, state, visit }) {
       </article>)}</div>
     </div>
     {away && <button className="latest" onClick={latest}><ArrowDown/>Latest</button>}
-    {(action || chat.busy || !chat.canSend || chat.queue > 0) && <button className="activity" onClick={() => visit('Agents')}>
-      <span>{action === 'send' ? 'Sending…' : reason}</span><ChevronRight/>
+    {(action || locked(chat) || (!project && !chat.canSend)) && <button className="activity" onClick={() => visit('Agents')}>
+      <span>{action === 'send' || action === 'work' ? 'Sending…' : reason}</span><ChevronRight/>
     </button>}
     <form className="composer" onSubmit={send}>
       <div className="row"><textarea aria-label="Message" ref={textarea} placeholder="Message Devtonic" rows={1} dir="auto"
@@ -94,9 +101,16 @@ function Chat({ phone, state, visit }) {
         {/* A held press must not transfer to another turn or action after a poll. */}
         {chat.canStop ? <button key={'stop-' + chat.version} type="button" className="round danger" aria-label="Stop turn" disabled={!!action}
           onClick={() => phone.act('stop', chat)}><Square/></button>
-          : <button key={'send-' + chat.version} type="submit" className="round" aria-label="Send message" disabled={!sendable}><ArrowUp/></button>}
+          : <button key={`${project ? 'work' : 'send'}:${target}:${sendable}`} type="submit" className="round"
+            aria-label={project ? 'Send project prompt' : 'Send message'} disabled={!sendable}><ArrowUp/></button>}
       </div>
-      <footer><ShieldCheck/>Chat only<span>{draftLabel(draft, chat.model)}</span></footer>
+      {work && <div key={target} className="choice" role="group" aria-label="Message access">
+        <button type="button" aria-pressed={!project} disabled={!!action} onClick={() => select(null)}>Chat only</button>
+        <button type="button" aria-pressed={project} disabled={!!action || !available} onClick={() => select(target)}>Project work</button>
+      </div>}
+      {project ? <p className="work-note">This turn can edit files and run commands under desktop permissions.</p>
+        : work && !work.canPrompt && chat.canSend && <p className="work-note">{work.promptReason || 'Check project access on your computer.'}</p>}
+      <footer>{!work && <><ShieldCheck/>Chat only</>}<span>{draftLabel(draft, chat.model)}</span></footer>
     </form>
   </div>;
 }
@@ -189,11 +203,75 @@ function Worker({ row, chat, phone, disabled }) {
     </div>}
   </section>;
 }
-function Workers({ workers, ...props }) {
-  if (!workers?.length) return <section className="surface"><p>{workers === undefined ? olderLink
-    : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</p></section>;
-  return <><p>Manage chains approved on your computer. Stopping a chain does not stop the chat.</p>
-    {workers.map(row => <Worker key={`${row.id}:${row.revision}`} row={row} {...props}/>)}</>;
+function Launch({ state, currentWindow, phone, disabled }) {
+  const { chat, work } = state.data;
+  const { steps, queue } = state.workerDraft ?? {};
+  const [review, setReview] = useState(null);
+  const heading = useRef(null);
+  const name = title(chat.chats.find(row => row.id === chat.id));
+  const target = JSON.stringify([state.data.window, currentWindow, chat.id, chat.version, name, chat.provider, chat.model, queue]);
+  const ready = work.canStart && !locked(chat) && !disabled;
+  const reviewing = ready && !!steps && review?.target === target && review.steps.length === steps.length &&
+    steps.every((step, i) => step === review.steps[i]);
+  useLayoutEffect(() => {
+    if (!reviewing) setReview(null);
+    if (reviewing) heading.current.focus();
+  }, [reviewing]);
+  const reason = !work.canStart || locked(chat) ? <p>{work.startReason || 'Finish the current turn and queued prompts first.'}</p> : null;
+  if (!steps) return <><button className="primary" disabled={!ready} onClick={() => phone.editWorker(chat, { steps: [''], queue: false })}>
+    <Workflow/>New worker</button>{reason}</>;
+  const setSteps = steps => phone.editWorker(chat, { steps, queue });
+  function start() {
+    if (!reviewing) return;
+    setReview(null);
+    return queue ? phone.act('workerQueue', chat) : phone.act('workerStart', chat, steps);
+  }
+  const description = 'Runs scripts/chain/queue.mjs on your computer to choose up to 32 stages. Only use a project queue you trust.';
+  if (reviewing) return <section className="surface stack launch" key="review">
+    <h2 tabIndex={-1} ref={heading}>Review worker launch</h2>
+    <Fields entries={{ Project: currentWindow, Chat: name, Provider: chat.provider, Model: chat.model }}/>
+    {queue ? <p>{description}</p> : steps.map((step, i) => <div key={i}>
+      <small>Stage {i + 1} of {steps.length}</small><div className="stage-text" dir="auto">{step}</div>
+    </div>)}
+    <p>Each stage can incur model charges, share project files, edit files and run commands under desktop permissions. Workers may continue after you disconnect.</p>
+    <button className="secondary" onClick={() => setReview(null)}>Edit request</button>
+    <button className="primary" onClick={start}>Confirm start</button>
+  </section>;
+  const valid = queue || validSteps(steps);
+  return <section className="surface stack launch" key="edit">
+    <h2>New worker</h2>
+    <div className="choice" role="group" aria-label="Worker source">
+      <button aria-pressed={!queue} disabled={disabled} onClick={() => phone.editWorker(chat, { steps, queue: false })}>Custom stages</button>
+      <button aria-pressed={queue} disabled={disabled} onClick={() => phone.editWorker(chat, { steps, queue: true })}>Project queue</button>
+    </div>
+    {queue ? <p>{description}</p> : <>
+      <p>Write one prompt for a single worker. Add stages to run a chain in order.</p>
+      {steps.map((step, i) => <div key={i}>
+        <div className="row"><small>Stage {i + 1}</small>
+          {steps.length > 1 && <button key={steps.length} className="danger" aria-label={`Remove stage ${i + 1}`} disabled={disabled}
+            onClick={() => setSteps(steps.filter((_, n) => n !== i))}><X/></button>}</div>
+        <textarea aria-label={`Stage ${i + 1}`} rows={3} dir="auto" disabled={disabled} value={step}
+          placeholder="What should the worker do?" autoComplete="off" autoCorrect="off" spellCheck={false}
+          onChange={e => setSteps(steps.map((old, n) => i === n ? e.target.value : old))}/>
+      </div>)}
+      <p className={!valid && steps.every(Boolean) ? 'limit' : ''}>Use 1–32 nonempty plain text stages, up to 4,000 characters each and 100,000 UTF-8 bytes total.</p>
+      <button className="secondary" disabled={disabled || steps.length >= 32} onClick={() => setSteps([...steps, ''])}>Add stage</button>
+    </>}
+    {reason}
+    <button key={target} className="primary" disabled={!ready || !valid} onClick={() => setReview({ target, steps })}>Review launch</button>
+    <button disabled={disabled} onClick={() => phone.editWorker(chat, null)}>Cancel</button>
+  </section>;
+}
+function Workers({ state, currentWindow, phone, disabled }) {
+  const { chat, work, workers } = state.data;
+  return <>
+    {work ? <Launch key={`${state.data.window}:${chat.id}`} {...{ state, currentWindow, phone, disabled }}/> :
+      <p>To start workers, save drafts, update Suite, unlink and pair again with Allow project work on your computer.</p>}
+    {workers?.length ? <><p>Stopping a chain does not stop the chat.</p>
+      {workers.map(row => <Worker key={`${state.data.window}:${row.id}:${row.revision}`} {...{ row, chat, phone, disabled }}/>)}</> :
+      <section className="surface"><p>{workers === undefined ? olderLink
+        : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</p></section>}
+  </>;
 }
 function Mission({ mission }) {
   if (!mission) return <div className="empty"><Flag/><h2>No mission yet</h2><p>Set up Mission in Suite to see progress here.</p></div>;
@@ -205,11 +283,44 @@ function Mission({ mission }) {
       {mission.phases.length ? mission.phases.map((phase, i) => <Item key={i} text={phase.title} status={phase.status}/>) : <p>No phases saved.</p>}
     </section><p>Read only. Edit this mission on your computer.</p></>;
 }
-function Settings({ state, phone, light, setLight, large, setLarge }) {
-  const { project, slot, chat } = state.data;
-  return <><small>Linked workspace</small><section className="surface"><Fields entries={{ Workspace: project,
-    Window: slot || 'Temporary', Relay: state.host, Provider: chat.provider, Model: chat.model }}/></section>
-    <p>Phone messages are chat only. Files, tools and approvals stay on your computer.</p>
+function UnavailableDrafts({ drafts, phone, disabled }) {
+  const [review, setReview] = useState(null);
+  // Polls can recreate the same list, or replace it with different drafts of the same count.
+  const matches = list => !!review && list?.length === review.drafts.length && review.drafts.every(({ key, label, text }, i) =>
+    list[i].key === key && list[i].label === label && list[i].text === text);
+  const open = matches(drafts);
+  useLayoutEffect(() => { if (!open) setReview(null); }, [open]);
+  function discard() {
+    const latest = phone.read();
+    if (!latest.action && matches(latest.unavailableDrafts)) return phone.discardUnavailable();
+  }
+  if (!open) return <button className="secondary" onClick={() => setReview({ drafts })}>Review unavailable drafts</button>;
+  return <section className="surface stack recovery">
+    <h2>Unavailable drafts</h2>
+    <p>These drafts belong to windows or chats you can’t open. Select any text you want to copy. Nothing will be sent.</p>
+    {drafts.map(({ key, label, text }) => <label key={key}>
+      <bdi>{label}</bdi>
+      <textarea readOnly value={text} rows={3} dir="auto" autoComplete="off" autoCorrect="off" spellCheck={false}/>
+    </label>)}
+    {review.confirm ? <>
+      <p>Discard all drafts shown here? This can’t be undone.</p>
+      <button key="keep" className="secondary" onClick={() => setReview({ drafts })}>Keep drafts</button>
+      <button key="confirm" className="secondary danger" disabled={disabled} onClick={discard}>Confirm discard</button>
+    </> : <>
+      <button key="hide" className="secondary" onClick={() => setReview(null)}>Hide drafts</button>
+      <button key="discard" className="secondary danger" disabled={disabled} onClick={() => setReview({ drafts, confirm: true })}>Discard unavailable drafts</button>
+    </>}
+  </section>;
+}
+function Settings({ state, currentWindow, phone, light, setLight, large, setLarge }) {
+  const { chat } = state.data;
+  return <><small>Linked workspace</small><section className="surface"><Fields entries={{ Workspace: currentWindow,
+    Relay: state.host, Provider: chat.provider, Model: chat.model }}/></section>
+    <p>{state.data.work ? 'Project work and worker launches use desktop permissions and may incur charges.'
+      : 'Messages use Chat only. To start work, pair again with Allow project work.'} Tool approvals stay on the computer.</p>
+    <p>{state.data.windows ? 'Switch open workspaces in the menu. Keep the originally linked window open.'
+      : 'To switch windows, pair again with Share open workspaces.'}</p>
+    {!!state.unavailableDrafts?.length && <UnavailableDrafts drafts={state.unavailableDrafts} phone={phone} disabled={!!state.action}/>}
     <small>Display</small><section className="surface list">
       {[['Dark mode', !light, () => setLight(!light)], ['Larger messages', large, () => setLarge(!large)]].map(([text, checked, toggle]) =>
         <button role="switch" aria-checked={checked} key={text} onClick={toggle}>{text}<i/></button>)}
@@ -220,7 +331,8 @@ function Settings({ state, phone, light, setLight, large, setLarge }) {
   </>;
 }
 
-function Navigation({ open, setOpen, trigger, tab, visit, data: { project, slot, chat } }) {
+function Navigation({ open, setOpen, trigger, tab, visit, data, workspace, windowLabel, phone, disabled }) {
+  const { chat, windows } = data;
   const drawer = useRef(null);
   useLayoutEffect(() => {
     // The trigger is recorded on open, so mounting Chat never steals focus.
@@ -246,10 +358,21 @@ function Navigation({ open, setOpen, trigger, tab, visit, data: { project, slot,
   return <div className="scrim" inert={!open} onClick={event => { if (event.target === event.currentTarget) setOpen(false); }}>
     <section className="drawer" ref={drawer} id="navigation" role="dialog" aria-modal="true" aria-label="Navigation">
       <div className="drawer-title row"><Folder className="accent"/>
-        <div><small>Workspace{slot > 1 && ` · Window ${slot}`}</small><h2><bdi>{project}</bdi></h2></div>
+        <div><small>Workspace{windowLabel}</small><h2><bdi>{workspace}</bdi></h2></div>
         <button aria-label="Close navigation" onClick={() => setOpen(false)}><X/></button>
       </div>
-      <nav aria-label="Workspace">{Object.entries(tabs).map(([name, Icon]) => <button key={name}
+      <nav aria-label="Workspace">
+        {windows && <div className="windows">
+          <small>Open workspaces</small>
+          {windows.map(row => {
+            const current = row.id === data.window;
+            return <button key={row.id} aria-current={current || undefined} disabled={disabled || current}
+              onClick={async () => { if (await phone.switchWindow(row)) { visit('Chat'); setOpen(false); } }}>
+              <bdi>{windowTitle(data, row)}</bdi>{current ? <Check/> : <ChevronRight/>}
+            </button>;
+          })}
+        </div>}
+        {Object.entries(tabs).map(([name, Icon]) => <button key={name}
         onClick={() => { visit(name); setOpen(false); }} aria-current={name === tab ? 'page' : undefined}>
         <Icon/>{name}{name === 'Agents' && chat.busy && <i className="dot"/>}
       </button>)}</nav>
@@ -304,7 +427,10 @@ function useWorkspaceViewport() {
 
 export function Workspace(props) {
   const { state, phone, large } = props;
-  const { project, slot, chat, mission, workers, tasks } = state.data;
+  const { project, slot, chat, mission, tasks } = state.data;
+  const workspace = project || 'Linked workspace';
+  const currentWindow = windowTitle(state.data, { id: state.data.window, project: workspace, slot });
+  const windowLabel = currentWindow.slice(workspace.length);
   const [tab, visit] = useState('Chat');
   const [open, setOpen] = useState(false);
   const trigger = useRef(null);
@@ -315,12 +441,12 @@ export function Workspace(props) {
     if (id === chat.id || await phone.act(id == null ? 'new' : 'select', chat, id)) visit('Chat');
   }
   return <div className="phone-shell" ref={shell}>
-    <main inert={open} className={'workspace' + (large ? ' large' : '')}>
+    <main key={state.data.window ?? state.data.draftScope} inert={open} className={'workspace' + (large ? ' large' : '')}>
       <header className="topbar">
         <button aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={open} aria-controls="navigation"
           onClick={event => { trigger.current = event.currentTarget; setOpen(true); }}><Menu/></button>
         <div><h1>{tab === 'Chat' ? title(active) : tab}</h1>
-          <span><i className="dot"/><bdi>{project}</bdi>{slot > 1 && ` · Window ${slot}`}</span></div>
+          <span><i className="dot"/><bdi>{workspace}</bdi><bdi className="window-label">{windowLabel}</bdi></span></div>
         {['Chat', 'History'].includes(tab) && <button className="accent" aria-label="New chat" onClick={() => choose()}
           disabled={disabled || locked(chat)}><SquarePen/></button>}
       </header>
@@ -328,12 +454,12 @@ export function Workspace(props) {
       {tab === 'Chat' ? <Chat key={chat.id} {...{ state, phone, visit }}/> : <div className="page" key={tab}>
         {tab === 'History' && <History {...{ chat, choose, disabled }}/>}
         {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
-        {tab === 'Workers' && <Workers {...{ workers, chat, phone, disabled }}/>}
+        {tab === 'Workers' && <Workers {...{ state, currentWindow, phone, disabled }}/>}
         {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}
-        {tab === 'Settings' && <Settings {...props}/>}
+        {tab === 'Settings' && <Settings {...props} currentWindow={currentWindow}/>}
       </div>}
     </main>
-    <Navigation {...{ open, setOpen, trigger, tab, visit }} data={state.data}/>
+    <Navigation {...{ open, setOpen, trigger, tab, visit, workspace, windowLabel, phone, disabled }} data={state.data}/>
   </div>;
 }

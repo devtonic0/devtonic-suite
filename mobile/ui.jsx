@@ -49,6 +49,20 @@ export function Detail({ children, style }) {
 export function Heading({ children }) {
   return <Text accessibilityRole="header" style={[common.heading, { color: useColors().fg }]}>{children}</Text>;
 }
+export function Choice({ labels, value, onChange, disabled, blockSecond }) {
+  const p = useColors();
+  return <View style={[common.row, { gap: 3, borderRadius: 13, backgroundColor: p.bg, padding: 3 }]}>
+    {labels.map((label, i) => {
+      const selected = value === label, blocked = !!disabled || (i === 1 && !!blockSecond);
+      return <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
+        accessibilityState={{ selected, disabled: blocked }} disabled={blocked} onPress={() => onChange(label)}
+        style={({ pressed }) => [common.flex, { minHeight: 44, justifyContent: 'center', borderRadius: 10,
+          backgroundColor: selected || pressed ? p.tint : 'transparent', opacity: blocked ? 0.55 : 1 }]}>
+        <Text style={{ textAlign: 'center', color: selected ? p.ink : p.dim, fontSize: 14, fontWeight: '600' }}>{label}</Text>
+      </Pressable>;
+    })}
+  </View>;
+}
 export function Button({ title, icon: Icon, onPress, primary, danger, disabled, compact, style }) {
   const p = useColors();
   const color = danger ? p.red : primary ? p.onAccent : p.fg;
@@ -75,7 +89,7 @@ export function UnlinkButton({ phone, disabled }) {
   return <Card>
     <Heading>Remove this link?</Heading>
     <Detail>Unsaved phone drafts will be lost. Conversations stay on your computer.</Detail>
-    <Button danger title="Confirm unlink" onPress={phone.unlink}/>
+    <Button danger title="Confirm unlink" disabled={disabled} onPress={phone.unlink}/>
     <Button title="Cancel" onPress={() => setConfirm(false)}/>
   </Card>;
 }

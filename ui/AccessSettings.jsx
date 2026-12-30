@@ -121,7 +121,7 @@ export function AccessSettings({ saving }) {
     </section>
     <section className="route-card access-card" aria-label="Link a phone">
       <h2><Smartphone size={16} /> Mobile companion</h2>
-      {!linked && <p>A relay forwards encrypted messages between your devices. Paste its public HTTPS or wss:// address in <strong>Link a phone</strong>, then scan the private code in the companion.</p>}
+      {!linked && <p>Paste your relay’s public HTTPS or wss:// address in <strong>Link a phone</strong>, then scan the private code. When comparing codes, choose <strong>Allow project work</strong> to prompt workers and start chains or <strong>Share open workspaces</strong> to switch windows.</p>}
       <div className="access-row">
         <span role="status">{linkLabel(phone)}</span>
         {linked ? <button className="tb-btn" disabled={pending} onClick={() => run('phone.unlink')}>Unlink phone</button>
@@ -131,7 +131,11 @@ export function AccessSettings({ saving }) {
       {!linked && <AccessHint id={phoneHint} reason={phoneReason} />}
       {failure?.name.startsWith('phone.') && <p role="alert">{failure.message}</p>}
       {!linked && <RelaySetup />}
-      {linked && <p>The phone can read chats and Mission, send chat-only messages and stop a turn. New links also show Tasks and can pause, resume or stop approved worker chains. The phone cannot approve tools.</p>}
+      {linked && phone !== 'unavailable' && <>
+        <p><strong>{access.work ? 'Project work enabled' : 'Chat only'} · {access.windows ? 'All open workspaces' : 'This window only'}</strong></p>
+        <p>New links show Tasks and can pause, resume or stop worker chains. {access.work && 'Project prompts and new chains use desktop permissions and may incur charges. '}The phone cannot approve tools.</p>
+        <p>{access.windows && 'Keep this window open to use the switcher. '}To change access, save your phone drafts, unlink and pair again.</p>
+      </>}
       {phone === 'unavailable' ? <p role="alert">Check profile permissions and reopen Suite, or unlink to remove the saved pairing.</p>
         : <p>Your phone reconnects when you reopen this workspace window. Unlink to stop access. Full access is not required.</p>}
     </section>

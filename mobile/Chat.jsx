@@ -4,7 +4,7 @@ import ArrowUp from 'lucide-react-native/icons/arrow-up';
 import ArrowDown from 'lucide-react-native/icons/arrow-down';
 import ShieldCheck from 'lucide-react-native/icons/shield-check';
 import Square from 'lucide-react-native/icons/square';
-import { Button, Detail, Heading, Mark, common as c, mono, useColors } from './ui';
+import { Button, Choice, Detail, Heading, Mark, common as c, mono, useColors } from './ui';
 import { draftLabel } from './session.mjs';
 
 function Bubble({ item, large }) {
@@ -23,10 +23,15 @@ function Bubble({ item, large }) {
 }
 
 export function Chat({ phone, state, options, visit }) {
-  const { data: { chat }, draft, action } = state;
+  const { data: { chat, work }, draft, action } = state;
   const p = useColors(), list = useRef(null), following = useRef(true);
   const [scrolled, setScrolled] = useState(false);
-  const canSend = chat.canSend && !chat.busy && !chat.queue && !action && !!draft.trim();
+  const [selection, select] = useState(null);
+  const target = JSON.stringify([chat.version, chat.provider, chat.model]);
+  const available = work?.canPrompt && !chat.busy && !chat.queue;
+  const project = available && selection === target;
+  useLayoutEffect(() => { if (!available || selection !== target) select(null); }, [available, selection, target]);
+  const canSend = (project || chat.canSend) && !chat.busy && !chat.queue && !action && !!draft.trim();
   const reason = chat.sendReason || (!chat.busy && chat.queue > 0 ? 'Finish or remove queued prompts on your computer.'
     : chat.busy ? chat.status || 'Working…' : 'Check the active chat on your computer.');
   // Offset zero is the newest message in this inverted list. Keep user intent
@@ -45,7 +50,11 @@ export function Chat({ phone, state, options, visit }) {
   }
   const last = chat.messages[chat.messages.length - 1]?.text;
   useLayoutEffect(follow, [last, chat.messages.length]);
-  async function send() { if (await phone.act('send', chat)) latest(); }
+  async function send() {
+    if (!canSend) return;
+    select(null);
+    if (await phone.act(project ? 'work' : 'send', chat)) latest();
+  }
   return <View style={[c.flex, s.column]}>
     <FlatList ref={list} accessibilityLabel="Conversation" data={[...chat.messages].reverse()} inverted={chat.messages.length > 0} style={c.flex}
       contentContainerStyle={[s.messages, !chat.messages.length && s.empty]}
@@ -59,10 +68,10 @@ export function Chat({ phone, state, options, visit }) {
         <Detail style={{ textAlign: 'center' }}>Messages appear here and in the active chat on your computer.</Detail>
       </View>}/>
     {scrolled && <Button compact title="Latest message" icon={ArrowDown} style={{ alignSelf: 'center' }} onPress={latest}/>}
-    {(chat.busy || chat.queue > 0 || !chat.canSend || !!action) && <Pressable accessibilityRole="button" accessibilityLabel="View turn details"
+    {(chat.busy || chat.queue > 0 || (!project && !chat.canSend) || !!action) && <Pressable accessibilityRole="button" accessibilityLabel="View turn details"
       onPress={() => visit('Agents')} style={[c.row, s.activity]}>
       {(action || chat.busy) && <ActivityIndicator size="small" color={p.accent}/>}
-      <Text numberOfLines={2} style={[c.small, c.flex, { color: p.dim }]}>{action === 'send' ? 'Sending…' : reason}</Text>
+      <Text numberOfLines={2} style={[c.small, c.flex, { color: p.dim }]}>{action === 'send' || action === 'work' ? 'Sending…' : reason}</Text>
     </Pressable>}
     <View style={[s.compose, { backgroundColor: p.panel, borderColor: p.edge }]}>
       <View style={[c.row, { alignItems: 'flex-end' }]}>
@@ -71,11 +80,16 @@ export function Chat({ phone, state, options, visit }) {
           importantForAutofill="no" textContentType="none" keyboardAppearance={options.dark ? 'dark' : 'light'}
           style={[c.flex, s.input, { color: p.fg }]}/>
         {chat.canStop ? <Button key={'stop-' + chat.version} title="Stop turn" icon={Square} compact danger disabled={!!action} onPress={() => phone.act('stop', chat)}/> :
-          <Button key={'send-' + chat.version} title="Send message" icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
+          <Button key={`${project ? 'work' : 'send'}:${target}:${!!canSend}`} title={project ? 'Send project prompt' : 'Send message'}
+            icon={ArrowUp} primary compact disabled={!canSend} onPress={send}/>}
       </View>
+      {!!work && <Choice key={target} labels={['Chat only', 'Project work']} value={project ? 'Project work' : 'Chat only'}
+        disabled={!!action} blockSecond={!available} onChange={label => select(label === 'Project work' ? target : null)}/>}
+      {project ? <Detail style={{ color: p.amber }}>This turn can edit files and run commands under desktop permissions.</Detail>
+        : work && !work.canPrompt && <Detail>{work.promptReason || 'Check project access on your computer.'}</Detail>}
       <View style={[c.row, { gap: 6, paddingHorizontal: 4, paddingBottom: 3 }]}>
-        <ShieldCheck size={15} color={p.accent}/>
-        <Text style={{ color: p.ink, fontWeight: '600', fontSize: 13 }}>Chat only</Text>
+        {!work && <><ShieldCheck size={15} color={p.accent}/>
+          <Text style={{ color: p.ink, fontWeight: '600', fontSize: 13 }}>Chat only</Text></>}
         <Text style={[c.flex, { color: p.dim, textAlign: 'right', fontSize: 13 }]} numberOfLines={1}>{draftLabel(draft, chat.model)}</Text>
       </View>
     </View>

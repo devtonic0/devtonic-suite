@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const bundle = buildSync({ stdin: { resolveDir: directory, contents: `
   export { StudioContext } from './bridge.js';
+  export { default as Config } from './Config.jsx';
   export { default as Workers } from './Workers.jsx';
   export { default as Setup } from './Setup.jsx';
   export { default as Chat, Agents } from './Chat.jsx';` },
@@ -149,7 +150,8 @@ test('status, access, Auto preview and queue sit above the frame; model and send
     assert.ok(status.includes(label), label);
     assert.ok(!frame.includes(label), label);
   }
-  assert.match(frame, /<textarea[^>]*class="chat-input".*Choose model.*Use profile model.*Configure Auto routing.*Review files.*Stop turn/);
+  assert.match(frame, /<textarea[^>]*class="chat-input".*Choose model.*<select[^>]*aria-label="Reasoning effort".*Configure Auto routing.*Review files.*Stop turn/);
+  assert.doesNotMatch(frame, /Use profile model/);
   const [blocked, input] = show(Chat, { busy: false, pending: [], missing: true }, { locked: true }).split('class="composer"');
   assert.match(blocked, /class="chat-status".*Agent not found.*Open.*review/i);
   assert.match(input, /class="send-btn" disabled/);
@@ -180,6 +182,9 @@ test('Full access stays explicit while locked, and phone and Chat only limits st
   assert.match(active.replace(/<[^>]*>/g, ''), /Full access.*Tools run without asking.*Settings/);
   assert.match(active, /title="[^"]*Turn off Full access[^"]*Settings/);
   assert.match(show(Chat, { projectTools: true, remoteTurn: true }, { access }), /Phone turn · chat only/);
+  const remoteWork = show(Chat, { projectTools: true, remoteTurn: true, remoteWork: true }, { access });
+  assert.match(remoteWork, /Phone turn · project work/);
+  assert.doesNotMatch(remoteWork, /Phone turn · chat only/);
   const off = show(Chat, { projectTools: false, busy: false, pending: [] }, { access });
   assert.match(off, /data-full="false".*Chat only/);
   assert.doesNotMatch(off, /aria-pressed="true"/);
@@ -222,7 +227,7 @@ test('Chat keeps its native switcher and guards editing, row boundaries and prio
 });
 
 // Let React mount and retire keyed controls, without a native webview or dock.
-async function mountChat(t, setup = {}, runs) {
+async function mountChat(t, setup = {}, runs, profile) {
   globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget() }));
@@ -232,7 +237,7 @@ async function mountChat(t, setup = {}, runs) {
     delete globalThis.IS_REACT_ACT_ENVIRONMENT;
   });
   const app = { active: 'editor', calls: [], allow: true, actions: {}, steps: [], setup, controls: {}, panels: [], notices: [],
-    workers: { runs: runs || [] }, chat: {}, dirty: {}, confirm: async () => true };
+    workers: { runs: runs || [] }, chat: {}, dirty: {}, writing: {}, confirm: async () => true };
   const Control = react.forwardRef((props, ref) => {
     const [node] = react.useState(() => ({ clientHeight: 40, focus() { app.active = this; },
       showModal() { app.dialog = this; }, close() { app.dialog = null; } }));
@@ -255,6 +260,8 @@ async function mountChat(t, setup = {}, runs) {
       return () => { if (app.controls[props.className] === node) delete app.controls[props.className]; };
     }, [props.className]);
     if (props['aria-label']) app[props['aria-label']] = node;
+    if (props.className === 'chat-effort') app.effort = node;
+    if (props.className === 'cfg-option') app[props['data-setting']] = props.children[1].props;
     if (props.className === 'chat-hint') app[props.children[0].split(' · ')[0].trim()] = node;
     return react.Children.toArray(props.children).filter(react.isValidElement);
   });
@@ -268,25 +275,30 @@ async function mountChat(t, setup = {}, runs) {
       observe(node) { node.resized = this.resize; }
       disconnect() {}
     });
-  const { StudioContext, Chat, Setup, Workers } = mounted.exports;
+  const { StudioContext, Chat, Setup, Workers, Config } = mounted.exports;
   const drafts = { 1: 'other draft', 2: 'my draft' };
   const call = async (...args) => {
+    if (args[0] === 'config.schema') return profile.schema;
+    if (args[0] === 'config.read') return profile.read ? profile.read() : profile.saved;
     if (args[0] === 'local.list') return { models: [], job: { busy: false } };
     if (args[0] === 'setup.catalog') return [{ id: 'custom', kind: 'local', models: ['demo'] },
       { id: 'example', kind: 'key', models: ['alpha'] }, { id: 'openai-codex', kind: 'codex', models: ['beta'] }];
     app.calls.push(args);
+    if (args[0] === 'config.save') return profile.save(args[1]);
     return app.allow;
   };
   function Host({ id, version, pending, chats }) {
     const [draft, setDraft] = react.useState(drafts[2]);
-    const state = { project: 'demo', review: { locked: app.locked }, workspace: { view: { drafts } }, workers: app.workers,
+    const config = profile && { ...profile.saved.values, revision: profile.saved.revision };
+    const state = { config, project: 'demo', review: { locked: app.locked }, workspace: { view: { drafts } }, workers: app.workers,
       setup: { endpoint: 'http://localhost:8080/v1', keys: [], firstRun: false, ...app.setup },
       chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1, ...app.chat } };
     const value = { state, draft, setDraft, call, act: call, markDirty(id, dirty) { app.dirty[id] = dirty; },
-      markWriting() {}, openWorker() {}, access: app.access, open: panel => app.panels.push(panel),
+      writing: app.writing, dirty: app.dirty, configPage: 'chat', markWriting(id, value) { app.writing[id] = value; },
+      openWorker() {}, access: app.access, open: panel => app.panels.push(panel),
       notify: text => app.notices.push(text), confirm: app.confirm };
     return createElement(StudioContext.Provider, { value }, createElement(Chat), createElement(Setup),
-      runs && createElement(Workers));
+      runs && createElement(Workers), profile?.open && createElement(Config));
   }
   app.openSetup = detail => act(() => { window.dispatchEvent(new CustomEvent('studio:setup', { detail })); });
   app.click = name => {
@@ -302,6 +314,95 @@ async function mountChat(t, setup = {}, runs) {
   await app.show(2, 4);
   return app;
 }
+
+const effort = 'agent.reasoning_effort';
+function profileFixture() {
+  return {
+    schema: { live: { [effort]: ['', 'low', 'high'], 'agent.max_turns': 12 } },
+    saved: { revision: 'initial', values: { [effort]: 'low', 'agent.max_turns': 8, 'terminal.backend': 'docker' },
+      personas: { Custom: 'Stay brief.' }, routes: { test: { enabled: true, cheap: 'demo' } } },
+    save(data) { return this.saved = { ...data, revision: 'next' }; },
+  };
+}
+
+test('composer saves only a host choice, keeps the draft, and refreshes an open clean Config', async t => {
+  const profile = profileFixture();
+  profile.open = true;
+  const original = structuredClone(profile.saved);
+  const app = await mountChat(t, {}, undefined, profile);
+  assert.ok(app.effort, 'missing composer effort');
+  const change = value => act(async () => app.effort.props.onChange({ target: { value } }));
+  assert.equal(app.effort.props.value, 'low');
+  assert.deepEqual(react.Children.toArray(app.effort.props.children).map(option => option.props.value), ['', 'low', 'high']);
+  await change('low');
+  await change('ultra');
+  assert.deepEqual(app.calls, []);
+  await change('high');
+  assert.deepEqual(app.calls, [['config.save', { ...original, values: { ...original.values, [effort]: 'high' } }]]);
+  await app.show(2, 5);
+  assert.equal(app.effort.props.value, 'high');
+  assert.equal(app[effort].value, 'high');
+  assert.ok(!app.dirty.config);
+  assert.equal(app['Message Devtonic'].props.value, 'my draft');
+  await change('');
+  assert.equal(app.calls.at(-1)[1].revision, 'next');
+  assert.equal(app.calls.at(-1)[1].values[effort], '');
+});
+
+test('composer does not bypass review, queue, turn, write or dirty Config locks', async t => {
+  const profile = profileFixture();
+  profile.open = true;
+  const app = await mountChat(t, {}, undefined, profile);
+  assert.ok(app.effort, 'missing composer effort');
+  async function blocked(pending) {
+    await app.show(2, 4, pending);
+    assert.ok(app.effort.props.disabled);
+    await act(async () => app.effort.props.onChange({ target: { value: 'high' } }));
+    assert.deepEqual(app.calls, []);
+  }
+  await blocked(['paused']);
+  app.locked = true;
+  await blocked();
+  app.locked = false;
+  app.chat.busy = true;
+  await blocked();
+  app.chat.busy = false;
+  app.writing.code = true;
+  await blocked();
+  app.writing.code = false;
+  act(() => app['agent.max_turns'].onChange({ target: { value: '27' } }));
+  await blocked();
+  assert.match(app.effort.props.title, /Config/);
+  profile.saved = { ...profile.saved, revision: 'newer' };
+  await blocked();
+  assert.equal(app['agent.max_turns'].value, 27);
+  assert.ok(app.dirty.config);
+});
+
+test('effort refuses stale reads and duplicate changes, reports host refusal without claiming the new value', async t => {
+  const profile = profileFixture();
+  const app = await mountChat(t, {}, undefined, profile);
+  assert.ok(app.effort, 'missing composer effort');
+  const change = () => app.effort.props.onChange({ target: { value: 'high' } });
+  profile.read = () => ({ ...profile.saved, revision: 'other' });
+  await act(change);
+  assert.deepEqual(app.calls, []);
+  assert.match(app.notices.at(-1), /changed/i);
+  const read = Promise.withResolvers();
+  profile.read = () => read.promise;
+  profile.save = () => { throw Error('Profile in use'); };
+  await act(async () => {
+    const first = change();
+    const second = change();
+    assert.ok(Object.values(app.writing).some(Boolean));
+    read.resolve(profile.saved);
+    await Promise.all([first, second]);
+  });
+  assert.equal(app.calls.length, 1);
+  assert.match(app.notices.at(-1), /Profile in use/);
+  assert.equal(app.effort.props.value, 'low');
+  assert.ok(!Object.values(app.writing).some(Boolean));
+});
 
 test('chat follows growing content and a new turn, but preserves scrollback until the reader returns', async t => {
   const app = await mountChat(t);

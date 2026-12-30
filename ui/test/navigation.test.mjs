@@ -22,7 +22,7 @@ function render(t, saved = {}) {
 }
 
 function checkGroup(html, group, expanded, links) {
-  const section = html.split('<section>').find(s => s.split('</section>')[0].includes(`aria-label="${group}"`))?.split('</section>')[0];
+  const section = html.split('<section>').slice(1).find(s => s.split('</section>')[0].includes(`aria-label="${group}"`))?.split('</section>')[0];
   assert.ok(section, `Missing ${group} toggle`);
   const toggle = section.match(/<button [^>]*>/)?.[0];
   assert.ok(toggle.includes(`aria-expanded="${expanded}"`));
@@ -34,26 +34,26 @@ function checkGroup(html, group, expanded, links) {
   for (const label of links) assert.ok(section.includes(`aria-label="${label}"`));
 }
 
-test('Workers stays next to Agents with a separate activity dot and no collapsible parent', t => {
+test('Workspace opens by default with Workers next to Agents; Google and Project start collapsed', t => {
   const html = render(t);
+  checkGroup(html, 'Workspace', true, ['chat', 'workspaces', 'tasks', 'workers', 'code']);
   const workspace = html.split('<section>')[1].split('</section>')[0];
   assert.match(workspace, /data-panel="tasks".*data-panel="workers"[^>]*>.*class="dot busy"/);
-  assert.doesNotMatch(workspace, /aria-expanded|hidden=""/);
+  checkGroup(html, 'Google', false, ['gmail', 'calendar']);
+  checkGroup(html, 'Project', false, ['mission', 'git', 'progress', 'notes', 'map', 'secrets', 'Open system terminal']);
+  assert.equal(html.match(/aria-expanded=/g).length, 3);
 });
 
-test('Google and Project are initially open; Terminal belongs to the Project disclosure', t => {
-  const html = render(t);
-  checkGroup(html, 'Google', true, ['gmail', 'calendar']);
-  checkGroup(html, 'Project', true, ['mission', 'git', 'progress', 'notes', 'map', 'secrets', 'Open system terminal']);
-  assert.equal(html.match(/aria-expanded=/g).length, 2);
-});
-
-test('collapsed groups restore independently, even with an open panel and the compact sidebar', t => {
-  for (const [google, project] of [['1', '0'], ['0', '1'], ['1', '1'], ['invalid', undefined]]) {
-    const html = render(t, { 'suite.compact': '1', 'suite.collapsed.Google': google, 'suite.collapsed.Project': project });
-    assert.match(html, /class="rail compact"/);
-    checkGroup(html, 'Google', google !== '1', ['gmail', 'calendar']);
-    checkGroup(html, 'Project', project !== '1', ['mission', 'Open system terminal']);
-    assert.match(html, /data-panel="gmail" aria-pressed="true"/);
+test('sidebar preferences restore independently in either width, even with an open hidden panel', t => {
+  for (const compact of ['0', '1']) {
+    for (const [workspace, google, project] of [['1', '1', '0'], ['1', '0', '1'], ['0', '0', '0'], ['bad', 'bad', undefined]]) {
+      const html = render(t, { 'suite.compact': compact, 'suite.collapsed.Workspace': workspace,
+        'suite.collapsed.Google': google, 'suite.collapsed.Project': project });
+      assert.equal(html.includes('class="rail compact"'), compact === '1');
+      checkGroup(html, 'Workspace', workspace !== '1', ['chat', 'workers']);
+      checkGroup(html, 'Google', google === '0', ['gmail', 'calendar']);
+      checkGroup(html, 'Project', project === '0', ['mission', 'Open system terminal']);
+      assert.match(html, /data-panel="gmail" aria-pressed="true"/);
+    }
   }
 });

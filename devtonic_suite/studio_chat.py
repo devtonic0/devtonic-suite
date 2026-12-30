@@ -122,7 +122,8 @@ class ChatController:
             'provider': self.provider, 'model': self.model, 'missing': self._missing,
             'actualModel': ws.actual_model or self.model, 'sessionModel': ws.session_model, 'tier': ws.tier,
             'plan': chat.plan, 'received': chat.received, 'requests': list(chat.requests),
-            'projectTools': ws.project_access, 'remoteTurn': ws.phone_turn, 'activity': chat.activity,
+            'projectTools': ws.project_access, 'remoteTurn': ws.phone_turn, 'remoteWork': ws.phone_work,
+            'activity': chat.activity,
             'filesVersion': self._files_version,
             'contextPairs': len(chat.restored) // 2, 'contextReady': bool(ws.resume_history),
             'turn': self.turn, 'elapsed': chat.elapsed, 'status': chat.status,
@@ -369,7 +370,7 @@ class ChatController:
         except ProjectError:
             raise ProjectError(_FOLDER) from None
 
-    def handle(self, name, args, *, phone_admission=None):
+    def handle(self, name, args, *, phone_admission=None, phone_work=False):
         if (self._closed or not isinstance(name, str) or not isinstance(args, dict)
                 or type(args.get('id')) is not int or args['id'] != self.active):
             raise ProjectError(_STALE)
@@ -383,6 +384,9 @@ class ChatController:
             if type(args.get('version')) is not int or args['version'] != self._version:
                 raise ProjectError(_STALE)
         ws = self.workspace
+        if phone_work and (phone_admission is None or name != 'chat.send' or ws.project is not self.project
+                           or ws.project_access is not True or not ws.approve):
+            raise ProjectError('Choose a project-enabled chat on the computer.')
         if name in ('chat.new', 'chat.close', 'chat.select', 'chat.rename'):
             self._conversation(name, args)
         elif name == 'chat.access':
@@ -405,7 +409,7 @@ class ChatController:
             destination = profile.public_route(args['provider'], args['model'])
             if not destination or destination != (self.provider, self.model):
                 raise ProjectError('Check the provider and model for this chat before sending.')
-            self._submit(name, args, phone_admission=phone_admission)
+            self._submit(name, args, phone_admission=phone_admission, phone_work=phone_work)
         elif name == 'chat.stop':
             if not ws.can_stop:
                 raise ProjectError('No running turn to stop.')
@@ -424,7 +428,7 @@ class ChatController:
                 ws.move(args['index'], args['target'])
         self._version += 1
 
-    def _submit(self, name, args, *, phone_admission=None):
+    def _submit(self, name, args, *, phone_admission=None, phone_work=False):
         ws = self.workspace
         root = self._check_project()
         if name == 'chat.resume':
@@ -452,7 +456,7 @@ class ChatController:
                     self._progress()
                 return
             try:
-                ws.send(root, self.model, self.provider, text, phone_admission=phone_admission)
+                ws.send(root, self.model, self.provider, text, phone_admission=phone_admission, phone_work=phone_work)
             except (ValueError, RuntimeError, OSError):
                 raise ProjectError(_FOLDER) from None
         self._started(text)
@@ -480,7 +484,8 @@ class ChatController:
         if self.workspace.reviewing:
             chat.append('system', f'Turn {self.turn} · One-time file review requested.')
         else:
-            chat.restored = []
+            if not self.workspace.phone_work:
+                chat.restored = []
             chat.append('user', text)
             if self.workspace.phone_turn:
                 chat.messages[-1]['remote'] = True

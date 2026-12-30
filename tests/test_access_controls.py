@@ -9,6 +9,8 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from devtonic_suite.desktop import Desktop
+from devtonic_suite.phone_actions import PhoneActions
+from devtonic_suite.phone_link import PhoneLink
 from devtonic_suite.project import ProjectError
 from devtonic_suite.studio import decode
 
@@ -231,7 +233,8 @@ class AccessControlTests(unittest.TestCase):
                 self.client = Thread(target=lambda: received.append(confirm('012345')), daemon=True)
                 return Mock(start=self.client.start)
 
-            def invitation(wx, frame, link, requested, answer, root):
+            def invitation(wx, frame, link, requested, answer, root, *, can_share):
+                self.assertIs(can_share, False)
                 self.assertEqual(requested.result(timeout=1), '012345')
                 self.assertEqual(root, self.project.root)
                 if outcome == 'error':
@@ -286,7 +289,7 @@ class AccessControlTests(unittest.TestCase):
 
         def enqueue(owner, actions, name, args, result):
             queued.set()
-            result.set_result('snapshot')
+            result.set_result({'project': 'snapshot'})
 
         h.queue_phone = enqueue
 
@@ -297,7 +300,7 @@ class AccessControlTests(unittest.TestCase):
             self.client = Thread(target=ask, daemon=True)
             return Mock(start=self.client.start)
 
-        def invitation(*_):
+        def invitation(*_, can_share):
             self.assertTrue(arrived.wait(1))
             self.assertFalse(queued.wait(.1))  # The QR dialog is still modal.
             return True
@@ -307,7 +310,8 @@ class AccessControlTests(unittest.TestCase):
                 patch('devtonic_suite.phone_pairing.relay_origin', return_value='wss://example.test'):
             h.pair_phone()
             self.client.join(2)
-        self.assertEqual(received, ['snapshot'])
+        self.assertEqual([row['project'] for row in received], ['snapshot'])
+        self.assertRegex(received[0].get('draftScope', ''), '^[0-9a-f]{32}$')
 
     def test_queued_phone_write_rechecks_link_and_generation_on_worker(self):
         h = self.host
@@ -371,6 +375,106 @@ class AccessControlTests(unittest.TestCase):
                     h.reply.assert_called_once_with(state=h.state)
                 if outcome in ('cancelled', 'unlinked'):
                     actions.call.assert_not_called()
+
+    def test_open_edits_block_project_work_in_the_snapshot_and_at_admission(self):
+        h = self.host
+        h.phone = Mock()
+        h.wx = Mock()
+        actions = Mock(epoch=33)
+        actions.call.return_value = {'work': dict(canPrompt=True, canStart=True)}
+        h.code_dirty = True
+        result = Future()
+        h.queue_phone(h.phone, actions, 'state', {}, result)
+        h.worker.jobs.get_nowait()()
+        work = result.result()['work']
+        self.assertFalse(work['canStart'] or work['canPrompt'])
+        self.assertIn('Save', work['startReason'])
+        self.assertEqual(work['promptReason'], work['startReason'])
+        for name in ('work', 'workerStart', 'workerQueue'):
+            h.code_dirty = False
+            result = Future()
+            h.queue_phone(h.phone, actions, name, {}, result)
+            h.code_dirty = True
+            h.worker.jobs.get_nowait()()
+            with self.assertRaises(ValueError):
+                result.result()
+        actions.call.assert_called_once()
+
+    def test_new_project_guards_block_final_admission_but_only_restrict_an_admitted_reply(self):
+        h = self.host
+        h.wx = NS(CallAfter=lambda fn, *args: fn(*args))
+        h.worker.studio.state = lambda: h.state
+        h.phone = PhoneLink('wss://example.test', bool, dict)
+        h.phone._status = 'linked'  # Exercise real final admission without a transport.
+        actions = PhoneActions(h.worker.studio, controls=True, work=True)
+
+        def guard():
+            h.modal = h._project_decision = approval
+            h.code_dirty = not approval
+
+        def call(name, args, *, admission):
+            if before:
+                guard()
+            with admission:
+                admitted.append(name)
+            guard()  # The turn can open its own approval while building the snapshot.
+            return dict(chat=dict(canSend=True, canStop=True), workers=[dict(canResume=True)],
+                        work=dict(canPrompt=True, canStart=True))
+
+        actions.call = call
+        for name in ('work', 'workerStart', 'workerQueue'):
+            for approval in (True, False):
+                for before in (True, False):
+                    with self.subTest(action=name, approval=approval, before=before):
+                        h.modal = h._project_decision = h.code_dirty = False
+                        admitted, result = [], Future()
+                        h.queue_phone(h.phone, actions, name, {}, result)
+                        h.worker.jobs.get_nowait()()
+                        self.assertFalse(h.pending)
+                        self.assertEqual(admitted, [] if before else [name])
+                        if before:
+                            self.assertIsInstance(result.exception(), ValueError)
+                            continue
+                        self.assertIsNone(result.exception())
+                        data = result.result()
+                        self.assertTrue(data['chat']['canStop'])
+                        self.assertIs(data['chat']['canSend'], not approval)
+                        self.assertIs(data['workers'][0]['canResume'], not approval)
+                        self.assertFalse(data['work']['canPrompt'] or data['work']['canStart'])
+                        self.assertIn('approval' if approval else 'Save', data['work']['startReason'])
+                        self.assertEqual(data['work']['promptReason'], data['work']['startReason'])
+
+    def test_late_visibility_or_owner_change_still_withholds_the_phone_snapshot(self):
+        h = self.host
+        h.wx = NS(CallAfter=lambda fn, *args: fn(*args))
+        h.worker.studio.state = lambda: h.state
+        h.phone = Mock()
+        actions = Mock(epoch=33)
+
+        def call(*args, **kwargs):
+            setattr(h, field, changed)
+            return {'project': 'demo'}
+
+        actions.call.side_effect = call
+        for name in ('state', 'work'):
+            for field, changed in [('phone', None), ('state', {'epoch': 34}), ('modal', True), ('closed', True),
+                                   ('restarting', True), ('writing', True), ('switching', 1), ('signing_in', 1)]:
+                with self.subTest(name=name, field=field), patch.object(h, field, getattr(h, field)):
+                    result = Future()
+                    h.queue_phone(h.phone, actions, name, {}, result)
+                    h.worker.jobs.get_nowait()()
+                    self.assertIsInstance(result.exception(), ValueError)
+
+    def test_no_discovery_grant_is_shown_as_active_without_a_window_bus(self):
+        h = self.host
+        h.phone = Mock(work=True, windows=True)
+        h.phone.status.return_value = 'linked'
+        h.access_request(self.request('access.status'))
+        self.assertIs(h.reply.call_args.kwargs['data']['windows'], False)
+        self.assertIs(h.reply.call_args.kwargs['data']['work'], True)
+        h._phone_windows = Mock()
+        h.access_request(self.request('access.status'))
+        self.assertIs(h.reply.call_args.kwargs['data']['windows'], True)
 
     def test_phone_read_does_not_block_idle_actions(self):
         h = self.host

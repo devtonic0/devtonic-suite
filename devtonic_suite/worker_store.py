@@ -35,19 +35,33 @@ def valid_request(name, args):
             and run_id(args['run']) and type(args['revision']) is int and 0 <= args['revision'] < 2**53)
 
 
+def _plain_shape(value, limit):
+    return (isinstance(value, str) and len(value) <= limit and bool(value.strip())
+            and value.replace('\n', '').replace('\t', '').isprintable())
+
+
 def _plain(value, limit):
-    if (not isinstance(value, str) or not value.strip() or len(value) > limit
-            or not value.replace('\n', '').replace('\t', '').isprintable()):
+    if not _plain_shape(value, limit):
         return False
     check_private_text(value)
     value.encode('utf-8')
     return True
 
 
+def valid_steps_shape(steps):
+    return (isinstance(steps, list) and 1 <= len(steps) <= MAX_STAGES
+            and all(_plain_shape(s, 4000) for s in steps) and sum(len(s.encode()) for s in steps) <= 100_000)
+
+
+def check_step_content(steps):
+    for step in steps:
+        check_private_text(step)
+
+
 def steps_for(steps):
-    if (not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STAGES
-            or not all(_plain(s, 4000) for s in steps) or sum(len(s.encode()) for s in steps) > 100_000):
+    if not valid_steps_shape(steps):
         raise ProjectError('Use 1–32 plain text stages, up to 4,000 characters each and 100 KB total.')
+    check_step_content(steps)
     return [s.strip() for s in steps]
 
 

@@ -52,7 +52,7 @@ function Welcome({ phone, state }) {
   if (scanner) return <Scanner phone={phone} close={close}/>;
   return <>
     <Devices/>
-    <div><h1>Link your computer</h1><p>Continue your chat and check progress from your phone.</p></div>
+    <div><h1>Link your computer</h1><p>Follow open windows, chat and manage workers. Enable project work on your computer only if you want this phone to use its tools.</p></div>
     <ol className="steps surface">
       <li>In Suite, open a saved workspace and go to <strong>Settings → Mobile companion</strong>.</li>
       <li>Choose <strong>Link a phone</strong> and enter the secure relay address.</li>
@@ -110,7 +110,7 @@ function App({ phone }) {
           <Unlink phone={phone}/>
         </> : <p role="status">{state.status === 'connecting' ? 'Connecting to Suite…' : 'Removing link…'}</p>}
     </section>
-    <footer><LockKeyhole/>End-to-end encrypted · Chat only</footer>
+    <footer><LockKeyhole/>End-to-end encrypted</footer>
     {['welcome', 'offline'].includes(state.status) && <PhoneBuild phone={phone}/>}
   </main>;
 }

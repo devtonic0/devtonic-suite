@@ -26,6 +26,7 @@ def valid_request(name, args):
 
 class AccessControls:
     phone_record = None
+    _phone_windows = None
     _phone_unavailable = False
     _project_decision = False
 
@@ -84,6 +85,9 @@ class AccessControls:
 
     def leave_project(self):
         self.end_phone()
+        bus, self._phone_windows = self._phone_windows, None
+        if bus:
+            bus.close()
         self.phone_record = None
         self._phone_unavailable = False
         if hasattr(self, 'permissions'):
@@ -93,6 +97,8 @@ class AccessControls:
         from .phone_actions import PhoneActions
         from .phone_link import PhoneLink
         from .phone_store import PhoneStore
+        from .phone_windows import WindowBus
+        from .workspace_store import WorkspaceStore
 
         if not self.state.get('workspace', {}).get('slot'):
             return
@@ -103,8 +109,15 @@ class AccessControls:
         try:
             self.phone_record = PhoneStore(studio.store)
             link = PhoneLink.restore(self.phone_record, lambda name, args: self._dispatch_phone(link, actions, name, args))
+            if isinstance(studio.store, WorkspaceStore):
+                try:
+                    self._phone_windows = WindowBus(self.phone_record, self._receive_window)
+                except (ImportError, OSError, ProjectError):
+                    # A single-window pairing is still usable without discovery.
+                    self._phone_windows = None
             if link is not None:
                 actions.controls = self.phone_record.controls is True
+                actions.work = actions.controls and link.work is True
                 self.phone = link
                 link.start()
         except Exception:
@@ -161,7 +174,8 @@ class AccessControls:
                         'commands as your OS user, and send output and saved context without further prompts. '
                         'Code can delete data, use the network or access files outside this project. '
                         'Only enable this in a trusted project.\n\nEnds on workspace switch or close. '
-                        'Phone messages stay chat only. This does not grant administrator rights.') is True:
+                        'This applies to project work from authorized phones too. Ordinary phone chat stays '
+                        'chat only. This does not grant administrator rights.') is True:
                         if (not self._idle() or studio.epoch != request.epoch
                                 or studio.project is not project or self.closed):
                             raise ProjectError(_BUSY)
@@ -180,19 +194,25 @@ class AccessControls:
                 full, count = False, None
             status = 'unavailable' if self._phone_unavailable else self.phone.status() if self.phone else 'closed'
             data = {'full': full, 'count': count, 'phone': status}
+            if self.phone and status in ('linked', 'reconnecting'):
+                data.update(work=self.phone.work is True,
+                            windows=self.phone.windows is True and self._phone_windows is not None)
             self.reply(id=request.id, data=data)
         except Exception as exc:
             self.reply(id=request.id, error=public_error(exc))
 
     def queue_phone(self, owner, actions, name, args, result):
+        from .phone_windows import WindowRequest
         mutation = name != 'state'
 
-        def valid():
+        def valid(action=name):
             # A native project approval can sit open indefinitely. The phone
             # can observe or stop work, never accept the prompt or start more.
-            interrupt = self._project_decision and name in ('state', 'stop', 'workerStop', 'workerPause')
-            return (self.phone is owner and not self.closed and not self.restarting and (not self.modal or interrupt)
+            interrupt = self._project_decision and action in ('state', 'stop', 'workerStop', 'workerPause')
+            connected = self._phone_windows is owner.bus if isinstance(owner, WindowRequest) else self.phone is owner
+            return (connected and not self.closed and not self.restarting and (not self.modal or interrupt)
                     and self.signing_in is None and self.switching is None and not self.writing
+                    and not (action in ('work', 'workerStart', 'workerQueue') and getattr(self, 'code_dirty', False))
                     and self.state['epoch'] == actions.epoch == self.worker.studio.epoch)
 
         def publish(state):
@@ -210,11 +230,15 @@ class AccessControls:
                 if not valid():
                     raise ValueError(_STALE)
                 data = actions.call(name, args, admission=owner.admission(valid))
-                if not valid():
+                # Work may have opened its own approval or the editor may now be
+                # dirty. Check snapshot visibility, not permission to start again.
+                if not valid('state'):
                     raise ValueError(_STALE)
-                # The dialog may have opened while the snapshot was being built.
                 if self._project_decision:
                     actions.restrict_for_project_decision(data)
+                if getattr(self, 'code_dirty', False) and isinstance(data.get('work'), dict):
+                    reason = 'Save your open edits on the computer before starting project work.'
+                    data['work'].update(canPrompt=False, canStart=False, promptReason=reason, startReason=reason)
             except Exception:
                 result.set_exception(ValueError('Action unavailable. Refresh and check the desktop.'))
             else:
@@ -242,8 +266,55 @@ class AccessControls:
         self.worker.jobs.put(apply)
 
     def _dispatch_phone(self, link, actions, name, args):
-        if self.phone is not link:
+        from .phone_link import _valid_action
+
+        if self.phone is not link or not _valid_action(name, args):
             raise ValueError(_STALE)
+        bus = self._phone_windows
+        if link.windows is not True or actions.controls is not True or not bus:
+            if 'window' in args:
+                raise ValueError(_STALE)
+            # Single-window links get a draft namespace, never a routing ID.
+            return dict(self._submit_phone(link, actions, name, args), draftScope=actions.draft_scope)
+
+        def current():
+            return (self.phone is link and self._phone_windows is bus and not self.closed and not self.restarting
+                    and self.switching is None and self.signing_in is None
+                    and self.state['epoch'] == actions.epoch == self.worker.studio.epoch)
+
+        # Route each request independently. Never use a mutable global selection:
+        # two phone tabs may be looking at different workspaces on the same link.
+        if not current() or name != 'state' and 'window' not in args:
+            raise ValueError(_STALE)
+        fields = args.copy()
+        target = fields.pop('window', bus.id)
+        rows = bus.windows()
+        if not any(row['id'] == target for row in rows):
+            if name != 'state':
+                raise ValueError(_STALE)
+            target = bus.id  # Recover the switcher on a read only, never replay a write.
+        if target == bus.id:
+            data = self._submit_phone(link, actions, name, fields)
+        else:
+            data = bus.forward(link, current, target, name, fields)
+        if not current():
+            raise ValueError(_STALE)
+        return dict(data, window=target, windows=rows)
+
+    def _receive_window(self, permit, name, args):
+        from .phone_actions import PhoneActions
+        bus = permit.bus
+        if self._phone_windows is not bus or self.closed:
+            raise ValueError(_STALE)
+        # Session tickets must not be reusable by a new pairing or another phone.
+        key = (permit.source, permit.channel, permit.work)
+        if key not in bus.clients:
+            if len(bus.clients) >= 32:
+                del bus.clients[next(iter(bus.clients))]
+            bus.clients[key] = PhoneActions(self.worker.studio, controls=True, work=permit.work)
+        return self._submit_phone(permit, bus.clients[key], name, args)
+
+    def _submit_phone(self, link, actions, name, args):
         result = Future()
         self.wx.CallAfter(self.queue_phone, link, actions, name, args, result)
         try:
@@ -291,13 +362,15 @@ class AccessControls:
         self.phone = link
         try:
             link.start()
-            if not invite(self.wx, self.frame, link, requested, answer, actions.project.root):
+            if not invite(self.wx, self.frame, link, requested, answer, actions.project.root,
+                          can_share=self._phone_windows is not None):
                 self.end_phone()
             elif (self.closed or self.phone is not link or self.worker.studio.epoch != actions.epoch
                   or self.worker.studio.project is not actions.project):
                 raise ValueError(_STALE)
             else:
                 link.remember(self.phone_record)
+                actions.work = link.work is True
         except ProjectError:
             # Publication may have succeeded before its final read-back failed.
             # Keep Unlink available, without restoring or replacing that record.

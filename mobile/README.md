@@ -1,6 +1,6 @@
 # Devtonic Suite · Phone
 
-The companion shares one Suite window’s **active chat**. Switching chats on the phone also switches them on the computer. The desktop provider receives your prompts in **Chat only**. The phone cannot use tools, access files or approve changes.
+The companion shares the selected window’s **active chat**. Switching chats on the phone also switches them on the computer. Ordinary messages are **Chat only**. To prompt a project, start workers or switch windows, enable the corresponding options on the computer while comparing pairing codes. The editor, shell, credentials and tool approvals stay on the computer.
 
 ## Install on iPhone
 
@@ -8,17 +8,26 @@ The companion shares one Suite window’s **active chat**. Switching chats on th
 2. Choose **Share → Add to Home Screen**. Turn on **Open as Web App** if shown, then tap **Add**. Share may be under More.
 3. Open **Devtonic** from the new icon. [Link your computer](#link-your-computer) below. Installing this version needs no Apple developer account, Expo account or TestFlight invitation. Pairing needs a separate relay.
 
-**Pair once in the app you plan to use.** A reload, an app restart or a desktop restart no longer requires a new scan. Switching apps hides the workspace and disconnects. The phone asks for fresh state when it returns. Reopen the same saved Suite window in the same profile; other workspaces never inherit the link. Keep your relay address stable. A temporary relay that changes hostname cannot reconnect automatically. Update both ends and pair once more if you used an older memory-only build.
+**Pair once in the app you plan to use.** A reload, an app restart or a desktop restart does not require a new scan. Switching apps hides the workspace and disconnects. The phone asks for fresh state when it returns. Reopen the originally linked saved Suite window under the same profile. Keep your relay address stable. A temporary relay that changes hostname cannot reconnect automatically. Existing pairings never gain permissions silently: to change access, update both ends, copy unsent drafts, unlink and pair again.
 
 The Home Screen app saves an encrypted link in this browser's IndexedDB using a non-exportable Web Crypto key. Use only a trusted device and site: scripts from the same origin can use that key. Changing browsers, switching to a different installation or site, clearing or losing site data, and private browsing can require pairing again. Safari cannot block screenshots or guarantee that iOS hides app-switcher snapshots. Use the native app when those protections matter.
 
 Once linked, tap the **menu** at the top left to open Chat, History, Agents, Workers, Tasks, Mission or Settings. Tap **×**, tap outside the drawer or press Escape to return without losing your place. **New chat** stays at the top right of Chat and History. Scroll inside the conversation to read earlier messages, then tap **Latest** to catch up.
 
-**Workers** shows progress for chains already authorized on the computer. Pause after a stage, resume, recheck an external gate or confirm a stop for that run. Resume may incur model charges. **Stop turn** in Chat does not stop a worker. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. Worker instructions, reports, files and tool approvals stay on the computer. If the link predates these controls, update both apps, unlink and pair again to confirm the new scope.
+**Share open workspaces** adds automatic discovery to the menu. Select an open saved window in the same profile, including windows opened after pairing. This shares your phone’s permissions across those windows. The originally linked window must stay open. If two windows have the same name and number, check the short ID in the menu and launch review. Closing a target does not redirect an outstanding send or stop to another project.
 
-![The phone menu before and after adding Workers and Tasks, followed by both screens in a sample project](../docs/images/phone-controls.png)
+**Allow project work** adds two ways to work remotely. Both can incur provider charges. Desktop permissions, including saved rules and Full access, apply. Keep **Ask first** unless you trust the project, device and host. Additional permission prompts wait on the computer.
 
-While a project approval is open, you can still pause or stop work. Answer the prompt on the computer before sending a message or resuming a chain. If you see **Delivery is unconfirmed**, check the conversation before sending again. A worker action does not confirm message delivery.
+- In **Chat**, choose **Project work** to send one project-enabled request instead of a chat-only message. Select a project-enabled chat on the computer first.
+- In **Workers → New worker**, write a single prompt or use **Add stage** to build a chain. Alternatively, **Project queue** runs the selected project’s `scripts/chain/queue.mjs`. Only run trusted queues. Choose **Review launch**, check the window, chat, model and request, then **Confirm start**. Workers need a specific model rather than Auto. They can read project files and continue after disconnection. The phone confirmation starts the chain without another launch prompt on the computer.
+
+**Workers** lists recent runs. Pause after a stage, resume, recheck an external gate or confirm **Stop chain** for that run. **Stop turn** in Chat does not stop a worker. Unlinking does not stop running work. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. The desktop does not send stage prompts, reports or file lists to the phone.
+
+![Switching between two open workspaces, sending a project prompt, reviewing two stages and stopping the running chain](../docs/images/phone-workspaces.png)
+
+**Drafts** stay in memory for each open window and chat. Switching screens or reconnecting to the same window restores unsent messages and worker stages, not launch confirmations. If a chat closes or the desktop restarts, open **Settings → Review unavailable drafts** to copy or discard its drafts. They won't move to a new chat with the same name or number, even with workspace sharing off. Reloading, quitting the phone app or unlinking clears drafts.
+
+While a project approval is open, you can still pause or stop work. Answer the prompt on the computer before sending a message or resuming a chain. **Delivery is unconfirmed** means work might already have started. Check the conversation or Workers before dismissing the warning and trying again. A worker action does not confirm message delivery.
 
 ## Build the Home Screen app
 
@@ -64,6 +73,12 @@ The run commands generate native projects locally. Rebuild after changing native
 
 New pairings also receive `workers` and `tasks`. Worker requests use the current chat `id` and `version` plus `run` for `workerStop`, and `run` and `revision` for `workerPause` and `workerResume`. Never target a replacement run or retry an unconfirmed write automatically. A missing field means the link lacks that capability; `null` means the desktop could not load it.
 
+If present, `work` provides `canPrompt` and `canStart` with reasons. After explicit user selection, `work` takes `text`, `workerStart` takes an ordered `steps` array, and `workerQueue` takes no extra fields. All three require the current chat `id` and `version`. On multi-window links, request `state` with `{ window: row.id }` from `windows`. Include the returned `window` on every mutation except link-wide `unlink`. A window ID lasts only as long as its open workspace. Never reconstruct it from a project name or slot.
+
+Single-window snapshots include `draftScope` (32 lowercase hex characters) instead of `window` and `windows`. It survives a phone reconnect but changes when the desktop window reopens. Use it only to separate local drafts and controls, never as a request field or routing ID. Older desktops may omit it.
+
+A `workerStart` error reply with `rejected: true` means the desktop rejected the stages before dispatch. Correct the request and review it again. A generic error after sending a prompt or launch is not proof of refusal: the action can succeed before the desktop fails to return a snapshot.
+
 `link.mjs` imports no platform modules. Call it from Node 22 after `npm ci` in `mobile/`. The injected socket constructor must implement the WebSocket event properties (`onopen`, `onmessage` with `event.data` as text, `onclose`, `onerror`), `send(text)` and `close()`. Do not enable redirects.
 
 ```js
@@ -84,7 +99,8 @@ const { host, expires } = link.inspect(qrText); // no connection
 // Confirm this host out-of-band first. Pass the six-digit string to a private comparison UI.
 const snapshot = await link.pair(qrText, showCode);
 const { id, version } = snapshot.chat;
-const updated = await link.request('send', { id, version, text });
+const target = snapshot.window ? { window: snapshot.window } : {};
+const updated = await link.request('send', { ...target, id, version, text });
 link.close();                         // cancel pending, keep saved session
 const fresh = await link.resume();    // connect + state, null if not linked
 const acknowledged = await link.unlink(); // clear locally even if peer unavailable

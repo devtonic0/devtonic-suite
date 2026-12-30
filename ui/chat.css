@@ -89,7 +89,10 @@
 .suite-chat .chat-model svg { flex:none }
 .suite-chat .chat-model > span { min-width:0; overflow:hidden; text-overflow:ellipsis }
 .suite-chat .chat-router { flex:none; display:inline-flex; align-items:center; min-height:28px }
-.suite-chat .chat-router svg { display:none }
+.suite-chat .effort-picker { display:flex; align-items:center; flex:none; font:500 11px Inter,sans-serif; padding-left:8px; border:1px solid var(--border2); background:var(--panel); border-radius:7px; color:var(--dim) }
+.suite-chat .chat-effort { min-height:26px; padding:0 3px; font:inherit; border:0; border-radius:6px; color:var(--text); background:var(--panel); cursor:pointer }
+.suite-chat .chat-effort:disabled { opacity:.6; cursor:not-allowed }
+.suite-chat .effort-picker:hover { border-color:var(--accent) }
 .suite-chat .compose-tools :is(.chat-model,.chat-router):enabled:hover { border-color:var(--accent); color:var(--ink) }
 .suite-chat .chat-review { font:500 11px/1.4 Inter,sans-serif; gap:5px; white-space:nowrap }
 .suite-chat .compose-tools .stop-turn { background:var(--red) }
@@ -107,8 +110,8 @@
   .suite-chat .chat-status { gap:4px 6px; font-size:11px }
   .suite-chat .chat-access { column-gap:5px }
   .suite-chat .compose-tools :is(.chat-model,.chat-router) { padding-inline:6px }
-  .suite-chat .chat-router svg { display:block }
-  .suite-chat .chat-router span { display:none }
+  .suite-chat .effort-picker { padding-left:0 }
+  .suite-chat .effort-picker span { display:none }
 }
 @container (max-width:425px) {
   .suite-chat .model-provider { display:none }
@@ -142,8 +145,8 @@
   .suite-chat .chat-input::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
   .suite-chat .compose-tools { min-width:0; max-width:70%; gap:3px; margin:0 }
   .suite-chat .compose-tools :is(.chat-model,.chat-router) { padding-inline:4px }
-  .suite-chat .chat-router span, .suite-chat .compose-tools .chat-review span, .suite-chat .model-provider { display:none }
-  .suite-chat .chat-router svg { display:block }
+  .suite-chat .effort-picker { padding-left:0 }
+  .suite-chat .effort-picker span, .suite-chat .compose-tools .chat-review span, .suite-chat .model-provider { display:none }
 }
 
 /* Anchor above the tools, inside the dock panel even at short split heights. */

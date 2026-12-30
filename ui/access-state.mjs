@@ -7,10 +7,12 @@ const phones = new Map([
 export const initialAccess = Object.freeze({ full: false, count: 0, phone: 'closed' });
 export function changeAccess(value) {
   if (!phones.has(value?.phone)) return initialAccess;
+  const scopes = typeof value.work === 'boolean' && typeof value.windows === 'boolean'
+    ? { work: value.work, windows: value.windows } : {};
   if (typeof value.full !== 'boolean' || !Number.isSafeInteger(value.count) || value.count < 0) {
-    return { full: false, count: null, phone: value.phone };
+    return { full: false, count: null, phone: value.phone, ...scopes };
   }
-  return { full: value.full, count: value.count, phone: value.phone };
+  return { full: value.full, count: value.count, phone: value.phone, ...scopes };
 }
 export const linkLabel = phase => phones.get(phase) || phones.get('closed');
 export const canUnlink = phase => phones.has(phase) && !['closed', 'expired', 'offline'].includes(phase);

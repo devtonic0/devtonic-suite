@@ -1,5 +1,5 @@
 """Desktop admission, owner-only approvals and project-scoped worker reports."""
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import json
 import os
 import subprocess
@@ -84,7 +84,9 @@ class Chains:
         finally:
             self.poll(studio, force=True)
 
-    def start(self, studio, steps, *, plan=None):
+    def start(self, studio, steps, *, plan=None, phone_admission=None):
+        if phone_admission is not None and plan is not None:
+            raise ProjectError(_STALE)  # A model can never use a phone's launch decision.
         chat = studio.chat
         ws = chat.workspace
         store = self.store
@@ -95,7 +97,8 @@ class Chains:
 
         def check():
             if (not store or self.store is not store or store.project is not studio.project
-                    or not ws.project_access or not ws.approve or ws is not chat.workspace
+                    or ws.project is not studio.project or ws.project_access is not True
+                    or not ws.approve or ws is not chat.workspace
                     or not public_route(provider, model) or 'auto' in (provider.casefold(), model.casefold())
                     or studio.review.state(chat)['locked']):
                 raise ProjectError(_STALE)
@@ -120,6 +123,24 @@ class Chains:
         rows = self.state['runs']
         if rows and rows[0]['status'] in ACTIVE:
             raise ProjectError('A worker chain is already active in this project. Open Workers.')
+        # The opted-in phone reviews and confirms this launch itself. Only the
+        # launch decision changes: the normal project and tool guards still run.
+        if phone_admission is None:
+            self._confirm_start(store, provider, model, steps)
+        with phone_admission if phone_admission is not None else nullcontext():
+            run = store.reserve(provider, model, steps or ['Read the project queue'], check=check)
+            try:
+                self.spawn(store, run, provider, model, steps, revision=revision)
+            except Exception:
+                store.fail(run, _START)
+                self.poll(studio, force=True)
+                raise ProjectError(_START) from None
+        chat.worker_started(run, len(steps) if steps else None)
+        studio._save()
+        self.poll(studio, force=True)
+        return run
+
+    def _confirm_start(self, store, provider, model, steps):
         scope = ('Use this project’s scripts/chain/queue.mjs (--list and --next). Its output supplies up to '
                  '32 assignments, starting with the first ungated one, including a blocked assignment. '
                  'Only approve if you trust this queue. Suite never runs the legacy driver or writes gate '
@@ -135,17 +156,6 @@ class Chains:
                        'profile even for temporary workspaces.\n\n' + scope)
         if self.confirm(description) is not True:
             raise ProjectError('Worker chain declined. Do not retry.')
-        run = store.reserve(provider, model, steps or ['Read the project queue'], check=check)
-        try:
-            self.spawn(store, run, provider, model, steps, revision=revision)
-        except Exception:
-            store.fail(run, _START)
-            self.poll(studio, force=True)
-            raise ProjectError(_START) from None
-        chat.worker_started(run, len(steps) if steps else None)
-        studio._save()
-        self.poll(studio, force=True)
-        return run
 
     def spawn(self, store, run, provider, model, steps, *, revision):
         # A replacement during reservation is not consent. The child checks

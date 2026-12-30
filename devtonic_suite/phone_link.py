@@ -20,6 +20,7 @@ _MAX_FRAME = 524288
 _MAX_IDS = 4096
 _SKEW = 60
 _FAILURE = 'Could not complete that action. Check the desktop.'
+_PRIVATE_STAGES = 'Worker not started. Remove private data from the stages and try again.'
 WORKER_CONTROLS = {'workerStop': 'stop', 'workerPause': 'pause', 'workerResume': 'resume'}
 
 
@@ -82,14 +83,26 @@ def _connect(url):
 
 
 def _valid_action(name, args):
+    # Dispatch and inter-window callers must still enforce both checks.
+    return _valid_action_shape(name, args) and _allowed_content(name, args)
+
+
+def _valid_action_shape(name, args):
     if not isinstance(name, str) or not isinstance(args, dict):
         return False
+    if 'window' in args:
+        if name == 'unlink' or not isinstance(args['window'], str) or not re.fullmatch('[0-9a-f]{32}', args['window']):
+            return False
+        args = args.copy()
+        del args['window']
     if name in ('state', 'unlink'):
         return not args
-    if name not in ('send', 'new', 'stop', 'select') and name not in WORKER_CONTROLS:
+    if name not in ('send', 'work', 'new', 'stop', 'select', 'workerStart', 'workerQueue') and name not in WORKER_CONTROLS:
         return False
     numbers = {'id', 'version', 'target'} if name == 'select' else {'id', 'version'}
-    extra = {'text'} if name == 'send' else set()
+    extra = {'text'} if name in ('send', 'work') else set()
+    if name == 'workerStart':
+        extra = {'steps'}
     if name in WORKER_CONTROLS:
         if not isinstance(args.get('run'), str) or not re.fullmatch('[0-9a-f]{32}', args['run']):
             return False
@@ -100,13 +113,26 @@ def _valid_action(name, args):
         return False
     if not all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in numbers):
         return False
-    if name == 'send':
+    if name == 'workerStart':
+        from .worker_store import valid_steps_shape
+        return valid_steps_shape(args['steps'])
+    if name in ('send', 'work'):
         text = args['text']
         if not isinstance(text, str) or len(text) > 8000 or not text.strip() or '\0' in text:
             return False
         try:
             text.encode('utf-8')
         except UnicodeError:
+            return False
+    return True
+
+
+def _allowed_content(name, args):
+    if name == 'workerStart':
+        from .worker_store import check_step_content
+        try:
+            check_step_content(args['steps'])
+        except ValueError:
             return False
     return True
 
@@ -160,7 +186,8 @@ class PhoneLink:
     """Single-use. Callbacks run serially on a worker, never under the status lock.
 
     The host must also recheck this link's identity and workspace epoch when
-    queued work reaches its owner. Only explicit ValueError messages are public.
+    queued work reaches its owner. Only explicit ValueError messages are public,
+    and never from a worker start (the exception could contain stage text).
     ``transport(url)`` and ``allow_loopback`` are for trusted test code only.
     """
 
@@ -185,6 +212,10 @@ class PhoneLink:
         self._record = None
         self._notice = None
         self._notice_sent = Event()
+        # Set only by the native code-comparison sheet, never by the remote peer.
+        self.work = self.windows = False
+        self.window_channel = secrets.token_hex(16)
+        self.window_lease = None
 
     @classmethod
     def restore(cls, record, dispatch, **options):
@@ -198,6 +229,8 @@ class PhoneLink:
         link = cls(origin, lambda _: False, dispatch, **options)
         link._room, link._url, link._key = room, url, key
         link._record = record
+        link.work = getattr(record, 'work', False) is True
+        link.windows = getattr(record, 'windows', False) is True
         link._status = 'reconnecting'
         return link
 
@@ -207,6 +240,7 @@ class PhoneLink:
         with self._lock:
             if self._status != 'linked' or not self._active() or self._record is not None:
                 raise ValueError('Phone link not confirmed.')
+            record.work, record.windows = self.work, self.windows
             record.save(self._url, self._key)
             self._record = record
 
@@ -241,6 +275,9 @@ class PhoneLink:
     def close(self, *, unlink=False):
         """Closing a workspace stops access. Only an explicit unlink forgets it."""
         with self._lock:
+            # Invalidate a request still queued in a different desktop process.
+            if self.window_lease is not None:
+                self.window_lease.close()
             if unlink:
                 self._forget()
                 if self._status == 'linked':
@@ -353,7 +390,7 @@ class PhoneLink:
                 self._status = 'confirming'
             elif (self._status not in ('confirming', 'linked')
                   or body.keys() != {'type', 'at', 'id', 'name', 'args'}
-                  or body['type'] != 'request' or not _valid_action(body['name'], body['args'])
+                  or body['type'] != 'request' or not _valid_action_shape(body['name'], body['args'])
                   or self._status == 'confirming' and body['name'] not in ('state', 'unlink')
                   or not self._admit(body['id'], now)):
                 return
@@ -408,11 +445,16 @@ class PhoneLink:
                 if not self._active():
                     return
                 self._forget()
-        try:
-            result = True if unlink else self._dispatch(body['name'], body['args'])
-            payload = {'data': result}
-        except Exception as exc:
-            payload = {'error': str(exc) if type(exc) is ValueError and str(exc) else _FAILURE}
+            payload = {'data': True}
+        elif not _allowed_content(body['name'], body['args']):
+            # The authenticated request ID is spent, but no work was dispatched.
+            payload = {'error': _PRIVATE_STAGES, 'rejected': True}
+        else:
+            try:
+                payload = {'data': self._dispatch(body['name'], body['args'])}
+            except Exception as exc:
+                public = str(exc) if type(exc) is ValueError and body['name'] != 'workerStart' else ''
+                payload = {'error': public or _FAILURE}
         try:
             with self._lock:
                 if not self._active():

@@ -310,18 +310,24 @@ class Studio:
     def phone_action(self, name, args, admission):
         # Native channel only. No provider, tool setting, interrupted prompt or
         # local draft can be supplied by a linked phone.
-        if admission is None or name not in ('new', 'select', 'stop', 'send'):
+        if admission is None or name not in ('new', 'select', 'stop', 'send', 'work', 'workerStart', 'workerQueue'):
             raise ProjectError('Unknown phone action.')
         if name != 'stop' and self.review.state(self.chat)['locked']:
             raise ProjectError('Finish the current review or context action first.')
-        if name == 'send':
+        if name in ('send', 'work', 'workerStart', 'workerQueue'):
             self.chat.check_scope(args['id'], args['version'])
             if self.chat.workspace.resume_history:
                 raise ProjectError('Finish the current context action first.')
             if self.setup:
                 self._check_route(self.chat.provider)
+            if name in ('workerStart', 'workerQueue'):
+                if not self.chains:
+                    raise ProjectError('Workers unavailable.')
+                steps = args['steps'] if name == 'workerStart' else None
+                self.chains.start(self, steps, phone_admission=admission)
+                return  # Chains saves the receipt in the originating conversation.
             destination = dict(provider=self.chat.provider, model=self.chat.model)
-            self.chat.handle('chat.send', {**args, **destination}, phone_admission=admission)
+            self.chat.handle('chat.send', {**args, **destination}, phone_admission=admission, phone_work=name == 'work')
         else:
             with admission:
                 self.chat.handle('chat.' + name, args)

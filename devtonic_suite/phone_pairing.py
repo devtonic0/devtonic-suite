@@ -29,7 +29,7 @@ def qr_image(wx, payload, limit=380):
     return wx.Bitmap.FromBuffer(size, size, image)
 
 
-def invite(wx, parent, link, code, answer, root):
+def invite(wx, parent, link, code, answer, root, *, can_share=True):
     """Keep the invitation and code on the desktop. Wait for the encrypted receipt."""
     with sheet(wx, parent, 'Mobile companion  /  2 of 3', 'Scan with your phone') as review:
         caption = review.label('Connecting to your relay…')
@@ -38,9 +38,19 @@ def invite(wx, parent, link, code, answer, root):
         digits = review.label('', center=True, size=26, tone='accent', bold=True)
         digits.Hide()
         warning = review.label('Keep the QR code private. It expires in two minutes.')
+        options = {}
+
+        def option(name, label, hint):
+            control = wx.CheckBox(review.body, label=label, name=label)
+            control.SetValue(False)
+            options[name] = review.add(review.style(control, tone='ink', bold=True))
+            review.label(hint, gap=4)
 
         def approve():
-            if code.done() and not answer.done() and link.status() == 'confirming':
+            if code.done() and not answer.done() and link.status() == 'confirming' and options:
+                for name, control in options.items():
+                    setattr(link, name, control.GetValue() is True)
+                    control.Disable()
                 review.accept.Disable()
                 review.cancel.SetFocus()
                 digits.Hide()
@@ -81,13 +91,22 @@ def invite(wx, parent, link, code, answer, root):
                 caption.SetLabelText('Only link if your phone shows the same six digits.')
                 digits.SetLabelText(code.result())
                 digits.Show()
-                warning.SetLabelText('The phone can read chats, Tasks, Mission and worker status, switch or start '
-                                     'chats, send chat-only messages, stop a turn, and pause, resume or stop approved '
-                                     'chains. Messages and resumed work may incur charges. Tool approvals stay here. '
-                                     'This window reconnects until you unlink the phone in Settings.')
+                warning.SetLabelText('The phone can see chats, Tasks, Mission and Workers, send chat-only prompts, '
+                                     'stop a turn, and pause, resume or stop existing chains. Work may incur charges. '
+                                     'Unlink in Settings to revoke access.')
                 warning.Wrap(review.inner)
                 review.label('Project', tone='ink', bold=True)
                 review.preview(str(root), name='Linked project', height=48)
+                option('work', 'Allow project work',
+                       'Allow prompts with project tools and paid chain launches from the phone without another '
+                       'launch prompt here. Workers can read project files. Desktop tool rules, including Full '
+                       'access, apply. Only enable this on a trusted phone.')
+                if can_share:
+                    option('windows', 'Share open workspaces',
+                           'Extend these permissions to all open saved windows in this profile, including windows '
+                           'opened later. Keep this linked window open to switch between them.')
+                else:
+                    review.label('Window discovery unavailable. Only this window will be linked.')
                 review.accept.Show()
                 review.body.Scroll(0, 0)
             previous = phase

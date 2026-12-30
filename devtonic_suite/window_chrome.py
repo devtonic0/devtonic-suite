@@ -33,18 +33,24 @@ def create_app(wx, name='Devtonic Suite'):
 
 
 class _GtkHeader:
+    _controls = b':minimize,maximize,close'
+
     def __init__(self, frame):
+        import wx
+
         # wxGTK's GetHandle is an XID on X11; only GetGtkWidget exposes a
         # GtkWidget on both Wayland and X11. Install the CSD before realization.
         gtk = c.CDLL('libgtk-3.so.0')
         window = _function(gtk, 'gtk_widget_get_toplevel', _PTR, _PTR)(int(frame.GetGtkWidget()))
         if not window or _function(gtk, 'gtk_widget_get_realized', c.c_int, _PTR)(window):
             raise ValueError('Frame already realized')
-        bar = _function(gtk, 'gtk_header_bar_new', _PTR)()
+        bar = self.bar = _function(gtk, 'gtk_header_bar_new', _PTR)()
         _function(gtk, 'gtk_widget_set_name', None, _PTR, c.c_char_p)(window, b'suite-window')
         _function(gtk, 'gtk_widget_set_name', None, _PTR, c.c_char_p)(bar, b'suite-titlebar')
         _function(gtk, 'gtk_header_bar_set_has_subtitle', None, _PTR, c.c_int)(bar, 0)
-        _function(gtk, 'gtk_header_bar_set_decoration_layout', None, _PTR, c.c_char_p)(bar, b':minimize,maximize,close')
+        self.get_layout = _function(gtk, 'gtk_header_bar_get_decoration_layout', c.c_char_p, _PTR)
+        self.set_layout = _function(gtk, 'gtk_header_bar_set_decoration_layout', None, _PTR, c.c_char_p)
+        self.set_layout(bar, self._controls)
         _function(gtk, 'gtk_header_bar_set_show_close_button', None, _PTR, c.c_int)(bar, 1)
         self.provider = _function(gtk, 'gtk_css_provider_new', _PTR)()
         self.load = _function(gtk, 'gtk_css_provider_load_from_data', c.c_int, _PTR, c.c_char_p, c.c_ssize_t, _PTR)
@@ -54,6 +60,14 @@ class _GtkHeader:
         _function(gtk, 'g_object_unref', None, _PTR)(self.provider)
         _function(gtk, 'gtk_window_set_titlebar', None, _PTR, _PTR)(window, bar)
         _function(gtk, 'gtk_widget_show', None, _PTR)(bar)
+        frame.Bind(wx.EVT_SHOW, self.on_show)
+
+    def on_show(self, event):
+        # wxGTK can reset the decoration layout to menu:close when mapping
+        # a Wayland frame. Restore the native buttons after that reset.
+        event.Skip()
+        if event.IsShown() and self.get_layout(self.bar) != self._controls:
+            self.set_layout(self.bar, self._controls)
 
     def apply(self, theme):
         bg, ink, hover = _PALETTE[theme]

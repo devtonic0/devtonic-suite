@@ -1,4 +1,4 @@
-.suite-model-settings .route-card.workspace-settings { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; font-size:12px; margin-bottom:12px }
+.suite-model-settings .route-card.workspace-settings { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; font-size:12px }
 .suite-model-settings .workspace-settings h2:not(:first-child) { margin-top:6px; padding-top:14px; border-top:1px solid var(--border) }
 .workspace-settings small { font:inherit; color:var(--dim) }
 .workspace-settings [role=alert] { color:var(--red) }

@@ -1,9 +1,9 @@
-.suite-model-settings .route-card.access-card { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; margin-bottom:12px; overflow-wrap:anywhere }
+.suite-model-settings .route-card.access-card { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; overflow-wrap:anywhere }
 .access-card h2 { display:flex; align-items:center; gap:7px }
 .access-card .access-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px }
 .access-card p { margin:0; color:var(--dim); font-size:12px; line-height:1.55 }
 .access-card strong { color:var(--text) }
-.suite-model-settings .route-card.danger-card { border-color:color-mix(in srgb,var(--red) 45%,var(--border)); margin-top:14px }
+.suite-model-settings .route-card.danger-card { border-color:color-mix(in srgb,var(--red) 45%,var(--border)) }
 .suite-model-settings .danger-card h2 { color:var(--red) }
 .danger-card .update-controls [aria-checked=true]::before { background:var(--red) }
 .danger-card .update-controls [role=switch] { flex:1; min-height:36px }

@@ -12,6 +12,8 @@ Inspect local Git changes with F8. Rename or find a chat, edit and reorder waiti
 
 Choose `amd64.deb` on Ubuntu 24.04+ or Debian 13 x64, `darwin-arm64.dmg` on Apple silicon, or `win32-x64-Setup.exe` on Windows x64 with WebView2. The installer includes the desktop, Python and Devtonic Agent. No separate Agent installation is needed.
 
-The main window's title bar follows the workspace theme on supported desktops. Once the new client has downloaded a verified update, choose **Restart** to install and reopen, or **Later** to keep working. Save edits and close other Suite windows first. **Settings → App updates** keeps the restart control after dismissal. Normal quit still installs automatic updates after the last window closes. Linux DEB installations need system authorization.
+The title bar keeps minimize and maximize beside Close on Linux, including Wayland. A tinted strip above the message box separates access, saved context and other chat controls from the conversation.
+
+Once the new client has downloaded a verified update, choose **Restart** to install and reopen, or **Later** to keep working. Save edits and close other Suite windows first. **Settings → App updates** keeps the restart control after dismissal. Normal quit still installs automatic updates after the last window closes. Linux DEB installations need system authorization.
 
 Compare the installer with `SHA256SUMS` before opening it. The updater authenticates `update.json` with its embedded public key. These preview builds do not have Windows publisher certificates, Apple Developer ID signing or notarization. Do not disable operating system protections. See [installation and troubleshooting](https://github.com/devtonic0/devtonic-suite/blob/main/docs/packaging.md).

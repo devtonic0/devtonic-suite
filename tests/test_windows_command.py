@@ -137,6 +137,29 @@ class WindowsPolicyTests(_Fixture):
         self.assertFalse(self.requests)
         self.start.assert_not_called()
 
+    def test_git_for_windows_with_lfs_uses_only_a_verified_standalone_wrapper(self):
+        other = self.programs / 'Git/bin/git.exe'
+        other.parent.mkdir()
+        other.touch()
+        (self.root / 'git.exe').touch()
+        with patch('shutil.which', side_effect=AssertionError), patch.dict(os.environ, PATH=str(self.root)):
+            self.assertEqual(win.resolve(self.tools.project, 'git'), [str(self.git)])
+            # The installer links the cmd wrapper to git-lfs.exe on NTFS.
+            os.link(self.git, self.git.with_name('git-lfs.exe'))
+            result = self.run_command('git diff')
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(self.start.call_args.args[0][0], str(other))
+            args = project_command._arguments('git status --short')[1]
+            for path in (other, self.git, self.root / 'git.exe'):
+                detail = json.dumps([str(path), *args])
+                self.assertEqual(project_command.routine_command(self.tools.project, detail), path == other)
+            self.start.reset_mock()
+            self.requests.clear()
+            os.link(other, self.root / 'alias.exe')
+            self.assertFalse(self.run_command('git diff')['ok'])
+            self.start.assert_not_called()
+            self.assertFalse(self.requests)
+
     def test_default_per_user_python_and_profile_exclusion(self):
         self.python.unlink()
         local = self.folders[0x1c] / 'Python/pythoncore-3.14-64/python.exe'

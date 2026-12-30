@@ -20,3 +20,25 @@ export function remember(previous, url) {
   const [page] = url.split(/[?#]/);
   return [page, ...previous.filter(item => item !== page)].slice(0, 6);
 }
+
+export function previewBox(rect, width, height, covered = false, { clips = [], toasts = [], updates = [] } = {}) {
+  if (covered || ![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 65536)) return null;
+  let left = 0, top = 0, right = width, bottom = height;
+  for (const area of [rect, ...clips]) {
+    if (!area || ![area.left, area.top, area.right, area.bottom].every(Number.isFinite)) return null;
+    left = Math.max(left, area.left);
+    top = Math.max(top, area.top);
+    right = Math.min(right, area.right);
+    bottom = Math.min(bottom, area.bottom);
+  }
+
+  // Reserve only the strips where Suite controls actually overlap the visible slot.
+  const overlaps = area => Math.max(left, area.left) < Math.min(right, area.right)
+    && Math.max(top, area.top) < Math.min(bottom, area.bottom);
+  for (const area of toasts) if (overlaps(area)) top = area.bottom;
+  for (const area of updates) if (overlaps(area)) bottom = area.top;
+
+  // Round inward, retaining the full CSS viewport for native DPI/zoom mapping.
+  const box = [Math.ceil(left), Math.ceil(top), Math.floor(right), Math.floor(bottom), width, height];
+  return box[0] < box[2] && box[1] < box[3] ? box : null;
+}

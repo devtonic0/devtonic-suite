@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, Pause, Play, Plus, RotateCcw, Square, Workflow, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import { statuses, WorkerChecklist } from './WorkerTasks.jsx';
 import './workers.css';
 
-const statuses = { starting: 'Dispatched', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
-  gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
 export const activeWorker = run => !!run && !run.ended;
 const stageLabel = run => `Stage ${Math.min(run.labels.length, run.results.length + 1)} of ${run.labels.length}`;
 
@@ -142,8 +141,10 @@ function Report({ run }) {
     {activeWorker(run) && <><p>{stageLabel(run)}{run.phase && ` · ${run.phase}`}</p>
       <Controls key={run.revision} run={run} /></>}
     {run.detail && <p className="chain-warning worker-text">{run.detail}</p>}
-    <ol>{run.labels.map((label, i) => <li key={i} aria-current={activeWorker(run) && i === run.results.length ? 'step' : undefined}>
+    <WorkerChecklist key={`stage-${run.results.length}`} run={run} index={run.results.length} />
+    <ol className="chain-stages">{run.labels.map((label, i) => <li key={i} aria-current={activeWorker(run) && i === run.results.length ? 'step' : undefined}>
       {run.results[i] ? <details><summary><Check size={13} /> {label}</summary><div className="worker-text">{run.results[i]}</div></details> : label}
+      {run.results[i] && <WorkerChecklist run={run} index={i} showLabel={false} />}
     </li>)}</ol>
     {run.files.length > 0 && <details><summary>Files edited by Suite tools ({run.files.length})</summary>
       {run.files.map(path => <div key={path}><code>{path}</code></div>)}

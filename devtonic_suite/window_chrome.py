@@ -89,6 +89,9 @@ class _GtkHeader:
         #suite-window button:not(.titlebutton):focus, #suite-window entry:focus {{
             border-color: #8987f8; box-shadow: 0 0 0 1px #8987f8; }}
         #suite-window button:not(.titlebutton):disabled {{ opacity: .5; }}
+        #suite-preview button, #suite-preview label, #suite-preview entry {{ color: {ink}; }}
+        #suite-preview button, #suite-preview entry {{ background: {bg}; }}
+        #suite-preview button:hover {{ background: {hover}; }}
         '''
         self.load(self.provider, css.encode('ascii'), -1, None)
 

@@ -276,6 +276,11 @@ def disposable_home(prefix):
 def smoke(install):
     payload, command = installed_command(install)
     python = payload / ('python/python.exe' if sys.platform == 'win32' else 'python/bin/python3.14')
+    # The WebView2 preview can require a private helper. Exercise it separately
+    # rather than loosening the offline workspace probe's no-process policy.
+    with disposable_home('suite-browser-') as browser_home:
+        subprocess.run([python, '-I', '-B', Path(__file__).resolve().with_name('smoke_browser.py'), payload],
+                       cwd=browser_home, env=isolated_environment(browser_home), timeout=65, check=True)
     with disposable_home('suite-studio-') as home:
         subprocess.run([python, '-I', '-B', Path(__file__).resolve().with_name('smoke_studio.py'), payload],
                        cwd=home, env=isolated_environment(home), timeout=110, check=True)

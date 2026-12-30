@@ -11,3 +11,11 @@ numpy==2.5.5 \
     --hash=sha256:1c24be6a82f5f257afc4dbefde4c3b56dee02146dfed2be2811940e79576b237 \
     --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe \
     --hash=sha256:20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710
+# Mac: use WKWebView's nonpersistent data store directly when the wx binding
+# lacks a private factory. CPython 3.14 universal2, including the Cocoa bridge.
+pyobjc-core==13.1 ; sys_platform == 'darwin' \
+    --hash=sha256:46f7e1cbc9280c2ec6affb8d7ff463912c8f19b4718ae94add0f392340180125
+pyobjc-framework-Cocoa==13.1 ; sys_platform == 'darwin' \
+    --hash=sha256:72f64c1990c424ccaa5ebc3014860220003b28269c41e35b0ad9f104e84baa43
+pyobjc-framework-WebKit==13.1 ; sys_platform == 'darwin' \
+    --hash=sha256:379585d2174a7a5d31eb573be895f5b8e92339844785603bec9c8fab9fccf4b7

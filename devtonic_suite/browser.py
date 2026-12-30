@@ -1,6 +1,7 @@
 """Intentional web previews, never navigation of the workspace's privileged page."""
 from concurrent.futures import Future
 from contextlib import suppress
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -32,8 +33,16 @@ def _web_url(url):
 
 
 def valid_request(name, args):
-    return (name == 'browser.open' and isinstance(args, dict) and args.keys() == {'url'}
-            and _web_url(args['url']))
+    if not isinstance(args, dict):
+        return False
+    if name == 'browser.close':
+        return not args
+    if name == 'browser.place' and args.keys() == {'box'}:
+        box = args['box']
+        return box is None or (isinstance(box, list) and len(box) == 6
+                               and all(type(n) is int and 0 <= n <= 65536 for n in box)
+                               and box[0] < box[2] <= box[4] and box[1] < box[3] <= box[5])
+    return name == 'browser.open' and args.keys() == {'url'} and _web_url(args['url'])
 
 
 def address(raw):
@@ -54,7 +63,7 @@ def _private_view(html, backend):
     return html.WebView.New(config)
 
 
-def _block_gtk_files(view, frame):
+def _block_gtk_files(view, status):
     # File inputs and drag/drop aren't navigations, so wx's URL veto never sees
     # them. Use WebKitGTK's public signal on this widget only, before showing it.
     import ctypes as c
@@ -67,7 +76,7 @@ def _block_gtk_files(view, frame):
     @c.CFUNCTYPE(c.c_int, ptr, ptr, ptr)
     def cancel(widget, request, data):
         lib.webkit_file_chooser_request_cancel(request)
-        frame.SetStatusText('File selection is disabled in previews.')
+        status.SetLabel('File selection is disabled in previews.')
         return 1
 
     lib.gtk_drag_dest_unset.argtypes = [ptr]
@@ -92,99 +101,116 @@ class _Preview:
         self.closing = False
         self.loading = False
         self.failure = ''
-        self.view = view = html.WebView.New(backend) if disposable else _private_view(html, backend)
-        self.frame = frame = wx.Frame(parent, title='Suite · Browser')
+        # A page must never be a subframe of the document that owns the bridge.
+        # Older wxPython wheels do not expose the private configuration factory.
+        self.disposable = disposable
+        if disposable:
+            from .browser_windows import child_frame
+            parent = child_frame(wx, close)
+        self.panel = panel = parent
+        self.native = not disposable and not hasattr(html.WebView, 'NewConfiguration')
+        self.view = None
         try:
-            icon = Path(__file__).resolve().parents[1] / 'suite.png'
-            if sys.platform == 'linux' and icon.is_file():
-                frame.SetIcon(wx.Icon(str(icon), wx.BITMAP_TYPE_PNG))
-            frame.SetMinSize(frame.FromDIP((580, 340)))
-            area = wx.GetClientDisplayRect()
-            size = frame.FromDIP((1060, 760))
-            frame.SetSize(min(size.width, area.width), min(size.height, area.height))
-            frame.Centre()
-            panel = wx.Panel(frame)
+            if self.native:
+                if sys.platform == 'linux':
+                    from .browser_gtk import GtkPage as Page
+                elif sys.platform == 'darwin':
+                    from .browser_mac import MacPage as Page
+                else:
+                    raise ProjectError(_UNAVAILABLE)
+                surface = wx.Panel(panel, name='Web content')
+                self.view = view = Page(surface, self, _web_url)
+            else:
+                self.view = view = html.WebView.New(backend) if disposable else _private_view(html, backend)
+                surface = view
             bar = wx.BoxSizer(wx.HORIZONTAL)
-            gap = frame.FromDIP(5)
+            gap = panel.FromDIP(4)
 
             def button(text, action):
                 control = wx.Button(panel, label=text, style=wx.BU_EXACTFIT)
-                control.SetMinSize((control.GetBestSize().width + 2 * gap, frame.FromDIP(32)))
+                control.SetMinSize((control.GetBestSize().width + gap, panel.FromDIP(30)))
                 control.Bind(wx.EVT_BUTTON, lambda event: action())
                 bar.Add(control, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
                 return control
 
-            self.back = button('Back', view.GoBack)
-            self.forward = button('Forward', view.GoForward)
+            self.back = button('←', view.GoBack)
+            self.back.SetToolTip('Back')
+            self.forward = button('→', view.GoForward)
+            self.forward.SetToolTip('Forward')
             self.reload = button('Reload', self.reload_or_stop)
             self.bar = wx.TextCtrl(panel, style=wx.TE_PROCESS_ENTER)
             self.bar.SetName('Web address')
+            self.bar.SetMinSize((panel.FromDIP(30), -1))
             self.bar.SetMaxLength(2048)
             self.bar.Bind(wx.EVT_TEXT_ENTER, lambda event: self.go())
             bar.Add(self.bar, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
             self.submit = button('Go', self.go)
-            self.system = button('System browser', self.external)
+            self.system = button('↗', self.external)
             self.system.SetToolTip('Open the current page in your default browser')
-            frame.CreateStatusBar()
-            view.Bind(html.EVT_WEBVIEW_NAVIGATING, self.navigating)
-            view.Bind(html.EVT_WEBVIEW_NAVIGATED, self.navigated)
-            view.Bind(html.EVT_WEBVIEW_LOADED, self.loaded)
-            view.Bind(html.EVT_WEBVIEW_TITLE_CHANGED, self.title)
-            view.Bind(html.EVT_WEBVIEW_ERROR, self.failed)
-            view.Bind(html.EVT_WEBVIEW_NEWWINDOW, self.block)
-            view.Bind(wx.PyEventBinder(html.wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, 1),
-                      lambda event: self.block(event, download=True))
-            # Creating with about:blank would leave a non-web entry in GTK history.
-            if not view.Create(panel, url=initial):
-                raise ProjectError(_UNAVAILABLE)
-            view.EnableAccessToDevTools(False)
-            view.EnableContextMenu(False)
-            view.EnableBrowserAcceleratorKeys(False)
-            if sys.platform == 'linux':
-                self._chooser = _block_gtk_files(view, frame)
+            self.status = wx.StaticText(panel, label='Loading…', style=wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE)
+            if not self.native:
+                view.Bind(html.EVT_WEBVIEW_NAVIGATING, self.navigating)
+                view.Bind(html.EVT_WEBVIEW_NAVIGATED, self.navigated)
+                view.Bind(html.EVT_WEBVIEW_LOADED, self.loaded)
+                view.Bind(html.EVT_WEBVIEW_ERROR, self.failed)
+                view.Bind(html.EVT_WEBVIEW_NEWWINDOW, self.block)
+                view.Bind(wx.PyEventBinder(html.wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, 1),
+                          lambda event: self.block(event, download=True))
+                if not view.Create(panel, url=initial):
+                    raise ProjectError(_UNAVAILABLE)
+                view.EnableAccessToDevTools(False)
+                view.EnableContextMenu(False)
+                view.EnableBrowserAcceleratorKeys(False)
+                if sys.platform == 'linux':
+                    self._chooser = _block_gtk_files(view, self.status)
             layout = wx.BoxSizer(wx.VERTICAL)
             layout.Add(bar, 0, wx.EXPAND | wx.ALL, gap)
-            layout.Add(view, 1, wx.EXPAND)
+            layout.Add(surface, 1, wx.EXPAND)
+            layout.Add(self.status, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, gap)
             panel.SetSizer(layout)
-            frame.Bind(wx.EVT_CLOSE, lambda event: close())
             self.back.Disable()
             self.forward.Disable()
             self.system.Disable()
             self.bar.ChangeValue(initial)
             self.start()
-            frame.Show()
+            if self.native:
+                view.LoadURL(initial)
+            elif disposable:
+                panel.Show()
         except Exception:
-            frame.Destroy()
+            self.close()
             raise
 
     def open(self, url):
-        if self.closing or not self.frame or self.frame.IsBeingDeleted():
+        if self.closing or not self.panel or self.panel.IsBeingDeleted():
             return False
-        if self.frame.IsIconized():
-            self.frame.Iconize(False)
-        self.frame.Show()
-        self.frame.Raise()
         self.bar.ChangeValue(url)
         self.start()
         return self.view.LoadURL(url) is not False and not self.closing
 
     def close(self):
+        if self.closing:
+            return
         self.closing = True
-        if self.frame and not self.frame.IsBeingDeleted():
-            self.view.Stop()
-            self.frame.Destroy()
+        if self.view and self.panel and not self.panel.IsBeingDeleted():
+            if self.native:
+                self.view.close()
+            else:
+                self.view.Stop()
+        if self.disposable and self.panel:
+            self.panel.Destroy()
 
     def go(self):
         url = address(self.bar.GetValue())
         if url:
             self.open(url)
         else:
-            self.frame.SetStatusText(_INVALID)
+            self.status.SetLabel(_INVALID)
 
     def external(self):
         url = self.view.GetCurrentURL()
         if not _web_url(url) or not self.wx.LaunchDefaultBrowser(url):
-            self.frame.SetStatusText('Could not open this page in the system browser.')
+            self.status.SetLabel('Could not open this page in the system browser.')
 
     def reload_or_stop(self):
         if self.loading:
@@ -199,7 +225,7 @@ class _Preview:
         self.loading = True
         self.reload.SetLabel('Stop')
         self.system.Disable()
-        self.frame.SetStatusText('Loading…')
+        self.status.SetLabel('Loading…')
 
     def finish(self, message=''):
         self.loading = False
@@ -208,7 +234,7 @@ class _Preview:
         self.system.Enable(_web_url(self.view.GetCurrentURL()))
         self.back.Enable(self.view.CanGoBack())
         self.forward.Enable(self.view.CanGoForward())
-        self.frame.SetStatusText(message or 'Ready')
+        self.status.SetLabel(message or 'Ready')
 
     def block(self, event, *, download=False):
         event.Veto()
@@ -216,12 +242,12 @@ class _Preview:
         if download:
             self.finish(message)
         elif not self.loading:
-            self.frame.SetStatusText(message)
+            self.status.SetLabel(message)
 
     def navigating(self, event):
         if not _web_url(event.GetURL()):
             event.Veto()
-            self.frame.SetStatusText('Only HTTP and HTTPS pages can open here.')
+            self.status.SetLabel('Only HTTP and HTTPS pages can open here.')
         # GTK does not set IsTargetMainFrame. Read the committed URL from the
         # view, not an untrusted target or a frame's proposed destination.
         elif event.IsTargetMainFrame() or (sys.platform == 'linux' and not event.GetTarget()):
@@ -240,11 +266,6 @@ class _Preview:
         # GTK sends ERROR/OTHER on Stop and LOADED for its own error page.
         if self.loading and event.GetInt() != self.html.WEBVIEW_NAV_ERR_USER_CANCELLED:
             self.finish('Could not load this page. Check the address and connection.')
-
-    def title(self, event):
-        text = ''.join(c for c in event.GetString()[:120] if c.isprintable()).strip()
-        self.frame.SetTitle('Suite · Browser' + (' — ' + text if text else ''))
-
 
 def _environment():
     return {k: v for k, v in os.environ.items() if k.upper() in {
@@ -268,7 +289,7 @@ def _directory_id(path):
 
 def _run():
     outer = Path(os.environ['HOME'])
-    owner = os.environ.pop('SUITE_PREVIEW_PID', '')
+    owner = os.environ.get('SUITE_PREVIEW_PID', '')
     identity = os.environ.pop('SUITE_PREVIEW_ID', '')
     # Only the helper can clean up after losing the owner. Redirect storage
     # before importing wx and recursively clean only the directory we create.
@@ -329,7 +350,7 @@ def _serve():
         app.MainLoop()
 
 
-def _launch():
+def _launch(handle):
     root = Path(__file__).resolve().parent.parent
     script = 'import sys;sys.path.insert(0,sys.argv[1]);from devtonic_suite.browser import _run;_run()'
     # The owner keeps the outer directory so a killed helper cannot strand data.
@@ -337,7 +358,8 @@ def _launch():
     try:
         env = _environment()
         env.update(_profile_environment(profile.name))
-        env.update(SUITE_PREVIEW_PID=str(os.getpid()), SUITE_PREVIEW_ID=_directory_id(Path(profile.name)))
+        env.update(SUITE_PREVIEW_PID=str(os.getpid()), SUITE_PREVIEW_ID=_directory_id(Path(profile.name)),
+                   SUITE_PREVIEW_SLOT=str(handle))
         process = subprocess.Popen([sys.executable, '-I', '-B', '-c', script, root], cwd=root,
                                    env=env, close_fds=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, bufsize=0,
@@ -371,15 +393,40 @@ def _retire(process, profile):
 
 
 class Browser:
-    """One reusable, modeless preview per workspace. Called on the GUI thread."""
+    """Only a native child, beside the privileged workspace, can display a site."""
 
     def __init__(self, frame):
         self.parent = frame
+        self.slot = self.box = None
+        self.suspended = False
         self.window = None
         self.process = None
         self._profile = None
         self._pending = None
         self._lock = Lock()
+
+    def suspend(self, active):
+        self.suspended = active
+        self.place(self.box)
+
+    def place(self, box):
+        if not self.slot:
+            return
+        self.box = box
+        if not box or self.suspended:
+            self.slot.Hide()
+            return
+        left, top, right, bottom, width, height = box
+        w, h = self.parent.GetClientSize()
+        x, y = ceil(left * w / width), ceil(top * h / height)
+        dx, dy = right * w // width - x, bottom * h // height - y
+        if dx <= 0 or dy <= 0:
+            self.slot.Hide()
+            return
+        self.slot.SetSize(x, y, dx, dy)
+        self.slot.Layout()
+        self.slot.Show()
+        self.slot.Raise()
 
     def open(self, url):
         """Return a future completed on the GUI thread upon acceptance, not page load."""
@@ -387,18 +434,25 @@ class Browser:
             raise ProjectError(_INVALID)
         if self._pending is not None:
             raise ProjectError('A preview is already opening. Please try again shortly.')
+        import wx
         import wx.html2 as html
         ready = Future()
-        if not hasattr(html.WebView, 'NewConfiguration'):
-            if sys.platform not in ('linux', 'win32'):
-                raise ProjectError(_UNAVAILABLE)
-            self._send(url, ready)
-            return ready
-        if self.window is None:
-            self.window = _Preview(self.parent, self.close, url)
-        elif not self.window.open(url):
+        if self.process is not None and self.process.poll() is not None:
             self.close()
-            raise ProjectError(_UNAVAILABLE)
+        try:
+            if self.slot is None:
+                self.slot = wx.Panel(self.parent, name='Browser preview', size=(1, 1))
+                self.slot.Hide()
+            if sys.platform == 'win32' and not hasattr(html.WebView, 'NewConfiguration'):
+                self._send(url, ready, self.slot.GetHandle())
+                return ready
+            if self.window is None:
+                self.window = _Preview(self.slot, self.close, url)
+            elif not self.window.open(url):
+                raise ProjectError(_UNAVAILABLE)
+        except Exception:
+            self.close()
+            raise ProjectError(_UNAVAILABLE) from None
         ready.set_result(True)
         return ready
 
@@ -412,10 +466,8 @@ class Browser:
         else:
             self.close()
 
-    def _send(self, url, ready):
+    def _send(self, url, ready, handle):
         import wx
-        if self.process is not None and self.process.poll() is not None:
-            self.close()
         launching = self.process is None
         deadline = monotonic() + _ACK_TIMEOUT
 
@@ -434,7 +486,7 @@ class Browser:
             # Spawn and both pipe operations may block, including on Windows.
             try:
                 if process is None:
-                    process, profile = _launch()
+                    process, profile = _launch(handle)
                     # A close or project change can race a slow launch. Publish
                     # the child atomically with respect to close, never the I/O.
                     with self._lock:
@@ -466,6 +518,10 @@ class Browser:
         window, self.window = self.window, None
         if window is not None:
             window.close()
+        slot, self.slot, self.box = self.slot, None, None
+        if slot:
+            slot.Hide()
+            slot.Destroy()
         with self._lock:
             pending, self._pending = self._pending, None
             process, self.process = self.process, None

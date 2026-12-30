@@ -181,6 +181,31 @@
     await wait('light', () => document.documentElement.dataset.theme === 'light');
     q('[title="Switch to dark theme"]').click();
     await wait('dark', () => document.documentElement.dataset.theme === 'dark');
+    // Larger than CodeMirror's viewport parse horizon. No scrolling or typing
+    // should be necessary to find the incomplete assignment on the first line.
+    q('.ft-item[data-path="large.js"]').click();
+    await wait('large-file error without scrolling', () => q('.code-language')?.textContent === 'JavaScript'
+      && q('.cm-lint-marker-error') && q('.code-problems:enabled') && q('.cm-scroller')?.scrollTop === 0);
+    q('.ft-item[data-path="example"]').click();
+    await wait('automatic Python and live error', () => q('.code-language')?.textContent === 'Python'
+      && q('.cm-lint-marker-error') && q('.code-problems:enabled'));
+    q('.code-problems').click();
+    await wait('jump to error', () => q('.code-position')?.textContent.includes('Ln 3'));
+    const field = q('.cm-content');
+    field.focus();
+    const selection = getSelection();
+    const last = field.querySelector('.cm-line:last-child');
+    selection.selectAllChildren(last);
+    selection.collapseToEnd();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!document.execCommand('insertText', false, 'greet')) throw Error('editor input failed');
+    await wait('local identifier prediction', () => q('.cm-tooltip-autocomplete [aria-selected="true"] .cm-completionLabel')?.textContent === 'greeting_label'
+      && q('.cm-completion-tab'));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+    await wait('Tab completes and diagnostics clear', () => q('.cm-content')?.textContent.endsWith('value = greeting_label')
+      && !q('.code-problems') && !q('.cm-lint-marker-error') && q('.code-path [aria-label="Save"]:enabled'));
+    q('.code-path [aria-label="Save"]').click();
+    await wait('save prediction', () => q('.code-path [aria-label="Save"]:disabled') && q('.code-position:enabled'));
     q('.ft-item[data-path="hello.py"]').click();
     // CodeMirror attaches its DOM before React commits the file toolbar on WKWebView.
     await wait('CodeMirror', () => q('.cm-editor')?.textContent.includes('greeting')
@@ -353,7 +378,21 @@
     bubble.style.minHeight = `${log.clientHeight + 700}px`;
     await painted();
     if (Math.abs(log.scrollTop - 50) > 1) throw Error('chat lost reading position');
-    log.scrollTop = log.scrollHeight;
+    await wait('resume following conversation', () => q('[data-action="chat-latest"]'));
+    // A layout change, not a reader gesture, closes most of the remaining gap.
+    log.scrollTop = log.scrollHeight - log.clientHeight - 120;
+    await painted();
+    const readingTop = log.scrollTop;
+    bubble.style.minHeight = `${log.clientHeight + 590}px`;
+    await painted();
+    if (gap() < 1 || gap() > 20 || !q('[data-action="chat-latest"]')) throw Error('layout resumed chat');
+    bubble.style.minHeight = `${log.clientHeight + 700}px`;
+    await painted();
+    if (Math.abs(log.scrollTop - readingTop) > 1) throw Error('chat jumped after layout change');
+    q('[data-action="chat-latest"]').click();
+    await painted();
+    if (gap() > 1 || q('[data-action="chat-latest"]')) throw Error('Latest failed to resume following');
+    bubble.style.minHeight = `${log.clientHeight + 900}px`;
     await painted();
     bubble.style.removeProperty('min-height');
     await painted();

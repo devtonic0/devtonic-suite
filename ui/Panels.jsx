@@ -104,8 +104,9 @@ export function Help() {
     <p><button onClick={() => open('history')}>History</button> links Electron chats once per profile. Open the same local folder to see its conversations. History is read-only. Add a message to a draft to continue, then check it before sending.</p>
     <p><button onClick={() => open('git')}>Git</button> compares saved files with the index and HEAD. Refresh to see new changes. Use the command finder to reveal the project folder or open a terminal in it.</p>
     <p>Search or rename open conversations in Chat. Edit or reorder waiting messages before resuming a paused queue. Use / to search the current Map and Escape to go back.</p>
-    <p><button onClick={() => open('plan')}>Tasks</button> shows the current model’s checklist. Move unfinished items into Notes without sending them. Progress is the separate saved backlog.</p>
-    <p><button onClick={() => open('browser')}>Browser</button> opens an isolated preview window. Ordinary links still use the system browser.</p>
+    <p><button onClick={() => open('plan')}>Tasks</button> separates the chat checklist from each worker’s reported tasks. Open a run in Workers for earlier lists. Progress is the separate saved backlog.</p>
+    <p><button onClick={() => open('code')}>Code</button> detects the language and checks supported syntax locally. Click an error marker for details. Tab accepts a suggestion, Escape dismisses it, and Ctrl+Space requests suggestions.</p>
+    <p><button onClick={() => open('browser')}>Browser</button> previews sites in its own tab. Switch tabs to keep the page open, or choose End preview to clear its site data. Ordinary links still use the system browser.</p>
     <p>Enter project variables only in Suite’s masked field. <button onClick={() => open('secrets')}>Secrets</button> can reopen a request. The value is not sent back to chat. Resume any paused queue yourself.</p>
     <h3>Profiles and models</h3>
     <p><button onClick={() => window.dispatchEvent(new Event('studio:setup'))}>Set up a connection</button> with ChatGPT / Codex, an API key or a local model. You can edit files without an account.</p>

@@ -196,7 +196,6 @@ class Desktop(AccessControls):
         if not self.entry.is_file() or not html.WebView.IsBackendAvailable(backend):
             raise RuntimeError('System webview unavailable')
         frame = self.frame = wx.Frame(None, title=self.window_title())
-        self.browser = Browser(frame)
         self.chrome = WindowChrome(frame)
         frame.SetMinSize(frame.FromDIP((800, 560)))
         area = wx.GetClientDisplayRect()
@@ -206,7 +205,8 @@ class Desktop(AccessControls):
         if sys.platform != 'darwin':
             frame.SetIcon(wx.Icon(str(root / 'suite.png'), wx.BITMAP_TYPE_PNG))
         self.view = view = sheets.workspace(wx, frame, lambda parent: html.WebView.New(parent, backend=backend),
-                                            lambda active: self.send('showReviewBackdrop', active))
+                                            self._backdrop)
+        self.browser = Browser(view.GetParent())
         view.EnableHistory(False)
         view.EnableAccessToDevTools(False)
         view.EnableBrowserAcceleratorKeys(False)
@@ -431,6 +431,10 @@ class Desktop(AccessControls):
                 sleep(.05)
         return False
 
+    def _backdrop(self, active):
+        self.browser.suspend(active)
+        self.send('showReviewBackdrop', active)
+
     def _browser_ack(self, request, ready):
         if self.closed:
             return
@@ -453,7 +457,7 @@ class Desktop(AccessControls):
         name, args = request.name, request.args
         locked = self.modal or getattr(self, 'switching', None) is not None
         if (request.epoch != self.state['epoch'] or getattr(self, 'restarting', False)
-                or locked and name not in ('ui.guard', 'workspace.view', 'ui.theme')):
+                or locked and name not in ('ui.guard', 'workspace.view', 'ui.theme', 'browser.place', 'browser.close')):
             self.reply(id=request.id, error='The workspace changed. Please try again.')
             return
         if name == 'ui.theme':
@@ -469,10 +473,16 @@ class Desktop(AccessControls):
         if name == 'app.updates' and args['action'] == 'status':
             self.reply(id=request.id, data=self.updates.action('status'))
             return
-        if name in ('ui.scale', 'browser.open'):
+        if name in ('ui.scale', 'browser.open', 'browser.place', 'browser.close'):
             try:
                 if name == 'ui.scale':
                     self.view.SetZoomFactor(args['percent'] / 100)
+                    self.reply(id=request.id, data=True)
+                elif name == 'browser.place':
+                    self.browser.place(args['box'])
+                    self.reply(id=request.id, data=True)
+                elif name == 'browser.close':
+                    self.browser.close()
                     self.reply(id=request.id, data=True)
                 else:
                     self.pending.add(request.id)

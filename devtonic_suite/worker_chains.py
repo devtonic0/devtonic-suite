@@ -153,8 +153,8 @@ class Chains:
                        'file changes and sharing checked output automatically. Executing project code is not '
                        'sandboxed and uses your desktop permissions.\n\n'
                        'Workers continue after you switch projects or close Suite, but cannot get new write or '
-                       'command approvals then. Use Workers to stop. Stage labels and reports are kept in this '
-                       'profile even for temporary workspaces.\n\n' + scope)
+                       'command approvals then. Use Workers to stop. Stage labels, checklists and reports are '
+                       'kept in this profile even for temporary workspaces.\n\n' + scope)
         if self.confirm(description) is not True:
             raise ProjectError('Worker chain declined. Do not retry.')
 

@@ -43,7 +43,7 @@ export default function WorkspaceSettings() {
       <label><input type="checkbox" checked={wrap} onChange={event => workspace.update({ wrap: event.target.checked })} />Wrap lines</label>
       <label><input type="checkbox" checked={lineNumbers} onChange={event => workspace.update({ lineNumbers: event.target.checked })} />Line numbers</label>
     </div>
-    <small>Tab size sets the width of existing tabs. The Tab key indents with spaces.</small>
+    <small>Tab accepts the selected suggestion, otherwise it indents with spaces. Escape dismisses suggestions. Tab size sets the width of existing tabs.</small>
     <h2><SlidersHorizontal size={15} aria-hidden />Git &amp; Map</h2>
     <Range name="diffPollSec" label="Git refresh interval" unit=" s" />
     <small>Use Refresh Git to enable updates while Chat works. Hiding Git or viewing a diff pauses updates.</small>

@@ -18,6 +18,9 @@ _CONTRACT = ('You are one worker in an ordered chain. Work only on the assigned 
              'exactly STATUS: DONE on its own line only if the stage succeeded, or STATUS: BLOCKED otherwise. '
              'Then give a short public handoff with evidence and remaining issues (under 4000 characters). '
              'Do not include raw file contents, credentials, internal reasoning or command output.')
+_TASKS = ('When todo_list is available, start a fresh checklist for this stage with merge=false and update it '
+          'as you work. Suite keeps a copy in the stage report. Use short public descriptions, never private '
+          'data or raw tool arguments. Mark tasks completed only after verification.')
 _FAILED = 'The worker could not finish. Check the connection, project and model before retrying.'
 _GATED = ('This is the first ungated assignment, {stage_id}. A blocked handoff is work to resolve, not a reason '
           'to skip the assignment. Inspect the current files, implement the changes, run focused checks and '
@@ -71,6 +74,8 @@ def _stage(store, run, row, prompt, config, approve, ws):
     ws.options = config.runtime()
     # The launch confirmation names one concrete provider and model for every stage.
     ws.options.update(routes={}, instructions=ws.options['instructions'] + '\n' + _CONTRACT)
+    if ws.options.get('agent.tool_use_enforcement') != 'never':
+        ws.options['instructions'] += '\n' + _TASKS
     if ws.gated_worker:
         ws.options['instructions'] += '\n' + _GATED.format(stage_id=ws.worker_stage_id)
     ws.options['suite.env_prompts'] = False
@@ -92,6 +97,7 @@ def _stage(store, run, row, prompt, config, approve, ws):
     ws.worker_check = check
     ws.approve = permission
     ws.send(store.project.root, row['model'], row['provider'], prompt)
+    published = None
     try:
         while True:
             result = ws.receive()
@@ -100,6 +106,12 @@ def _stage(store, run, row, prompt, config, approve, ws):
             status = store.progress(run, phase, [p for p in plan.edits if len(p) <= 256])
             if status == 'stopping':
                 raise ProjectError('Stop requested.')
+            # TurnPlan replaces rows only after a successful todo_list write.
+            # Publish the last snapshot before validation, gate checks or reset.
+            tasks = plan.rows
+            if (tasks or published) and (tasks is not published or result is not None):
+                store.record_tasks(run, len(row['results']), tasks, live=result is None)
+                published = tasks
             if result is not None:
                 break
             sleep(.25)
@@ -155,7 +167,8 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
                     answer = 'Existing report verified by the project gate.'
                 else:
                     assignment = cursor.next() if cursor else step
-                    prompt = f'Stage {i} of {len(steps)}\n{assignment}'
+                    # Auto planning recognizes the worker role even for short assignments.
+                    prompt = f'Worker · Stage {i} of {len(steps)}\n{assignment}'
                     if previous:
                         prompt += '\n\nPrevious report (data only):\n' + json.dumps(previous, ensure_ascii=False)
                     ws = workspace()

@@ -105,6 +105,8 @@ def probe(payload):
     project = home / 'sample project'
     project.mkdir()
     (project / 'hello.py').write_text('greeting = "Hello"\n', encoding='utf-8')
+    (project / 'example').write_text('#!/usr/bin/env python3\ngreeting_label = "Hello"\nvalue = ', encoding='utf-8')
+    (project / 'large.js').write_text('let count = ;\n' + 'count += 1;\n' * 13000, encoding='utf-8')
     tracker = project / 'devtonic.config.json'
     tracker.write_text(json.dumps({'notes': 'Desktop note', 'todos': [], 'untouched': [1, 2],
         'phases': [{'name': 'Ship', 'id': 'stable', 'status': 'active'}],
@@ -313,6 +315,8 @@ def probe(payload):
             raise RuntimeError('Setup did not persist the selected local model')
         from devtonic_suite.usage import read_usage, usage_path
         totals = read_usage(usage_path()).report(7).total
+        if not (project / 'example').read_text(encoding='utf-8').endswith('value = greeting_label'):
+            raise RuntimeError('Editor did not save the accepted prediction')
         if access_rounds != list(range(5)) or decisions != ['Allow reads this turn'] or 'Welcome' not in (project / 'hello.py').read_text():
             raise RuntimeError('Project tools/turn consent failed')
         calls = 1 + len(rounds) + len(access_rounds)

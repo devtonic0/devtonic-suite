@@ -5,7 +5,7 @@ import re
 from secrets import token_hex
 from time import time
 
-from . import workspace_store as files
+from . import worker_tasks, workspace_store as files
 from .profile import public_route
 from .project import ProjectError, check_private_text
 from .worker_profile import BUSY, profile_access
@@ -70,8 +70,9 @@ def _validate(rows):
         raise ProjectError(_BAD)
     seen = set()
     for i, row in enumerate(rows):
-        if (not isinstance(row, dict) or row.keys() != {'id', 'revision', 'status', 'started', 'ended', 'provider', 'model',
-                'labels', 'results', 'phase', 'files', 'detail'} or not run_id(row['id']) or row['id'] in seen
+        if (not isinstance(row, dict) or row.keys() - {'tasks'} != {'id', 'revision', 'status', 'started', 'ended',
+                'provider', 'model', 'labels', 'results', 'phase', 'files', 'detail'}
+                or not run_id(row['id']) or row['id'] in seen
                 or not public_route(row['provider'], row['model']) or row['status'] not in ACTIVE + FINAL
                 or i and row['status'] in ACTIVE or (row['status'] in FINAL) != bool(row['ended'])
                 or not all(type(row[k]) is int and 0 <= row[k] < 2**53 for k in ('started', 'ended', 'revision'))
@@ -83,9 +84,12 @@ def _validate(rows):
                 or not isinstance(row['files'], list) or len(row['files']) > 32
                 or not all(_plain(path, 256) for path in row['files'])
                 or row['phase'] != '' and not _plain(row['phase'], 160)
-                or row['detail'] != '' and not _plain(row['detail'], 4000)):
+                or row['detail'] != '' and not _plain(row['detail'], 4000)
+                or 'tasks' in row and not worker_tasks.valid(row)):
             raise ProjectError(_BAD)
         seen.add(row['id'])
+    if worker_tasks.history_size(rows) > worker_tasks.HISTORY_BYTES:
+        raise ProjectError(_BAD)
 
 
 def _finish(row, state, detail=''):
@@ -109,11 +113,11 @@ def _save_journal(area, folder, name, data, revision, raw):
     if encoded == raw:
         return raw
     rows = data['runs']
-    _validate(rows)
     # Never drop the live run to make space for an older report.
-    while len(rows) > 1 and len(encoded) > _LIMIT:
+    while len(rows) > 1 and (len(encoded) > _LIMIT or worker_tasks.history_size(rows) > worker_tasks.HISTORY_BYTES):
         rows.pop()
         encoded = files._encode(data, _LIMIT * 2)
+    _validate(rows)
     area._publish(folder, name, data, revision, _LIMIT)
     return bytes(encoded)
 
@@ -196,6 +200,9 @@ class WorkerStore(files.WorkspaceStore):
             self._check()
             if row and _control_state(row) != before:
                 row['revision'] += 1
+                for i, stage in enumerate(row.get('tasks', ())):
+                    if stage and not worker_tasks.can_report(row, i):
+                        stage['live'] = False
             if raw is None and not start:
                 return
             self._validated = _save_journal(self, folder, name, data, revision, raw)
@@ -264,7 +271,7 @@ class WorkerStore(files.WorkspaceStore):
 
     def queue_labels(self, run, labels):
         with self._active(run) as row:
-            if not self._lease or row['status'] != 'running' or row['results']:
+            if not self._lease or row['status'] != 'running' or row['results'] or row.get('tasks'):
                 raise ProjectError(_STALE)
             row['labels'] = [s[:100] for s in labels]
 
@@ -281,6 +288,19 @@ class WorkerStore(files.WorkspaceStore):
             row['phase'] = phase
             row['files'] = list(dict.fromkeys([*row['files'], *paths]))[:32]
             return row['status']
+
+    def record_tasks(self, run, index, tasks, *, live):
+        with self._active(run) as row:
+            if row['status'] == 'stopping':
+                return  # A late reply must not replace the last observed checklist.
+            if not self._lease or type(index) is not int or not worker_tasks.can_report(row, index):
+                raise ProjectError(_STALE)
+            # Labels, not results, include the active or failed stage. An older
+            # report without this optional field is still a complete record.
+            stages = row.setdefault('tasks', [None] * len(row['labels']))
+            if stages[index] and not stages[index]['live']:
+                raise ProjectError(_STALE)  # Resuming a gate never reopens the Agent turn.
+            stages[index] = worker_tasks.snapshot(tasks, live=live)
 
     def complete_step(self, run, result, *, pause=False):
         with self._active(run) as row:

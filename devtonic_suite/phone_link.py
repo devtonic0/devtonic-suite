@@ -176,6 +176,7 @@ class PhoneLink:
         self._last_request = 0
         self._record = None
         self._notice = None
+        self._notice_sent = Event()
 
     @classmethod
     def restore(cls, record, dispatch, **options):
@@ -277,6 +278,8 @@ class PhoneLink:
                     ws.send(notice)  # Best effort only; local revocation already succeeded.
                 except Exception:
                     pass
+                finally:
+                    self._notice_sent.set()
             try:
                 ws.close()
             except Exception:
@@ -303,6 +306,10 @@ class PhoneLink:
                         except TimeoutError:
                             continue
                         self._receive(ws, frame)
+                    # Exiting the transport context also closes the socket. Give
+                    # the watchdog its send attempt first, off the GUI thread.
+                    if self._notice is not None:
+                        self._notice_sent.wait(timeout=1)
             except ImportError:
                 with self._lock:
                     if self._active():

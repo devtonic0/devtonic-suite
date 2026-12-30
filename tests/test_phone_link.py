@@ -278,6 +278,40 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(notice['at'], self.now)
         self.assertRegex(notice['id'], r'^[a-f0-9]{32}$')
 
+    def test_unlink_notice_precedes_socket_exit_when_dispatch_returns(self):
+        self.pair()
+        self.link.remember(Mock())
+        dispatching, sending, resume = Event(), Event(), Event()
+        socket = self.link._socket
+        send = socket.send
+
+        def dispatch(name, args):
+            dispatching.set()
+            sending.wait(3)
+            return self.result
+
+        def delayed_notice(frame):
+            sending.set()
+            resume.wait(3)
+            send(frame)
+
+        self.link._dispatch = dispatch
+        self.peer.send(self.frame(self.request()))
+        self.assertTrue(dispatching.wait(3))
+        with patch.object(socket, 'send', delayed_notice):
+            try:
+                self.link.close(unlink=True)
+                self.assertTrue(sending.wait(3))
+                self.assertEqual(self.link.status(), 'closed')
+                # No late reply and no early close from the receive loop.
+                with self.assertRaises(TimeoutError):
+                    self.peer.recv(timeout=.2)
+            finally:
+                resume.set()
+            self.assertEqual(self.response()['type'], 'unlinked')
+            with self.assertRaises(ConnectionClosed):
+                self.peer.recv(timeout=2)
+
     def test_unlink_still_revokes_access_when_notice_cannot_be_encoded(self):
         self.pair()
         record = Mock()

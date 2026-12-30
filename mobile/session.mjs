@@ -61,6 +61,17 @@ export function draftLabel(draft, model) {
   return count > messageLimit - 500 ? `${count}/${messageLimit}` : model;
 }
 
+// The link determines the action, not temporary availability. A blocked
+// project prompt must keep its draft rather than become a tool-free send.
+export function messageAction({ chat, work }) {
+  const ready = !chat.busy && !chat.queue && (work ? work.canPrompt : chat.canSend);
+  const reason = ready ? '' : work?.promptReason || chat.sendReason || (
+    chat.busy ? chat.status || 'Working…'
+      : chat.queue ? 'Finish or remove queued prompts on your computer.'
+        : work ? 'Check project access on your computer.' : 'Check the active chat on your computer.');
+  return { name: work ? 'work' : 'send', label: work ? 'Send project prompt' : 'Send message', reason };
+}
+
 // Distinguish namesakes without sending full project paths to the phone.
 export function windowTitle({ windows = [] }, row) {
   const title = `${row.project} · Window ${row.slot}`;

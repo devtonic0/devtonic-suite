@@ -8,7 +8,7 @@ import subprocess
 from time import monotonic
 
 from . import project_command as commands
-from .project import ProjectError, _identity, _link
+from .project import ProjectError, _check_stopped, _identity, _link, _version
 
 
 _UNAVAILABLE = 'Windows command execution requires native job and pipe support.'
@@ -53,9 +53,14 @@ def resolve(project, name):
                 path = base / 'python.exe'
                 if _trusted(project, path):
                     return [str(path)]
-    elif name in ('node', 'npm', 'git', 'bash'):
-        tools = {'git': 'Git/cmd/git.exe', 'bash': 'Git/usr/bin/bash.exe'}
-        paths = [programs / tools.get(name, 'nodejs/node.exe')]
+    elif name == 'git':
+        # Git for Windows can hard-link cmd/git.exe to git-lfs.exe. Check
+        # the separate bin wrapper under Program Files, never a PATH alias.
+        for path in (programs / 'Git/cmd/git.exe', programs / 'Git/bin/git.exe'):
+            if _trusted(project, path):
+                return [str(path)]
+    elif name in ('node', 'npm', 'bash'):
+        paths = [programs / ('Git/usr/bin/bash.exe' if name == 'bash' else 'nodejs/node.exe')]
         if name == 'npm':
             paths.append(programs / 'nodejs/node_modules/npm/bin/npm-cli.js')
         if all(_trusted(project, path) for path in paths):
@@ -116,10 +121,13 @@ def _verify(pins):
 
 class WindowsJob:
     def __init__(self, project):
+        self.project = project
         self.identity = project.identity
         self.system = _folder(0x24)  # CSIDL_WINDOWS
-        if not _trusted(project, self.system / 'System32/cmd.exe', system=True):
+        self.comspec = self.system / 'System32/cmd.exe'
+        if not _trusted(project, self.comspec, system=True):
             raise ProjectError(_UNAVAILABLE)
+        self.comspec_version = _version(self.comspec.lstat())
         self.handle = None
         try:
             self.api, self.kernel = _native()
@@ -142,12 +150,20 @@ class WindowsJob:
     def environment(self, home, executable, *, npm=False):
         system32 = self.system / 'System32'
         return {'PATH': f'{Path(executable).parent};{system32}', 'SystemRoot': str(self.system),
-                'WINDIR': str(self.system), 'COMSPEC': str(system32 / 'cmd.exe'),
+                'WINDIR': str(self.system), 'COMSPEC': str(self.comspec),
                 'PATHEXT': '.EXE;.CMD' if npm else '.EXE',  # npm scripts use local .bin shims.
                 'NoDefaultCurrentDirectoryInExePath': '1', 'PYTHONSAFEPATH': '1', 'TEMP': home, 'TMP': home,
                 'USERPROFILE': home, 'APPDATA': home, 'LOCALAPPDATA': home}
 
-    def run(self, argv, cwd, env, stopped):
+    def _check_launch(self, pins, stopped, recheck):
+        recheck()
+        if (not _trusted(self.project, self.comspec, system=True)
+                or _version(self.comspec.lstat()) != self.comspec_version):
+            raise ProjectError(_UNAVAILABLE)
+        _verify(pins)
+        commands._local_stop(stopped)
+
+    def run(self, argv, cwd, env, stopped, recheck):
         # Popen discards the primary thread handle. Keep it until assignment;
         # the child cannot execute a single instruction outside this job.
         api = self.api
@@ -173,7 +189,7 @@ class WindowsJob:
                 os.set_handle_inheritable(writer, True)
                 startup = subprocess.STARTUPINFO(dwFlags=api.STARTF_USESTDHANDLES, hStdInput=stdin,
                     hStdOutput=writer, hStdError=writer, lpAttributeList={'handle_list': [stdin, writer]})
-                _verify(pins)
+                self._check_launch(pins, stopped, recheck)
                 process, thread, _, _ = api.CreateProcess(argv[0], subprocess.list2cmdline(argv), None, None,
                     True, 0x08000004, env, str(cwd), startup)  # CREATE_NO_WINDOW | CREATE_SUSPENDED
                 resources.callback(api.CloseHandle, process)
@@ -188,8 +204,9 @@ class WindowsJob:
                     raise
             try:
                 _verify(pins)  # Fail while suspended, after assignment to the kill-on-close job.
-                if stopped.is_set():
-                    raise ProjectError('Turn stopped.')
+                _check_stopped(stopped)
+                # The journal wait can outlive both the script and the pins.
+                self._check_launch(pins, stopped, recheck)
                 if self.kernel.ResumeThread(thread) != 1:
                     raise ProjectError(_UNAVAILABLE)
                 return self._collect(process, reader, stopped)

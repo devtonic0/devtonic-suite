@@ -98,9 +98,9 @@ def invite(wx, parent, link, code, answer, root, *, can_share=True):
                 review.label('Project', tone='ink', bold=True)
                 review.preview(str(root), name='Linked project', height=48)
                 option('work', 'Allow project work',
-                       'Allow prompts with project tools and paid chain launches from the phone without another '
-                       'launch prompt here. Workers can read project files. Desktop tool rules, including Full '
-                       'access, apply. Only enable this on a trusted phone.')
+                       'Every phone message can use project tools. The phone can start paid workers without '
+                       'another launch prompt here. Workers can read project files. Desktop rules, including '
+                       'Full access, apply. Only enable this on a trusted phone.')
                 if can_share:
                     option('windows', 'Share open workspaces',
                            'Extend these permissions to all open saved windows in this profile, including windows '

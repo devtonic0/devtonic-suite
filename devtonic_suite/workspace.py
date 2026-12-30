@@ -15,6 +15,18 @@ def open_session(**kwargs):
     return Session(**kwargs)
 
 
+class _WorkerStop(Event):
+    """Keep normal polls and session cancellation local; tools recheck before side effects."""
+    def __init__(self, check):
+        super().__init__()
+        self._check = check
+
+    def is_set_now(self):
+        if not self.is_set():
+            self._check()
+        return self.is_set()
+
+
 class Workspace:
     def __init__(self, factory=open_session):
         self.factory = factory
@@ -31,6 +43,7 @@ class Workspace:
         self.launch_chain = None
         self.gated_worker = False
         self.worker_stage_id = None
+        self.worker_check = None
         self.project_access = False
         self.phone_turn = False
         self.phone_work = False
@@ -172,7 +185,10 @@ class Workspace:
         self.cancel_failed = False
         self._prompt = None if self.phone_work else prompt  # No replay of a one-shot project grant.
         self._asking.clear()
-        self._stop.clear()
+        if self.worker_check is not None:
+            self._stop = _WorkerStop(self.worker_check)
+        else:
+            self._stop.clear()
         key = root, self.actual_model, provider
         Thread(target=self._ask, args=(key, prompt, request), name='devtonic-turn', daemon=True).start()
 

@@ -30,32 +30,46 @@ class AccessControls:
     _phone_unavailable = False
     _project_decision = False
 
-    def approve_project(self, project, chat, provider, model, kind, summary, detail, *, project_access=True):
+    def approve_project(self, project, chat, provider, model, kind, summary, detail, *, project_access=True, queue=False):
         from .home import current_profile
+        from .project_command import routine_command
         from .tool_permissions import MissingBirth, require_grant
 
         if project_access is not True and kind != 'context':
             return False
-        require_grant(provider, model, kind, detail)
+        # Full gates use the command envelope but never saved command consent.
+        require_grant(provider, model, 'terminal' if kind == 'gate' else kind, detail)
         title, label = {
             'read': ('Share project files with this model?', 'Allow reads this turn'),
             'edit': ('Apply this change to disk?', 'Apply this change'),
             'terminal': ('Run this command on your computer?', 'Run once'),
+            'gate': ('Run full project verification?', 'Run full gate once'),
             'output': ('Send this output to the model?', 'Share this output'),
             'context': ('Continue with these saved messages?', 'Use this context'),
         }[kind]
 
         def show():
-            if self.writing or kind in ('edit', 'terminal') and getattr(self, 'code_dirty', False):
+            if self.writing or kind in ('edit', 'terminal', 'gate') and getattr(self, 'code_dirty', False):
                 raise ProjectError('Save your open edits before running a command or making a change.')
+            studio = getattr(getattr(self, 'worker', None), 'studio', None)
+            if studio and (studio.project is not project or self.switching is not None or self.restarting):
+                return False
             scope = project, provider, model, kind, detail
-            once = project_access is not True
+            once = project_access is not True or kind == 'gate'
             if once:
                 self.permissions.check_once(project)
             else:
                 try:
                     if self.permissions.allows(*scope) is True:
                         return True
+                    config = getattr(studio, 'config', None)
+                    if config is not None:
+                        config.check()
+                        if config.state().get('suite.review_tools') is False:
+                            if kind in ('read', 'edit', 'output'):
+                                return True
+                            if kind == 'terminal' and routine_command(project, detail, queue=queue):
+                                return True
                 except MissingBirth:
                     once = True
             text = (f'Profile: {current_profile()}  ·  Chat: {chat}\nFolder: {project.root}\n'
@@ -172,10 +186,11 @@ class AccessControls:
                         f'Enable Full access for this window?\n\n{project.root}\n\n'
                         'All models in project-enabled chats can read and change files, execute supported '
                         'commands as your OS user, and send output and saved context without further prompts. '
+                        'Full gates still require a separate decision. '
                         'Code can delete data, use the network or access files outside this project. '
                         'Only enable this in a trusted project.\n\nEnds on workspace switch or close. '
-                        'This applies to project work from authorized phones too. Ordinary phone chat stays '
-                        'chat only. This does not grant administrator rights.') is True:
+                        'This also applies to messages from phones with Allow project work. Chat-only links '
+                        'stay chat only. This does not grant administrator rights.') is True:
                         if (not self._idle() or studio.epoch != request.epoch
                                 or studio.project is not project or self.closed):
                             raise ProjectError(_BUSY)

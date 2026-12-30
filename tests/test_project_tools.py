@@ -74,6 +74,69 @@ class ProjectToolsTests(unittest.TestCase):
         self.assertEqual(self.kinds, ['read', 'read'])
         self.assertIn('turn', str(self.requests[-1]).lower())
 
+    def test_worker_can_update_only_its_exact_filtered_handoff_without_exposing_it_in_search(self):
+        folder = 'docs/chain/status'
+        path = folder + '/repair-02-wallet.md'
+        (self.root / folder).mkdir(parents=True)
+        for gated, stage in ((False, '02-wallet'), (True, None), (True, '01-baseline')):
+            self.tools = project_tools.ProjectTools(self.project, lambda *_: True, self.stopped,
+                                                   gated=gated, stage_id=stage)
+            self.assertFalse(self.call('write_file', path=path, content='Not mine')['ok'])
+        self.assertFalse((self.root / path).exists())
+        self.tools = project_tools.ProjectTools(self.project, lambda *_: True, self.stopped,
+                                               gated=True, stage_id='02-wallet')
+        result = self.call('write_file', path=path, content='STATUS: BLOCKED')
+        self.assertTrue(result['ok'], result)
+        self.assertTrue(result['created'])
+        self.assertEqual(self.call('read_file', path=path)['content'], 'STATUS: BLOCKED')
+        self.assertTrue(self.call('edit_file', path=path, old_string='BLOCKED', new_string='DONE')['ok'])
+        self.assertEqual((self.root / path).read_bytes(), b'STATUS: DONE')
+        self.assertEqual(self.call('list_files', path=folder)['entries'], [])
+        self.assertEqual(self.call('search_files', query='STATUS: DONE')['hits'], [])
+        for denied in (path + '.gate', path + '.bak', path.replace('02', '03'), 'wallet.md', './' + path):
+            self.assertFalse(self.call('write_file', path=denied, content='No')['ok'], denied)
+        self.assertFalse(self.call('write_file', path=path, content='Bearer ' + 'fixture')['ok'])
+        self.tools = self.turn()
+        self.assertFalse(self.call('read_file', path=path)['ok'])
+
+    def test_valid_private_stage_binds_without_a_handoff_exception(self):
+        from devtonic_suite.turn_plan import TurnPlan
+
+        folder = self.root / 'docs/chain/status'
+        folder.mkdir(parents=True)
+        for stage in ('01-auth', '02-wallet'):
+            (folder / f'repair-{stage}.md').write_bytes(b'not shared')
+        plan = TurnPlan()
+        plan.bind(self.project.for_handoff('02-wallet'), lambda *_: True, self.stopped,
+                  gated=True, stage_id='01-auth')
+        self.tools = plan.project_tools
+        self.assertEqual(self.call('read_file', path='src/app.py')['content'], 'one\ntwo\n')
+        self.assertTrue(self.call('edit_file', path='src/app.py', old_string='one', new_string='three')['ok'])
+        self.assertEqual(self.file.read_bytes(), b'three\ntwo\n')
+        for stage in ('01-auth', '02-wallet'):
+            path = f'docs/chain/status/repair-{stage}.md'
+            self.assertFalse(self.call('read_file', path=path)['ok'])
+            self.assertFalse(self.call('write_file', path=path, content='changed')['ok'])
+            self.assertEqual((self.root / path).read_bytes(), b'not shared')
+        with self.assertRaises(project.ProjectError):
+            self.project._for_receipt('01-auth')
+        with self.assertRaises(project.ProjectError):
+            plan.bind(self.project, lambda *_: True, self.stopped, gated=True, stage_id='01-../auth')
+
+    def test_manifest_distinguishes_filtered_crate_from_missing_without_opening_it(self):
+        workspace = self.root / 'packages'
+        crate = workspace / 'example-token'
+        crate.mkdir(parents=True)
+        (crate / 'Cargo.toml').write_text('not shared')
+        (workspace / 'Cargo.toml').write_text('[workspace]\nmembers = ["example-token", "absent", "../escape", "credentials"]\n')
+        result = self.call('read_file', path='packages/Cargo.toml')
+        self.assertEqual(result.get('member_manifests'), {'example-token': True, 'absent': False})
+        self.assertNotIn('not shared', str(result))
+        self.assertFalse(self.call('read_file', path='packages/example-token/Cargo.toml')['ok'])
+        if os.name == 'posix':
+            (workspace / 'absent').symlink_to(crate, target_is_directory=True)
+            self.assertIsNone(self.call('read_file', path='packages/Cargo.toml')['member_manifests']['absent'])
+
     def test_approval_errors_fail_closed_without_leaking_details_or_retrying(self):
         for failure in (RuntimeError, project.ProjectError):
             def failed(kind):

@@ -2,10 +2,13 @@
 from difflib import unified_diff
 from pathlib import Path
 import re
+import stat
 import sys
 from threading import Event, Lock
+import tomllib
 
-from .project import MAX_BYTES, Project, ProjectError, _relative, check_private_text
+from .project import (MAX_BYTES, Project, ProjectError, _LIMIT, _UNAVAILABLE, _UNSAFE, _allowed,
+                      _check_tool_write, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
 from .search import search
 from .studio_files import _path
@@ -13,6 +16,10 @@ from .studio_files import _path
 
 _INVALID = 'Invalid arguments for this project tool.'
 _DENIED = 'Permission denied. Do not retry this request.'
+_LOOKUP_HINT = ('No content shared. A filtered lookup is not evidence that a file is missing. '
+                'Use list_files for directories and member_manifests from the parent Cargo.toml for crate presence. '
+                'Do not bypass filters. If required evidence is unavailable, report STATUS: BLOCKED. '
+                'Otherwise save the assigned report after checking the available evidence.')
 _PAGE = 32 * 1024
 _LINES = 1500
 _PACKAGE_TOKEN = re.compile(r'npm_[a-z0-9]{16,}|pypi-[\w-]{16,}', re.I)
@@ -27,7 +34,9 @@ _STRING = {'type': 'string'}
 _PATH = {'type': 'string', 'description': 'Exact project-relative path using /, without ./ or ..'}
 SCHEMAS = [
     _schema('list_files', 'List a project folder, not recursively. Omit path for the root.', [], path=_PATH),
-    _schema('read_file', 'Read saved UTF-8 text (LF). Follow next_offset for more. Read before editing.',
+    _schema('read_file', 'Read saved UTF-8 text (LF). Follow next_offset for more. Read before editing. '
+            'Cargo.toml can include member_manifests: presence of literal workspace manifests, even when '
+            'a token-related package name is hidden from listings. Null means unverified.',
             ['path'], path=_PATH, offset={'type': 'integer', 'minimum': 1, 'description': 'First line, 1-based'},
             limit={'type': 'integer', 'minimum': 1, 'maximum': _LINES}),
     _schema('search_files', 'Search project text for a literal phrase, or paths with names=true.',
@@ -43,9 +52,10 @@ SCHEMAS = [
             'e.g. cargo test --manifest-path programs/Cargo.toml. Fixed scripts: node gui/test.js, '
             'bash scripts/setup-vendor.sh --check, node scripts/chain/queue.mjs --list or --next, '
             'node scripts/chain/queue.mjs --ready 01-baseline (exact 01–32 ID, assigned stage only for queue workers). '
-            'No gate, driver or receipt commands. '
+            'On Linux and macOS, bash scripts/gate.sh requests a diagnostic full gate with local approval. '
+            'No --repair, driver or receipt commands. Suite verifies ready queue stages separately. '
             'npm ci and git restore -- path can destroy work; only request '
-            'when explicitly asked. No shell strings, chaining or redirects. Output has separate permissions.',
+            'when explicitly asked. No shell strings, chaining or redirects. Output is checked before sharing.',
             ['command'], command=_STRING),
 ]
 _PARAMS = {s['name']: s['parameters'] for s in SCHEMAS}
@@ -63,11 +73,24 @@ def _validate(name, args):
             raise ProjectError(_INVALID)
 
 
-def _checked_path(name):
-    path = _relative(_path(name))
+def _checked_path(name, *, project=None):
+    # Only direct file operations may use a stage's exact handoff path.
+    # Search and directory listings always use the ordinary name policy.
+    path = project.relative(_path(name)) if project is not None else _relative(_path(name))
     check_review_path(path)
     _plain(name)
     return path
+
+
+def _source_lookup(value):
+    # Classify an unsuccessful probe only. This never opens a path, relaxes
+    # the sharing policy or reports whether a filtered item exists.
+    parts = value.split('/')
+    if parts[-1] in ('.bazelrc', '.bazelignore', '.bazelversion', '.gitignore'):
+        parts = parts[:-1]
+    elif parts[-2:] == ['.cargo', 'config.toml']:
+        parts = parts[:-2]
+    return bool(value) and all(_queue_source_name(part) for part in parts)
 
 
 def _plain(text, *, from_project=False):
@@ -96,6 +119,41 @@ def _diff(path, before, text):
     return diff or f'--- /dev/null\n+++ b/{path}\n(new empty file)'
 
 
+def _member_manifests(project, document):
+    """Check names from the manifest the model just read, never crate contents."""
+    try:
+        members = tomllib.loads(document.text)['workspace']['members']
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return {}
+    if not isinstance(members, list) or len(members) > 128:
+        return {}
+    result = {}
+    for name in members:
+        if (not isinstance(name, str) or not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}', name)
+                or not _allowed(re.sub(r'(?i)-token(?=-|$)', '-crate', name))):
+            continue
+        try:
+            with project._folder(document.path.parent) as parent:
+                try:
+                    info = parent.stat(name)
+                except FileNotFoundError:
+                    result[name] = False
+                    continue
+                if not _safe(info, project.identity[0]) or not stat.S_ISDIR(info.st_mode):
+                    result[name] = None
+                    continue
+            with project._folder(document.path.parent / name) as folder:
+                try:
+                    info = folder.stat('Cargo.toml')
+                except FileNotFoundError:
+                    result[name] = False
+                else:
+                    result[name] = True if _safe(info, project.identity[0]) and stat.S_ISREG(info.st_mode) else None
+        except ProjectError:
+            result[name] = None
+    return result
+
+
 class _Files:
     """Apply the additional sharing exclusions even inside the bounded search walker."""
 
@@ -122,6 +180,11 @@ class _Files:
 
 class ProjectTools:
     def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None):
+        self.handoff = None
+        if gated and stage_id:
+            project = project.for_handoff(stage_id, optional=True)
+            if project._queue_path is not None:
+                self.handoff = project._queue_path.as_posix()
         self.project = project
         self._gated = gated
         self._stage_id = stage_id
@@ -190,24 +253,26 @@ class ProjectTools:
             result = search(self._files, **args, cancel=self._stopped)
             return {'hits': [{'path': h.path.as_posix(), 'line': h.line, 'preview': h.preview} for h in result.hits],
                     'limit': result.limit, 'skipped': result.skipped}
-        if name == 'list_files':
-            value = args.get('path', '')
-            directory = Path() if value in ('', '.') else _checked_path(value)
-            self._consent()
-            entries, limited = self._files.listing(directory)
-            return {'entries': [{'path': (directory / item).as_posix(), 'folder': folder} for item, folder in entries],
-                    'limited': limited}
-        if name == 'read_file':
-            path = _checked_path(args['path'])
-            self._consent()
-            return self._read(path, args.get('offset', 1), args.get('limit', _LINES))
+        if name in ('read_file', 'list_files'):
+            try:
+                if name == 'read_file':
+                    path = _checked_path(args['path'], project=self.project)
+                    self._consent()
+                    return self._read(path, args.get('offset', 1), args.get('limit', _LINES))
+                value = args.get('path', '')
+                directory = Path() if value in ('', '.') else _checked_path(value)
+                self._consent()
+                entries, limited = self._files.listing(directory)
+                return {'entries': [{'path': (directory / item).as_posix(), 'folder': folder} for item, folder in entries],
+                        'limited': limited}
+            except ProjectError as error:
+                if (not self.handoff or str(error) not in (_UNSAFE, _UNAVAILABLE, _LIMIT)
+                        or not _source_lookup(args.get('path', ''))):
+                    raise
+                return {'ok': False, 'error': str(error), 'lookup_unavailable': True, 'hint': _LOOKUP_HINT}
         if name in ('write_file', 'edit_file'):
-            path = _checked_path(args.pop('path'))
-            if self._gated:
-                key = path.as_posix().casefold()
-                if key.endswith('.gate') or key in ('scripts/chain/queue.mjs', 'scripts/chain/driver.py',
-                                                     'scripts/gate.sh', 'docs/chain/repairs.md'):
-                    raise ProjectError('Queue definitions, gates and receipts are read-only for workers.')
+            path = _checked_path(args.pop('path'), project=self.project)
+            _check_tool_write(path)
             for value in args.values():
                 _plain(value)
             self._consent()
@@ -230,8 +295,12 @@ class ProjectTools:
         if start == end and lines:
             raise ProjectError('Line too long to share (32 KiB maximum).')
         self._remember(document)
-        return {'path': path.as_posix(), 'content': ''.join(lines[start:end]),
-                'next_offset': end + 1 if end < len(lines) else None}
+        result = {'path': path.as_posix(), 'content': ''.join(lines[start:end]),
+                  'next_offset': end + 1 if end < len(lines) else None}
+        if path.name == 'Cargo.toml' and not start and end == len(lines):
+            if members := _member_manifests(self.project, document):
+                result['member_manifests'] = members
+        return result
 
     def _remember(self, document):
         if document.path not in self._documents and len(self._documents) >= 16:
@@ -285,7 +354,17 @@ class ProjectTools:
                 raise ProjectError('Turn stopped.')
 
         try:
-            code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
+            if command == 'bash scripts/gate.sh':
+                from .worker_gate import run_gate
+                self._consent()
+
+                def decide(*args):
+                    authorize(*args)
+                    return True
+
+                code, output = run_gate(self.project, decide, self._stopped)
+            else:
+                code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
         finally:
             self._command_idle.set()
         try:

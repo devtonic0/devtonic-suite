@@ -1,6 +1,6 @@
 # Devtonic Suite · Phone
 
-The companion shares the selected window’s **active chat**. Switching chats on the phone also switches them on the computer. Ordinary messages are **Chat only**. To prompt a project, start workers or switch windows, enable the corresponding options on the computer while comparing pairing codes. The editor, shell, credentials and tool approvals stay on the computer.
+The companion shares the selected window’s **active chat**. Switching chats on the phone also switches them on the computer. With **Allow project work**, every message uses project mode. Links without that permission remain **Chat only**. The editor, shell, credentials and tool approvals stay on the computer.
 
 ## Install on iPhone
 
@@ -18,7 +18,7 @@ Once linked, tap the **menu** at the top left to open Chat, History, Agents, Wor
 
 **Allow project work** adds two ways to work remotely. Both can incur provider charges. Desktop permissions, including saved rules and Full access, apply. Keep **Ask first** unless you trust the project, device and host. Additional permission prompts wait on the computer.
 
-- In **Chat**, choose **Project work** to send one project-enabled request instead of a chat-only message. Select a project-enabled chat on the computer first.
+- In **Chat**, type and send. There’s no mode switch. If the desktop blocks project tools, your draft stays on the phone until you can send it. Select a project-enabled chat on the computer first.
 - In **Workers → New worker**, write a single prompt or use **Add stage** to build a chain. Alternatively, **Project queue** runs the selected project’s `scripts/chain/queue.mjs`. Only run trusted queues. Choose **Review launch**, check the window, chat, model and request, then **Confirm start**. Workers need a specific model rather than Auto. They can read project files and continue after disconnection. The phone confirmation starts the chain without another launch prompt on the computer.
 
 **Workers** lists recent runs. Pause after a stage, resume, recheck an external gate or confirm **Stop chain** for that run. **Stop turn** in Chat does not stop a worker. Unlinking does not stop running work. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. The desktop does not send stage prompts, reports or file lists to the phone.
@@ -73,7 +73,7 @@ The run commands generate native projects locally. Rebuild after changing native
 
 New pairings also receive `workers` and `tasks`. Worker requests use the current chat `id` and `version` plus `run` for `workerStop`, and `run` and `revision` for `workerPause` and `workerResume`. Never target a replacement run or retry an unconfirmed write automatically. A missing field means the link lacks that capability; `null` means the desktop could not load it.
 
-If present, `work` provides `canPrompt` and `canStart` with reasons. After explicit user selection, `work` takes `text`, `workerStart` takes an ordered `steps` array, and `workerQueue` takes no extra fields. All three require the current chat `id` and `version`. On multi-window links, request `state` with `{ window: row.id }` from `windows`. Include the returned `window` on every mutation except link-wide `unlink`. A window ID lasts only as long as its open workspace. Never reconstruct it from a project name or slot.
+If present, `work` provides `canPrompt` and `canStart` with reasons. The composer submits `work` with `text` on these links; a false `canPrompt` blocks submission rather than falling back to `send`. Links without `work` use `send`. After launch review, `workerStart` takes an ordered `steps` array and `workerQueue` takes no extra fields. All require the current chat `id` and `version`. On multi-window links, request `state` with `{ window: row.id }` from `windows`. Include the returned `window` on every mutation except link-wide `unlink`. A window ID lasts only as long as its open workspace. Never reconstruct it from a project name or slot.
 
 Single-window snapshots include `draftScope` (32 lowercase hex characters) instead of `window` and `windows`. It survives a phone reconnect but changes when the desktop window reopens. Use it only to separate local drafts and controls, never as a request field or routing ID. Older desktops may omit it.
 
@@ -100,7 +100,10 @@ const { host, expires } = link.inspect(qrText); // no connection
 const snapshot = await link.pair(qrText, showCode);
 const { id, version } = snapshot.chat;
 const target = snapshot.window ? { window: snapshot.window } : {};
-const updated = await link.request('send', { ...target, id, version, text });
+const action = snapshot.work ? 'work' : 'send';
+if (snapshot.work ? snapshot.work.canPrompt : snapshot.chat.canSend) {
+  const updated = await link.request(action, { ...target, id, version, text });
+}
 link.close();                         // cancel pending, keep saved session
 const fresh = await link.resume();    // connect + state, null if not linked
 const acknowledged = await link.unlink(); // clear locally even if peer unavailable

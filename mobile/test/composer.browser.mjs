@@ -240,14 +240,15 @@ const windows = [1, 2].map(slot => ({ project: 'Field Notes', slot, id: String(s
 const live = { windows, window: windows[1].id, workers: [], chat: { provider: 'Test provider' },
   work: { canPrompt: true, canStart: true, promptReason: '', startReason: '' } };
 
-test('live windows switch only by choice, isolate drafts, and reset one-turn project work', async t => {
+test('live windows isolate drafts and send every authorized message as project work without a picker', async t => {
   const page = await workspace(t, { width: 320, height: 568, changes: live });
-  const input = page.getByRole('textbox'), mode = button(page, 'Project work');
-  assert.equal(await mode.count(), 1);
+  const input = page.getByRole('textbox'), send = button(page, 'Send project prompt');
+  assert.equal(await page.getByRole('group', { name: 'Message access' }).count(), 0);
+  assert.equal(await button(page, 'Chat only').count(), 0);
+  assert.equal(await button(page, 'Project work').count(), 0);
   await input.fill('A draft');
-  await mode.tap();
   assert.equal(await button(page, 'Send message').count(), 0);
-  await page.getByText(/desktop permissions/i).waitFor();
+  assert.ok(await send.isEnabled());
   await button(page, 'Open navigation').tap();
   assert.ok(await button(page, 'Field Notes · Window 2').isDisabled());
   assert.deepEqual(await requests(page), []);
@@ -260,25 +261,40 @@ test('live windows switch only by choice, isolate drafts, and reset one-turn pro
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.match(await page.locator('.topbar').innerText(), /Window 1/);
   assert.equal(await input.inputValue(), '');
-  assert.equal(await button(page, 'Chat only').getAttribute('aria-pressed'), 'true');
+  assert.ok(await send.isDisabled());
   await input.fill('Run tests');
-  const send = button(page, 'Send message');
-  await send.focus();
-  await page.keyboard.down('Space');
-  await mode.evaluate(el => el.click());
-  await page.keyboard.up('Space');
-  assert.deepEqual(await requests(page), ['state']);
-  await button(page, 'Send project prompt').tap();
-  assert.equal(await button(page, 'Chat only').getAttribute('aria-pressed'), 'true');
+  await send.tap();
   assert.equal(await input.inputValue(), '');
+  await input.fill('Explain');
+  await send.tap();
   await navigate(page, 'Field Notes · Window 2');
   assert.equal(await input.inputValue(), 'A draft');
   await send.tap();
-  assert.deepEqual(await requests(page), ['state', 'work', 'state', 'send']);
+  assert.deepEqual(await requests(page), ['state', 'work', 'work', 'state', 'work']);
   assert.deepEqual(await page.evaluate(() => window.payloads), [
     { window: windows[0].id }, { window: windows[0].id, id: 1, version: 2, text: 'Run tests' },
+    { window: windows[0].id, id: 1, version: 2, text: 'Explain' },
     { window: windows[1].id }, { window: windows[1].id, id: 1, version: 2, text: 'A draft' },
   ]);
+});
+
+test('a held project send cannot cross a desktop block or silently fall back to plain chat', async t => {
+  const page = await workspace(t, { changes: live });
+  const input = page.getByRole('textbox'), send = button(page, 'Send project prompt');
+  await input.fill('Keep this draft');
+  await send.focus();
+  await page.keyboard.down('Space');
+  const promptReason = 'Turn on project tools on your computer.';
+  await poll(page, { ...live, work: { ...live.work, canPrompt: false, promptReason } });
+  await page.getByText(promptReason).waitFor();
+  await page.keyboard.up('Space');
+  assert.ok(await send.isDisabled());
+  assert.equal(await button(page, 'Send message').count(), 0);
+  assert.equal(await input.inputValue(), 'Keep this draft');
+  await poll(page, live);
+  assert.deepEqual(await requests(page), ['state', 'state']);
+  await send.tap();
+  assert.deepEqual(await requests(page), ['state', 'state', 'work']);
 });
 
 test('worker launches require fresh review of stages, desktop target, costs and tools', async t => {

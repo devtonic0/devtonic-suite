@@ -260,7 +260,7 @@ test('reopening a single window retires the composer even for the same chat numb
   const { phone, link } = await mount(single);
   const input = screen.getByLabelText('Message');
   await fireEvent.changeText(input, 'Only for the original chat');
-  await press('Project work');
+  const held = screen.getByLabelText('Send project prompt');
   await act(async () => phone.poll());
   expect(input).toBeOnTheScreen();
   expect(input.props.value).toBe('Only for the original chat');
@@ -268,21 +268,18 @@ test('reopening a single window retires the composer even for the same chat numb
   await act(async () => phone.poll());
   expect(input).not.toBeOnTheScreen();
   expect(screen.getByLabelText('Message').props.value).toBe('');
-  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
+  expect(held).not.toBeOnTheScreen();
+  expect(screen.getByLabelText('Send project prompt')).toBeDisabled();
   expect(link.request.mock.calls).toEqual([['state'], ['state']]);
 });
 
-test('open windows switch only on request, clear mode and retire controls even for matching chats', async () => {
+test('open windows retire controls but keep project prompts for matching authorized chats', async () => {
   const { phone, link } = await mount(workspace);
   const control = jest.spyOn(phone, 'act').mockResolvedValue(true);
   phone.switchWindow = jest.fn(async () => { await phone.poll(); return true; });
   const first = { ...workspace, window: windows[0].id, slot: 1 };
   link.request.mockResolvedValueOnce(first);
   await fireEvent.changeText(screen.getByLabelText('Message'), 'A draft');
-  const ordinary = screen.getByLabelText('Send message');
-  await press('Project work');
-  expect(ordinary).not.toBeOnTheScreen();
-  expect(screen.getByText(/desktop permissions/i)).toBeOnTheScreen();
   const held = screen.getByLabelText('Send project prompt');
   await press('Open navigation');
   expect(screen.getByRole('button', { name: 'Test workspace · Window 2', selected: true })).toBeDisabled();
@@ -291,35 +288,33 @@ test('open windows switch only on request, clear mode and retire controls even f
   expect(phone.switchWindow).toHaveBeenCalledWith(windows[0]);
   expect(held).not.toBeOnTheScreen();
   expect(screen.getByText('Test workspace · Window 1')).toBeOnTheScreen();
-  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
+  expect(screen.getByLabelText('Send project prompt')).toBeDisabled();
   expect(control).not.toHaveBeenCalled();
   await fireEvent.changeText(screen.getByLabelText('Message'), 'Run tests');
-  await press('Project work');
   expect(screen.getByLabelText('Message').props.value).toBe('Run tests');
   await press('Send project prompt');
   expect(control.mock.calls).toEqual([['work', first.chat]]);
-  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
 });
 
-test('project prompts use the current draft once and revert to ordinary sends', async () => {
+test('every authorized prompt uses project tools without a mode picker, even after a revision or send', async () => {
   const { link, phone } = await mount(workspace);
   const type = text => fireEvent.changeText(screen.getByLabelText('Message'), text);
+  expect(screen.queryByLabelText('Project work')).toBeNull();
+  expect(screen.queryByLabelText('Chat only')).toBeNull();
+  expect(screen.queryByLabelText('Send message')).toBeNull();
   await type('Run tests');
-  await press('Project work');
   const held = screen.getByLabelText('Send project prompt');
   const next = { ...workspace, chat: { ...workspace.chat, version: 9 } };
   link.request.mockResolvedValue(next);
   await act(async () => phone.poll());
   expect(held).not.toBeOnTheScreen();
-  expect(screen.getByRole('button', { name: 'Chat only', selected: true })).toBeEnabled();
-  await press('Project work');
   await press('Send project prompt');
   expect(screen.getByLabelText('Message').props.value).toBe('');
   await type('Explain');
-  await press('Send message');
+  await press('Send project prompt');
   const base = { id: 4, version: 9, window: workspace.window };
   expect(link.request.mock.calls).toEqual([
-    ['state', { window: workspace.window }], ['work', { ...base, text: 'Run tests' }], ['send', { ...base, text: 'Explain' }],
+    ['state', { window: workspace.window }], ['work', { ...base, text: 'Run tests' }], ['work', { ...base, text: 'Explain' }],
   ]);
 });
 
@@ -327,7 +322,9 @@ test('project work refusal explains both actions without hiding the worker list'
   const work = { canStart: false, canPrompt: false, startReason: 'Another chain is active.', promptReason: 'Enable access in Suite.' };
   const workers = [{ id: 'd'.repeat(32), status: 'running', phase: 'Packaging', count: 2, done: 1, revision: 2, canStop: true }];
   const { link } = await mount({ ...workspace, work, workers });
-  expect(screen.getByLabelText('Project work')).toBeDisabled();
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'Keep this draft');
+  expect(screen.getByLabelText('Send project prompt')).toBeDisabled();
+  expect(screen.queryByLabelText('Send message')).toBeNull();
   expect(screen.getByText(work.promptReason)).toBeOnTheScreen();
   await visit('Workers');
   expect(screen.getByLabelText('New worker')).toBeDisabled();

@@ -14,7 +14,7 @@ import tempfile
 from threading import Timer
 from time import monotonic
 
-from .project import MAX_BYTES, ProjectError, _Folder, _decode, _link, _relative, _safe, check_private_text
+from .project import MAX_BYTES, ProjectError, _Folder, _decode, _link, _relative, _safe, _version, check_private_text
 from .review import check_review_path
 from .search import MAX_DEPTH, MAX_FILES, MAX_FOLDERS, MAX_TEXT_BYTES
 
@@ -25,6 +25,7 @@ _OUTPUT = 4 * 1024 * 1024
 _MAX_CHANGES = 200
 _INVALID = 'Choose a listed Git change or refresh the panel.'
 _UNAVAILABLE = 'This repository cannot be inspected safely.'
+_TRUST_FILEMODE = os.name == 'posix'
 _SYSTEM_TEMP = Path('/tmp') if os.name == 'posix' else None
 
 
@@ -84,7 +85,7 @@ def _folder(project, directory):
         yield _Folder(path, None)
 
 
-def _metadata(project, path, limit):
+def _metadata(project, path, limit, *, with_mtime=False):
     # Only fixed metadata paths and a validated local branch ref. Don't use
     # Project.read for Git internals, or relax the editor's dotfile policy.
     with _folder(project, path.parent) as folder:
@@ -103,13 +104,21 @@ def _metadata(project, path, limit):
             raw = stream.read(limit + 1)
             if len(raw) != info.st_size:
                 raise ProjectError(_UNAVAILABLE)
+            if with_mtime:
+                # Bind the timestamp to these bytes. As in Project._read_document,
+                # compare path and handle versions separately for Windows ctime.
+                if (current.st_size != info.st_size or current.st_mtime_ns != info.st_mtime_ns
+                        or _version(os.fstat(stream.fileno())) != _version(current)
+                        or _version(folder.stat(path.name)) != _version(info)):
+                    raise ProjectError(_UNAVAILABLE)
+                return raw, current.st_mtime_ns
             return raw
 
 
 def _head(project):
     head = (_metadata(project, _GIT / 'HEAD', 1024) or b'').rstrip(b'\n')
     if _OID.fullmatch(head):
-        return 'Detached · ' + head[:8].decode(), head
+        return None, head
     if not head.startswith(b'ref: refs/heads/'):
         raise ProjectError(_UNAVAILABLE)
     ref = head[5:]
@@ -161,20 +170,37 @@ def _objects(project):
     return str(project.root / root)
 
 
-class _Reader:
-    def __init__(self, project, git, work):
+class _GitView:
+    """Disposable metadata for the Git panel and verified inspection commands."""
+
+    def __init__(self, project, work):
         self.project = project
-        self.git = git
         self.work = work
-        self.deadline = monotonic() + 5
-        # A private disposable view keeps even local config/includes, hooks,
-        # remotes, attributes, replacement refs and filters out of Git entirely.
+        self.branch, self.commit = _head(project)
+        # Never copy config/includes, hooks, remotes, replacement refs or filters.
         meta = work / '.git'
         (meta / 'refs').mkdir(parents=True)
-        (meta / 'HEAD').write_bytes(b'ref: refs/heads/unused\n')
-        self.index = _metadata(project, _GIT / 'index', _OUTPUT)
+        if not _TRUST_FILEMODE:
+            # NTFS lacks the POSIX execute bit. Supply only this fixed setting.
+            (meta / 'config').write_bytes(b'[core]\n\tfileMode = false\n')
+        if self.branch is None:
+            head = self.commit
+        else:
+            ref = b'refs/heads/' + self.branch.encode()
+            head = b'ref: ' + ref
+            if self.commit:
+                # Keep branch names data, never scratch paths.
+                (meta / 'packed-refs').write_bytes(self.commit + b' ' + ref + b'\n')
+        (meta / 'HEAD').write_bytes(head + b'\n')
+        self.index = _metadata(project, _GIT / 'index', _OUTPUT, with_mtime=True)
         if self.index is not None:
-            (meta / 'index').write_bytes(self.index)
+            # A newer index would let Git trust racy, same-size worktree entries.
+            raw, mtime = self.index
+            index = meta / 'index'
+            index.write_bytes(raw)
+            os.utime(index, ns=(mtime, mtime))
+            if index.stat().st_mtime_ns != mtime:
+                raise ProjectError(_UNAVAILABLE)
         with _folder(project, _GIT) as folder:
             exclude = _metadata(project, _GIT / 'info/exclude', MAX_BYTES) if _stat(folder, 'info') else None
         if exclude:
@@ -185,6 +211,18 @@ class _Reader:
                     'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '',
                     'GIT_NO_REPLACE_OBJECTS': '1', 'GIT_OPTIONAL_LOCKS': '0',
                     'HOME': str(work), 'XDG_CONFIG_HOME': str(work), 'LC_ALL': 'C'}
+
+    def check(self):
+        if (_head(self.project) != (self.branch, self.commit)
+                or _metadata(self.project, _GIT / 'index', _OUTPUT, with_mtime=True) != self.index):
+            raise ProjectError(_UNAVAILABLE)
+
+
+class _Reader(_GitView):
+    def __init__(self, project, git, work):
+        self.deadline = monotonic() + 5
+        super().__init__(project, work)
+        self.git = git
         if os.name == 'nt':
             self.env['SYSTEMROOT'] = os.environ['SYSTEMROOT']
         self.limited = self.skipped = False
@@ -349,7 +387,7 @@ class _Reader:
                     if not matches and doc.newline == '\r\n':
                         matches = _blob_id(doc.text.encode(doc.encoding)) == staged[1]
                     executable = bool(doc.version[-1] & stat.S_IXUSR)
-                    unstaged = not matches or os.name == 'posix' and executable != (staged[0] == b'100755')
+                    unstaged = not matches or _TRUST_FILEMODE and executable != (staged[0] == b'100755')
             if before != staged or unstaged or doc and path in others:
                 pending[path] = before, staged, doc, unstaged
         blobs = self.blobs({entry[1] for a, b, _, _ in pending.values() for entry in (a, b) if entry})
@@ -450,16 +488,14 @@ class GitController:
         if (not git or not Path(git).is_absolute() or Path(git).is_relative_to(self.project.root)
                 or Path(git).resolve().is_relative_to(self.project.root)):
             return {'state': 'missing-git'}
-        branch, commit = _head(self.project)
         with tempfile.TemporaryDirectory(prefix='suite-git-', dir=_scratch(self.project)) as tmp:
             reader = _Reader(self.project, git, Path(tmp))
             files, changes = [], {}
-            for group, path, status, before, after in reader.changes(commit):
+            for group, path, status, before, after in reader.changes(reader.commit):
                 files.append({'group': group, 'path': path, 'status': status})
                 changes[group, path] = before, after
-        if (_head(self.project) != (branch, commit)
-                or _metadata(self.project, _GIT / 'index', _OUTPUT) != reader.index):
-            raise ProjectError(_UNAVAILABLE)
+        reader.check()
+        branch = reader.branch or 'Detached · ' + reader.commit[:8].decode()
         self.snapshot, self.changes = token_hex(16), changes
-        return {'state': 'ready', 'branch': branch, 'initial': commit is None, 'files': files,
+        return {'state': 'ready', 'branch': branch, 'initial': reader.commit is None, 'files': files,
                 'limited': reader.limited, 'skipped': reader.skipped, 'snapshot': self.snapshot}

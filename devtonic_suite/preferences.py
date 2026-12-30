@@ -25,6 +25,7 @@ LIVE = {
     'display.busy_input_mode': ['queue', 'interrupt'],
     'compression.enabled': True,
     'compression.threshold': 0.5,
+    'suite.review_tools': False,
     'suite.env_prompts': True,
     'suite.env_target': ['.env', '.env.local'],
     'suite.show_stats': True,

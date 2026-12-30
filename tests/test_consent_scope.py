@@ -32,7 +32,8 @@ class ConsentScopeTests(unittest.TestCase):
         h._native = lambda fn: fn()
         h.decision = Mock(return_value=False)
         h.writing = h.modal = h.closed = False
-        h.signing_in = h.phone = None
+        h.signing_in = h.phone = h.switching = None
+        h.restarting = False
         h.pending = set()
         h.state = {'chat': {'busy': False, 'pending': []}, 'review': {'locked': False}}
         h.worker = NS(studio=NS(project=self.project, epoch=3))
@@ -188,6 +189,74 @@ class ConsentScopeTests(unittest.TestCase):
 
     def approve(self, kind='read', detail='preview'):
         return self.host.approve_project(self.project, 'Chat', 'local', 'fixture', kind, 'Review', detail)
+
+    def test_project_default_handles_normal_work_without_prompts_or_saved_grants(self):
+        from devtonic_suite import preferences
+        h = self.host
+        h.worker.studio.config = config = preferences.Preferences()
+        self.assertIs(config.state().get('suite.review_tools'), False)
+        for kind in ('read', 'edit', 'output'):
+            self.assertTrue(self.approve(kind))
+        self.assertEqual(h.permissions.count(self.project), 0)
+        h.decision.assert_not_called()
+        h.code_dirty = True
+        with self.assertRaises(ProjectError):
+            self.approve('edit')
+        h.code_dirty = False
+        self.assertFalse(h.approve_project(self.project, 'Chat', 'local', 'fixture', 'read', 'Read', 'text',
+                                           project_access=False))
+        for kind, detail in [('terminal', '["/usr/bin/npm","ci"]'), ('terminal', '["git","restore"]'),
+                             ('terminal', '["unknown","--check"]'), ('context', 'saved messages')]:
+            self.assertFalse(self.approve(kind, detail))
+        self.assertEqual(h.decision.call_count, 4)
+        data = config.read()
+        data['values']['suite.review_tools'] = True
+        config.save(data)
+        self.assertFalse(self.approve('edit'))
+        self.assertEqual(h.decision.call_count, 5)
+
+    def test_only_verified_inspection_argv_and_reviewed_queue_are_routine(self):
+        import json
+        from devtonic_suite import preferences, project_command
+        h = self.host
+        h.worker.studio.config = preferences.Preferences()
+        def resolved(project, name, args, pin):
+            return ['/system/' + name, *args]
+        with patch.object(project_command, '_argv', side_effect=resolved):
+            for command in ('git status', 'git status --short', 'git status -sb', 'git status --porcelain',
+                            'git diff --stat', 'git diff --name-only', 'git diff --cached --stat', 'node --check app.js'):
+                name, args, _ = project_command._arguments(command)
+                argv = resolved(None, name, args, None)
+                self.assertTrue(self.approve('terminal', json.dumps(argv)))
+                self.assertFalse(self.approve('terminal', json.dumps([*argv, '--other'])))
+                self.assertFalse(self.approve('terminal', json.dumps(['other', *args])))
+            for command in ('git diff --check', 'git diff', 'git diff --cached', 'git diff --staged',
+                            'git restore -- app.js'):
+                with self.subTest(command=command):
+                    name, args, _ = project_command._arguments(command)
+                    detail = json.dumps(resolved(None, name, args, None))
+                    h.decision.reset_mock()
+                    self.assertFalse(self.approve('terminal', detail))
+                    h.decision.assert_called_once()
+                    self.assertIn(detail, h.decision.call_args.args[1])
+            for option in ('--list', '--next', '--ready 01-one'):
+                detail = json.dumps(['/system/node', 'scripts/chain/queue.mjs', *option.split()])
+                self.assertFalse(self.approve('terminal', detail))
+                self.assertTrue(h.approve_project(self.project, 'Worker', 'local', 'fixture', 'terminal',
+                                                  'Selector', detail, queue=True))
+            self.assertFalse(h.approve_project(self.project, 'Worker', 'local', 'fixture', 'terminal',
+                                               'Selector', '["/system/node","other.mjs","--list"]', queue=True))
+
+    def test_full_verification_always_needs_a_fresh_local_decision(self):
+        h = self.host
+        h.permissions.set_full_access(self.project, True)
+        for answer in (False, 'always', True):
+            h.decision.return_value = answer
+            self.assertIs(self.approve('gate', '["/bin/bash","scripts/gate.sh","--repair","01-one"]'),
+                          answer is True)
+            self.assertFalse(h.decision.call_args.kwargs.get('always'))
+        self.assertEqual(h.decision.call_count, 3)
+        self.assertEqual(h.permissions.count(self.project), 0)
 
     def test_missing_birth_allows_only_a_validated_once_decision(self):
         h = self.host

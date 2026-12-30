@@ -49,15 +49,15 @@ export function Detail({ children, style }) {
 export function Heading({ children }) {
   return <Text accessibilityRole="header" style={[common.heading, { color: useColors().fg }]}>{children}</Text>;
 }
-export function Choice({ labels, value, onChange, disabled, blockSecond }) {
+export function Choice({ labels, value, onChange, disabled = false }) {
   const p = useColors();
   return <View style={[common.row, { gap: 3, borderRadius: 13, backgroundColor: p.bg, padding: 3 }]}>
-    {labels.map((label, i) => {
-      const selected = value === label, blocked = !!disabled || (i === 1 && !!blockSecond);
+    {labels.map(label => {
+      const selected = value === label;
       return <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
-        accessibilityState={{ selected, disabled: blocked }} disabled={blocked} onPress={() => onChange(label)}
+        accessibilityState={{ selected, disabled }} disabled={disabled} onPress={() => onChange(label)}
         style={({ pressed }) => [common.flex, { minHeight: 44, justifyContent: 'center', borderRadius: 10,
-          backgroundColor: selected || pressed ? p.tint : 'transparent', opacity: blocked ? 0.55 : 1 }]}>
+          backgroundColor: selected || pressed ? p.tint : 'transparent', opacity: disabled ? 0.55 : 1 }]}>
         <Text style={{ textAlign: 'center', color: selected ? p.ink : p.dim, fontSize: 14, fontWeight: '600' }}>{label}</Text>
       </Pressable>;
     })}

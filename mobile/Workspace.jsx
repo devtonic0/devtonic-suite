@@ -24,7 +24,7 @@ import CircleDashed from 'lucide-react-native/icons/circle-dashed';
 import Square from 'lucide-react-native/icons/square';
 import { Button, Card, Choice, Detail, Heading, Label, Notice, UnlinkButton, common as c, mono, useColors } from './ui';
 import { Chat } from './Chat';
-import { validSteps, windowTitle } from './session.mjs';
+import { messageAction, validSteps, windowTitle } from './session.mjs';
 
 const sections = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Workers: Workflow, Tasks: ListChecks, Mission: Flag, Settings: SettingsIcon };
 const drawerWidth = 316;
@@ -170,7 +170,7 @@ export function Workspace({ state, phone, options, setOptions }) {
       <View style={c.flex}>
         {tab === 'Chat' && <Chat key={chat.id} {...{ phone, state, options, visit }}/>}
         {tab === 'History' && <History chat={chat} changeChat={changeChat} disabled={switchingLocked}/>}
-        {tab === 'Agents' && <Agents {...{ chat, phone, disabled }}/>}
+        {tab === 'Agents' && <Agents {...{ chat, phone, disabled }} reason={messageAction(state.data).reason}/>}
         {tab === 'Workers' && <Workers {...{ state, currentWindow, phone, disabled }}/>}
         {tab === 'Tasks' && <Tasks {...{ chat, tasks }}/>}
         {tab === 'Mission' && <Mission mission={mission}/>}
@@ -244,7 +244,7 @@ function Item({ title, status, stopped }) {
     </View>
   </View>;
 }
-function Agents({ phone, chat, disabled }) {
+function Agents({ phone, chat, disabled, reason }) {
   const p = useColors();
   return <ScrollView contentContainerStyle={c.page}>
     <Label>Active conversation</Label>
@@ -253,7 +253,7 @@ function Agents({ phone, chat, disabled }) {
         <View style={[s.avatar, { backgroundColor: p.tint }]}><Bot size={26} color={p.accent}/></View>
         <View style={c.flex}><Heading>{chat.busy ? 'Turn in progress' : 'No active turn'}</Heading><Detail>{chat.status}</Detail></View>
       </View>
-      {!!chat.sendReason && chat.sendReason !== chat.status && <Detail>{chat.sendReason}</Detail>}
+      {!!reason && reason !== chat.status && <Detail>{reason}</Detail>}
       <Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
       <Field name="Queued" value={String(chat.queue)}/>
       {chat.canStop && <Button key={`${chat.id}:${chat.version}`} danger title="Stop turn" icon={Square} disabled={disabled} onPress={() => phone.act('stop', chat)}/>}
@@ -449,7 +449,7 @@ function Settings({ state, currentWindow, phone, options, setOptions }) {
     <Card>
       <Field name="Workspace" value={currentWindow}/>
       <Field name="Relay" value={state.host}/><Field name="Provider" value={chat.provider}/><Field name="Model" value={chat.model}/>
-      <Detail>{state.data.work ? 'Project work and worker launches use desktop permissions and may incur charges.'
+      <Detail>{state.data.work ? 'Every message can use project tools. Messages and workers follow desktop permissions and may incur charges.'
         : 'Messages use Chat only. To start work, pair again with Allow project work.'} Tool approvals stay on the computer.</Detail>
       <Detail>{state.data.windows ? 'Switch open workspaces in the menu. Keep the originally linked window open.'
         : 'To switch windows, pair again with Share open workspaces.'}</Detail>

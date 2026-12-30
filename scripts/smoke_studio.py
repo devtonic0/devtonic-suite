@@ -235,14 +235,13 @@ def probe(payload):
                                       and 'scripts/chain/queue.mjs' in description and str(project) in description
                                       and helpers['MODEL'] in description)
                 return False
-            index = len(decisions)
+            # No dialog for the initial read + edit. The later turn explicitly
+            # enables strict review and declines the read in the same chat.
             if (always != 'Always allow' or str(project) not in description or helpers['MODEL'] not in description
-                    or index > 2 or label != ('Apply this change' if index == 1 else 'Allow reads this turn')
-                    or index == 1 and ('-greeting = "Hello"' not in description
-                                       or '+greeting = "Welcome"' not in description)):
-                return False
+                    or len(access_rounds) != 4 or label != 'Allow reads this turn'):
+                raise AssertionError('Unexpected permission prompt')
             decisions.append(label)
-            return index < 2
+            return False
         window.decision = decide  # Only for this isolated fixture, never the installed launcher.
         if not window.state['agent']:
             raise RuntimeError('Missing installed Agent provenance')
@@ -314,7 +313,7 @@ def probe(payload):
             raise RuntimeError('Setup did not persist the selected local model')
         from devtonic_suite.usage import read_usage, usage_path
         totals = read_usage(usage_path()).report(7).total
-        if access_rounds != list(range(5)) or len(decisions) != 3 or 'Welcome' not in (project / 'hello.py').read_text():
+        if access_rounds != list(range(5)) or decisions != ['Allow reads this turn'] or 'Welcome' not in (project / 'hello.py').read_text():
             raise RuntimeError('Project tools/turn consent failed')
         calls = 1 + len(rounds) + len(access_rounds)
         if rounds != [0, 1, 2] or totals.buckets != (17 * calls, 4 * calls, 0, 0) or totals.calls != calls:
@@ -342,7 +341,7 @@ def probe(payload):
         from devtonic_suite.preferences import Preferences
         if not Preferences().read()['routes']['custom']['enabled'] or (project / '.env').exists():
             raise RuntimeError('Unexpected Config or project variable state')
-        print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, approved edit, declined read, Google setup, permission controls, QR and loopback link.')
+        print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, automatic edit, strict read denial, Google setup, permission controls, QR and loopback link.')
 
 
 if __name__ == '__main__':

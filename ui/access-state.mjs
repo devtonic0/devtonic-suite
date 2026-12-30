@@ -16,9 +16,9 @@ export function changeAccess(value) {
 }
 export const linkLabel = phase => phones.get(phase) || phones.get('closed');
 export const canUnlink = phase => phones.has(phase) && !['closed', 'expired', 'offline'].includes(phase);
-export function accessLabel(enabled, access = initialAccess) {
+export function accessLabel(enabled, access = initialAccess, review = false) {
   if (!enabled) return 'Chat only';
   if (access.count === null) return 'Permissions unavailable';
   if (access.full) return 'Full access';
-  return access.count ? 'Saved rules' : 'Ask first';
+  return access.count ? 'Saved rules' : review ? 'Ask first' : 'Project access';
 }

@@ -113,6 +113,8 @@ class AssistedTurnTests(unittest.TestCase):
         self.session._run('Start a worker chain')
         self.assertIn('start_worker_chain', self.agent.valid_tool_names)
         self.assertIn('start_worker_chain', self.agent.ephemeral_system_prompt)
+        self.assertIn('blocked', self.agent.ephemeral_system_prompt)
+        self.assertIn('full gate', self.agent.ephemeral_system_prompt)
         payload = '{"steps":["Implement the change","Check it"]}'
         output = self.run_calls(call('start_worker_chain', payload), call('start_worker_chain', payload, 'b'))
         self.assertEqual(output[0][1]['run'], 'a' * 32)

@@ -71,7 +71,8 @@ class WindowsPolicyTests(_Fixture):
                 self.requests.clear()
                 result = self.run_command(command)
                 self.assertTrue(result['ok'], result)
-                argv, cwd, env, stopped = self.start.call_args.args
+                argv, cwd, env, stopped, recheck = self.start.call_args.args
+                self.assertTrue(callable(recheck))
                 self.assertEqual(argv[:len(expected)], expected)
                 self.assertEqual(self.requests, [('terminal', json.dumps(argv)), ('output', 'fixture\n')])
                 self.assertEqual(cwd, self.root)
@@ -107,7 +108,8 @@ class WindowsPolicyTests(_Fixture):
                 (self.root / script).touch()
                 result = self.run_command(command)
                 self.assertTrue(result['ok'], result)
-                argv, cwd, env, _ = self.start.call_args.args
+                argv, cwd, env, _, recheck = self.start.call_args.args
+                self.assertTrue(callable(recheck))
                 self.assertEqual(argv, [str(binary), *command.split()[1:]])
                 self.assertEqual([kind for kind, _ in self.requests], ['read', 'terminal', 'output'])
                 self.assertEqual(json.loads(self.requests[1][1]), argv)
@@ -134,6 +136,29 @@ class WindowsPolicyTests(_Fixture):
         self.assertIn('error', self.run_command('git status'))
         self.assertFalse(self.requests)
         self.start.assert_not_called()
+
+    def test_git_for_windows_with_lfs_uses_only_a_verified_standalone_wrapper(self):
+        other = self.programs / 'Git/bin/git.exe'
+        other.parent.mkdir()
+        other.touch()
+        (self.root / 'git.exe').touch()
+        with patch('shutil.which', side_effect=AssertionError), patch.dict(os.environ, PATH=str(self.root)):
+            self.assertEqual(win.resolve(self.tools.project, 'git'), [str(self.git)])
+            # The installer links the cmd wrapper to git-lfs.exe on NTFS.
+            os.link(self.git, self.git.with_name('git-lfs.exe'))
+            result = self.run_command('git diff')
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(self.start.call_args.args[0][0], str(other))
+            args = project_command._arguments('git status --short')[1]
+            for path in (other, self.git, self.root / 'git.exe'):
+                detail = json.dumps([str(path), *args])
+                self.assertEqual(project_command.routine_command(self.tools.project, detail), path == other)
+            self.start.reset_mock()
+            self.requests.clear()
+            os.link(other, self.root / 'alias.exe')
+            self.assertFalse(self.run_command('git diff')['ok'])
+            self.start.assert_not_called()
+            self.assertFalse(self.requests)
 
     def test_default_per_user_python_and_profile_exclusion(self):
         self.python.unlink()
@@ -222,7 +247,7 @@ class WindowsPolicyTests(_Fixture):
         self.assertTrue(flags & 0x00200000)  # FILE_FLAG_OPEN_REPARSE_POINT
         self.api.CloseHandle.assert_called_once_with(42)
 
-    def test_native_spawn_is_suspended_until_bound_and_closes_all_handles(self):
+    def mock_native_spawn(self):
         self.enterContext(patch.object(win.WindowsJob, 'run', self.real_run))
         self.enterContext(patch.object(os, 'set_handle_inheritable', create=True))
         self.enterContext(patch.object(subprocess, 'STARTUPINFO', create=True, side_effect=lambda **kw: kw))
@@ -237,13 +262,71 @@ class WindowsPolicyTests(_Fixture):
                 self.pins.remove(path)
 
         self.enterContext(patch.object(win, '_directory', side_effect=directory))
-        for assigned, swapped in ((True, False), (False, False), (True, True)):
-            with self.subTest(assigned=assigned, swapped=swapped):
+
+    def test_changed_inputs_or_local_stop_during_suspended_worker_check_never_resume(self):
+        self.mock_native_spawn()
+        self.enterContext(patch.object(win.WindowsJob, '_collect', return_value=(0, b'')))
+        script = self.root / project_command.QUEUE_SCRIPT
+        script.parent.mkdir(parents=True)
+        script.write_text('// fixture')
+        for change in ('selector', 'npm', 'system', 'stop', 'directory'):
+            with self.subTest(change=change):
+                self.api.reset_mock()
+                self.kernel.reset_mock()
+                self.api.CreatePipe.side_effect = [(11, 12), (13, 14)]
+                self.api.CreateProcess.return_value = (21, 22, 23, 24)
+                self.kernel.ResumeThread.return_value = 1
+                self.stopped.clear()
+                changed = Event()
+
+                def race():
+                    if self.kernel.AssignProcessToJobObject.called and not changed.is_set():
+                        changed.set()
+                        if change == 'directory':
+                            self.root.rename(self.home / 'old')
+                            self.root.mkdir()
+                        elif change == 'stop':
+                            self.stopped.set()  # Local Stop as a running journal snapshot returns.
+                        elif change == 'system':
+                            (self.system / 'System32/cmd.exe').write_bytes(b'changed')
+                        else:
+                            (self.cli if change == 'npm' else script).write_text('// replaced during wait')
+                    return False
+
+                self.stopped.is_set_now = race
+                command = 'node scripts/chain/queue.mjs --list' if change == 'selector' else 'npm test'
+                result = self.run_command(command)
+                self.assertTrue(changed.is_set())
+                self.kernel.ResumeThread.assert_not_called()
+                self.api.WaitForSingleObject.assert_called_once_with(21, 2000)
+                self.assertCountEqual([call.args[0] for call in self.api.CloseHandle.call_args_list],
+                                      [11, 12, 13, 14, 21, 22, 100])
+                self.assertFalse(self.pins)
+                self.assertIn('error', result)
+
+    def test_changed_cli_while_pinning_cannot_reach_create_process(self):
+        self.mock_native_spawn()
+        self.api.CreatePipe.side_effect = [(11, 12), (13, 14)]
+        self.api.CreateProcess.side_effect = OSError
+        subprocess.STARTUPINFO.side_effect = lambda **kw: self.cli.write_text('// changed') and kw
+        result = self.run_command('npm test')
+        self.assertEqual(self.cli.read_text(), '// changed')
+        self.api.CreateProcess.assert_not_called()
+        self.assertFalse(self.pins)
+        self.assertIn('changed', result['error'])
+
+    def test_native_spawn_is_suspended_until_bound_and_closes_all_handles(self):
+        self.mock_native_spawn()
+        for assigned, swapped, stopped in ((True, False, False), (False, False, False),
+                                           (True, False, True), (True, True, False)):
+            with self.subTest(assigned=assigned, swapped=swapped, stopped=stopped):
                 self.api.reset_mock()
                 self.kernel.reset_mock()
                 self.requests.clear()
                 order = []
                 held = []
+                # Remote Stop after job assignment, while the local poll still says running.
+                self.stopped.is_set_now = lambda: stopped and 'assign' in order
 
                 def create(*args):
                     held.extend(self.pins)
@@ -278,11 +361,13 @@ class WindowsPolicyTests(_Fixture):
                 self.assertCountEqual([call.args[0] for call in self.api.CloseHandle.call_args_list],
                                       [11, 12, 13, 14, 21, 22, 100])
                 self.assertFalse(self.pins)
-                if assigned and not swapped:
+                if assigned and not swapped and not stopped:
                     self.assertEqual(order, ['assign', 'resume'])
                     self.assertEqual(result['output'], 'ok\n')
                 else:
                     self.assertEqual(order, ['assign'])
+                    if stopped:
+                        self.assertIn('stopped', result['error'])
                     if not assigned:
                         self.api.TerminateProcess.assert_called_once_with(21, 1)
                     self.assertIn('error', result)

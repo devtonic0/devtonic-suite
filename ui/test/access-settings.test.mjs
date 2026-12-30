@@ -17,13 +17,28 @@ const mod = {};
 compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(mod, createRequire(import.meta.url));
 const { AccessSettings, StudioContext } = mod.exports;
 
-function cards({ project = 'demo', chat = {}, review = {}, writing = {}, access = {}, saving = false, slot = 1 } = {}) {
-  const state = { project, chat: { pending: [], ...chat }, review, workspace: { slot } };
+function settings({ project = 'demo', chat = {}, review = {}, writing = {}, access = {}, config = {}, saving = false, slot = 1 } = {}) {
+  const state = { project, chat: { pending: [], ...chat }, review, config, workspace: { slot } };
   const value = { state, writing, access: { ...initialAccess, ...access } };
-  const html = renderToStaticMarkup(createElement(StudioContext.Provider, { value }, createElement(AccessSettings, { saving })));
+  return renderToStaticMarkup(createElement(StudioContext.Provider, { value }, createElement(AccessSettings, { saving })));
+}
+
+function cards(options) {
+  const html = settings(options);
   const card = label => html.split(`aria-label="${label}"`)[1].split('</section>')[0];
   return { phone: card('Link a phone'), full: card('Danger zone') };
 }
+
+test('Agent permissions shows the effective window override and the policy after revocation', () => {
+  const config = { 'suite.review_tools': true };
+  const agent = options => settings(options).split('aria-label="Agent permissions"')[1].split('</section>')[0];
+  assert.match(agent({ config }), /Ask first is on/);
+  const active = agent({ config, access: { full: true } });
+  assert.match(active, /Full access is on.*Ask first resumes/);
+  assert.doesNotMatch(active, /Ask first is on|Review ordinary file/);
+  assert.match(agent({ access: { full: true } }), /Full access is on.*Project access resumes/);
+  assert.match(agent({}), /Project access lets the model/);
+});
 
 test('both settings explain their own lock and offer the right way back, even far down Settings', () => {
   for (const [changes, reason, action] of [
@@ -102,7 +117,8 @@ test('native refusal stays next to its control, not on the unrelated card', () =
 
 test('full access never masks chat only, and permission scopes are visible', () => {
   assert.equal(accessLabel(false, { full: true }), 'Chat only');
-  assert.equal(accessLabel(true, initialAccess), 'Ask first');
+  assert.equal(accessLabel(true, initialAccess), 'Project access');
+  assert.equal(accessLabel(true, initialAccess, true), 'Ask first');
   assert.equal(accessLabel(true, { full: true }), 'Full access');
   assert.equal(accessLabel(true, { count: 1 }), 'Saved rules');
   assert.match(linkLabel('linked'), /linked/i);

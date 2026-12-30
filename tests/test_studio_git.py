@@ -1,10 +1,12 @@
-"""Read-only Git panel against disposable local repositories."""
+"""Read-only Git panel and inspections against disposable local repositories."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -42,6 +44,102 @@ class StudioGitTests(unittest.TestCase):
 
     def diff(self, data, group, path):
         return self.panel.handle('git.diff', {'snapshot': data['snapshot'], 'group': group, 'path': path})
+
+    def inspect(self, command):
+        from devtonic_suite import project_command
+
+        def approve(kind, summary, detail):
+            self.assertEqual(kind, 'terminal')
+            self.assertTrue(project_command.routine_command(self.panel.project, detail))
+
+        code, output = project_command.run(self.panel.project, command, approve, Event(), consent_read=self.fail)
+        self.assertEqual(code, 0)
+        return output
+
+    def test_inspections_detect_same_size_edit_at_the_index_timestamp(self):
+        self.init()
+        note = self.root / 'note'
+        note.write_bytes(b'first\n')
+        original = bytes.fromhex(self.git('hash-object', '-w', note.name).decode())
+        note.write_bytes(b'later\n')
+        stamp = 1_600_000_000_123_456_700
+        os.utime(note, ns=(stamp, stamp))
+        self.git('add', note.name)
+        edited = bytes.fromhex(self.git('hash-object', note.name).decode())
+        # Model a stat cache collision without racing the clock: retain all
+        # the edited file's stat fields, but put the original blob in the index.
+        index = self.root / '.git/index'
+        body = index.read_bytes()[:-20].replace(edited, original)
+        index.write_bytes(body + hashlib.sha1(body, usedforsecurity=False).digest())
+        os.utime(index, ns=(stamp, stamp))
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        self.assertEqual(self.git('--no-optional-locks', 'diff', '--name-only').splitlines(), [b'note'])
+        for command, expected in [('git diff --name-only', 'note\n'), ('git status --short', 'AM note\n')]:
+            with self.subTest(command=command):
+                self.assertEqual(self.inspect(command), expected)
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
+    def test_index_timestamp_is_copied_exactly_and_rechecked_even_if_bytes_match(self):
+        from devtonic_suite.studio_git import _GitView
+
+        self.init()
+        (self.root / 'note').touch()
+        self.git('add', 'note')
+        index = self.root / '.git/index'
+        stamp = 1_600_000_000_123_456_700
+        os.utime(index, ns=(stamp, stamp))
+        view = _GitView(self.panel.project, self.home / 'view')
+        view.check()
+        with self.subTest('copy'):
+            self.assertEqual((view.work / '.git/index').stat().st_mtime_ns, index.stat().st_mtime_ns)
+        os.utime(index, (1, 1))
+        with self.assertRaises(ProjectError):
+            view.check()
+
+    def test_unstable_or_unrepresentable_index_timestamp_refuses_inspection(self):
+        from devtonic_suite.studio_git import _GitView
+
+        self.init()
+        (self.root / 'note').touch()
+        self.git('add', 'note')
+        index = self.root / '.git/index'
+        # Sample both versions up front: Windows can deny utime while the
+        # index is open. Change only the handle's observation after the read.
+        previous = index.stat()
+        os.utime(index, (1, 1))
+        observations = iter((index.stat(), previous))
+        fstat = os.fstat
+
+        def changed_during_read(fd):
+            info = fstat(fd)
+            return next(observations, previous) if os.path.samestat(info, previous) else info
+
+        with self.subTest('source changed'), patch('os.fstat', changed_during_read), self.assertRaises(ProjectError):
+            _GitView(self.panel.project, self.home / 'view')
+        with self.subTest('scratch lost timestamp'), patch('os.utime'), self.assertRaises(ProjectError):
+            _GitView(self.panel.project, self.home / 'other')
+
+    def test_windows_inspections_ignore_only_the_missing_execute_bit_without_loading_config(self):
+        self.init()
+        tool = self.root / 'tool'
+        tool.write_bytes(b'plain\n')
+        self.git('add', '--chmod=+x', tool.name)
+        self.assertTrue(self.git('ls-files', '--stage').startswith(b'100755 '))
+        # Any attempt to load project or ambient config would make Git fail.
+        config = self.root / '.git/config'
+        config.write_bytes(b'[invalid\n')
+        with patch.dict(os.environ, GIT_CONFIG_COUNT='invalid'):
+            self.assertEqual(self.inspect('git diff --name-only'), '' if os.name == 'nt' else 'tool\n')
+            # Exercise the NTFS policy through the real command runner on POSIX too.
+            with patch('devtonic_suite.studio_git._TRUST_FILEMODE', False):
+                self.assertEqual(self.inspect('git diff --name-only'), '')
+                self.assertEqual(self.inspect('git status --short'), 'A  tool\n')
+                self.assertEqual([f['group'] for f in self.status()['files']], ['staged'])
+                tool.write_bytes(b'edited\n')
+                self.assertEqual(self.inspect('git diff --name-only'), 'tool\n')
+                self.assertEqual(self.inspect('git status --short'), 'AM tool\n')
+                self.assertEqual([f['group'] for f in self.status()['files']], ['staged', 'unstaged'])
+        self.assertEqual(config.read_bytes(), b'[invalid\n')
 
     def test_separate_index_worktree_and_untracked_diffs(self):
         self.init()

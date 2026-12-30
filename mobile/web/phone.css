@@ -116,8 +116,6 @@ body:has(.phone-shell) { position: fixed; inset: 0 }
 .composer:focus-within, .search:focus-within { border-color: var(--accent) }
 .composer footer { justify-content: flex-start; font-size: 12px; font-weight: 540; color: var(--accent); padding: 6px 6px 1px }
 .composer footer span { color: var(--dim); margin-left: auto; font-weight: 400 }
-.composer .choice { margin-top: 6px }
-.work-note { margin: 6px 6px 0; font-size: 13px; color: var(--warn) }
 .round { border-radius: 50%; width: 44px; flex: none }
 .activity, .latest { font-size: 14px; color: var(--accent); padding: 0 18px }
 .activity span { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4 }
@@ -198,9 +196,6 @@ bdi.run-id { margin-block: 4px; color: var(--fg) }
 }
 /* Above a landscape keyboard, share rows rather than pushing the composer offscreen. */
 @container (max-height: 260px) and (min-width: 500px) {
-  .composer:has(.choice) { display: grid; grid-template-columns: minmax(0, 1fr) 220px; column-gap: 8px }
-  .composer .choice { margin: 0 }
-  .work-note { grid-column: 1; font-size: 12px; margin-block: 2px 0 }
   .workspace:has(.notice) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr) }
   .workspace:has(.notice) > :last-child { grid-column: 1 / -1 }
   .notice { padding: 3px 8px; border-bottom: 1px solid var(--line) }

@@ -88,7 +88,7 @@ class StudioSession(Session):
         # like the pinned Agent's inherited tool snapshot, even when empty.
         agent._tool_snapshot_generation = _FROZEN_TOOL_SNAPSHOT_GENERATION
         agent.max_iterations = options['agent.max_turns']
-        if plan.project_tools and plan.project_tools.handoff:
+        if plan.stage_budgets:
             plan.round_limit = agent.max_iterations
         agent._tool_use_enforcement = mode
         agent.reasoning_config = parse_reasoning_effort(options['agent.reasoning_effort'])

@@ -361,6 +361,8 @@ class Workspace:
                     foreground = self.worker_check is None and self.worker_preflight is None
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
                                    launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id,
+                                   custom_worker=not self.gated_worker and self.worker_check is not None
+                                   and self.worker_preflight is not None and not self.phone_turn,
                                    desktop_commands=local and (foreground or self.worker_commands is True),
                                    progress=local and foreground)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options

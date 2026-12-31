@@ -8,7 +8,7 @@ from .worker_store import MAX_STAGES
 
 
 _COMPLEX = re.compile(r'\b(plan|steps|checklist|tasks|roadmap|implement|refactor|migrate|debug|investigate|compare|design|build|workers?)\b', re.I)
-_MAX_CALL_IDS = 1024  # Both project budgets plus room for checklist calls and refusals.
+_MAX_CALL_IDS = 1024  # All stage budgets plus room for checklist calls and refusals.
 _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files': 'Search files',
            'write_file': 'Write a file', 'edit_file': 'Edit a file', 'terminal': 'Run a command',
            'read_progress': 'Read progress', 'update_progress': 'Update progress',
@@ -30,17 +30,21 @@ def wants_plan(mode, text):
         _COMPLEX.search(text) or len(text) > 600 or text.count('\n') >= 2 or text.count(';') >= 2)
 
 
+class _ChecklistShape(ValueError):
+    """A correctable checklist shape, never a rejected permission or private value."""
+
+
 def _row(item, *, partial=False):
     from agent.redact import redact_sensitive_text
 
     if (not isinstance(item, dict) or not item.keys() <= {'id', 'parent', 'content', 'status'}
             or not isinstance(item.get('id'), str) or not re.fullmatch(r'[\w.-]{1,64}', item['id'])):
-        raise ValueError
+        raise _ChecklistShape('Use id (1–64 letters, digits, _, . or -), content, status and optional parent only.')
     parent = item.get('parent')
     if parent is not None and (not isinstance(parent, str) or not re.fullmatch(r'[\w.-]{1,64}', parent)):
-        raise ValueError
+        raise _ChecklistShape('Omit parent or use another checklist item ID.')
     if (not partial or 'status' in item) and item.get('status') not in ('pending', 'in_progress', 'completed', 'cancelled'):
-        raise ValueError
+        raise _ChecklistShape('Use pending, in_progress, completed or cancelled for status.')
     if not partial or 'content' in item:
         text = item.get('content')
         if (not isinstance(text, str) or not text.strip() or len(text) > 512 or not text.isprintable()
@@ -87,6 +91,7 @@ class TurnPlan:
         self.edits = []
         self.tool_failed = False
         self.tool_failure = ''
+        self.checklist_error = ''
         self.unresolved_lookup = False
         self.launch_chain = None
         self.chain_requested = False
@@ -94,11 +99,12 @@ class TurnPlan:
         self._calls = set()
         self._actions = 0
         self._discovery = 0
+        self._writes = 0
         self.round_limit = None
         self.rounds_left = None
 
     def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None,
-             desktop_commands=False, progress=False):
+             desktop_commands=False, progress=False, custom_worker=False):
         from .project_tools import ProjectTools
 
         def ask(kind, summary, detail):
@@ -110,11 +116,16 @@ class TurnPlan:
 
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
                                           check_share=_check_share, desktop_commands=desktop_commands,
-                                          progress=progress)
+                                          progress=progress, custom_worker=custom_worker)
         self.launch_chain = launch_chain
         self.schemas = list(self.project_tools.schemas)
         if launch_chain:
             self.schemas.append(_CHAIN)
+
+    @property
+    def stage_budgets(self):
+        tools = self.project_tools
+        return bool(tools and (tools.handoff or tools.custom_worker is True))
 
     @property
     def store(self):
@@ -136,19 +147,25 @@ class TurnPlan:
             raise ValueError
         args = json.loads(function.arguments, object_pairs_hook=_unique)
         if not isinstance(args, dict) or not args.keys() <= {'todos', 'merge'} or type(args.get('merge', False)) is not bool:
-            raise ValueError
+            raise _ChecklistShape('Send an object containing todos and an optional boolean merge.')
         if 'todos' not in args:
             return todo_tool(store=self.store)
         todos = args['todos']
         if not isinstance(todos, list) or len(todos) > 100:
-            raise ValueError
+            raise _ChecklistShape('Use a list of at most 100 public checklist items.')
         for item in todos:
+            # The bundled store accepts an empty parent for top-level tasks.
+            # During merge it also means detach, so pass None rather than omit it.
+            if isinstance(item, dict) and item.get('parent') == '':
+                item['parent'] = None
             _row(item, partial=args.get('merge', False))
         result = todo_tool(**args, store=self.store)
         data = json.loads(result)
         if 'error' in data or not isinstance(data.get('todos'), list):
             raise ValueError
         self.rows = [_row(row) for row in data['todos']]
+        if todos:
+            self.checklist_error = ''
         return result
 
     def _failure(self, name, reason):
@@ -165,8 +182,10 @@ class TurnPlan:
     def _claim_id(self, call_id):
         # A rejected request still has a result in Agent history. Never evict
         # its ID or let it move to another tool, including the checklist.
-        if not isinstance(call_id, str) or not 0 < len(call_id) <= 256 or call_id in self._calls:
-            raise ValueError
+        if not isinstance(call_id, str) or not 0 < len(call_id) <= 256:
+            raise ProjectError('Invalid tool call ID. No action was taken.')
+        if call_id in self._calls:
+            raise ProjectError('Repeated tool call ID. No action was repeated. Check the previous result.')
         if len(self._calls) >= _MAX_CALL_IDS:
             raise ProjectError('Tool request limit reached. Answer without tools.')
         self._calls.add(call_id)
@@ -174,14 +193,21 @@ class TurnPlan:
     def _reserve(self, name):
         from .project_tools import MAX_ACTIONS, MAX_DISCOVERY
 
-        # Only an assigned, externally gated worker gets independent budgets.
-        # A large inventory must not consume the checks and report writes.
-        if self.project_tools.handoff and name in ('list_files', 'read_file', 'search_files'):
+        # Custom and assigned queue stages can inventory a large project and
+        # still edit and verify it. Ordinary chat retains one aggregate limit.
+        if self.stage_budgets and name in ('list_files', 'read_file', 'search_files'):
             if self._discovery >= MAX_DISCOVERY:
                 raise ProjectError('Stage discovery limit reached. Stop exploring and report the blocker.')
             self._discovery += 1
             return 'discovery', MAX_DISCOVERY - self._discovery
+        if self.stage_budgets and name in ('write_file', 'edit_file'):
+            if self._writes >= MAX_ACTIONS:
+                raise ProjectError('Stage edit limit reached. Report unfinished changes; no edit was made.')
+            self._writes += 1
+            return 'edit', MAX_ACTIONS - self._writes
         if self._actions >= MAX_ACTIONS:
+            if self.stage_budgets:
+                raise ProjectError('Stage command action limit reached. Report unverified checks; nothing ran.')
             raise ProjectError('Project action limit reached. Report the blocker; no action was taken.')
         self._actions += 1
         return 'action', MAX_ACTIONS - self._actions
@@ -224,7 +250,7 @@ class TurnPlan:
                 data = {'run': run, 'status': 'dispatched', 'message': 'Not finished. Report the launch only.'}
             else:
                 data = self.project_tools.call(name, args)
-                if self.project_tools.handoff and remaining <= 10:
+                if self.stage_budgets and remaining <= 10:
                     data[f'{bucket}_calls_remaining'] = remaining
             _check_share(data)
             result = json.dumps(data, allow_nan=False, ensure_ascii=False)
@@ -242,13 +268,20 @@ class TurnPlan:
                 status = 'Unavailable'
                 self.unresolved_lookup = True
             else:
-                self._failure(name, data['error'])
+                reason = data['error']
                 if name == 'terminal':
                     from .project_command import _INVALID
                     if type(data.get('exit_code')) is int:
                         status = f"Exit {data['exit_code']}"
+                        # Fixed labels only. Never put command text or output in the journal.
+                        family = {'git': 'Git', 'make': 'Make', 'cargo': 'Cargo', 'npm': 'npm',
+                                  'python': 'Python', 'node': 'Node', 'blood': 'Blood'}.get(
+                                      args.get('command', '').partition(' ')[0])
+                        if family:
+                            reason = f'{family}: {reason}'
                     elif data['error'] == _INVALID:
                         status = 'Unsupported command'
+                self._failure(name, reason)
             return result
         finally:
             self.phase = ''
@@ -277,12 +310,20 @@ class TurnPlan:
                     result = self._call(function)
                 else:
                     result = self._project_call(function)
+            except _ChecklistShape as error:
+                # A rejected UI checklist is recoverable with a fresh, valid
+                # write. Never erase project failures or grant stage credit.
+                self.checklist_error = 'Update checklist: ' + str(error)
+                result = json.dumps({'error': self.checklist_error})
             except ProjectError as error:
                 self._failure(name, str(error))
                 result = json.dumps({'error': str(error)})
             except Exception:
                 # Never include arguments, raw exceptions or command output here.
                 reason = 'Unsupported, repeated or invalid tool request. Do not retry unchanged.'
+                if name == 'todo_list':
+                    reason = ('Use short public single-line tasks without markup or private data.' if self.planning
+                              else 'Checklist updates are disabled for this turn.')
                 self._failure(name, reason)
                 result = json.dumps({'error': reason})
             if self.rounds_left is not None and self.rounds_left <= 3:

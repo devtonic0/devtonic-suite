@@ -11,7 +11,7 @@ import tomllib
 from . import mission, tracker_tools
 from .progress import MAX_ITEMS
 from .project import (MAX_BYTES, MISSION_FILE, FilteredField, Project, ProjectError, _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
-                      _UNSAFE, _allowed, _check_tool_write, _queue_source_name, _relative, _safe, check_private_text)
+                      _UNSAFE, _allowed, _check_tool_write, _link, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
 from .search import search
 from .studio_files import _path
@@ -218,7 +218,7 @@ class _Files:
 
 class ProjectTools:
     def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None,
-                 desktop_commands=False, progress=False):
+                 desktop_commands=False, progress=False, custom_worker=False):
         project = project.for_tools(stage_id if gated else None)
         self.desktop_commands = desktop_commands is True and not gated and stage_id is None
         self.schemas = [_DESKTOP_TERMINAL if self.desktop_commands and s['name'] == 'terminal' else s for s in SCHEMAS]
@@ -228,6 +228,9 @@ class ProjectTools:
         self.handoff = None
         if gated and stage_id and project._queue_path is not None:
             self.handoff = project._queue_path.as_posix()
+        # A custom stage has no queue report. Separate its budgets without
+        # granting a report path, shell access or any of the queue exceptions.
+        self.custom_worker = custom_worker is True and not gated and stage_id is None
         self.project = project
         self._gated = gated
         self._stage_id = stage_id
@@ -326,8 +329,19 @@ class ProjectTools:
                 directory = Path() if value in ('', '.') else _checked_path(value)
                 self._consent()
                 entries, limited = self._files.listing(directory)
-                return {'entries': [{'path': (directory / item).as_posix(), 'folder': folder} for item, folder in entries],
-                        'limited': limited}
+                result = {'entries': [{'path': (directory / item).as_posix(), 'folder': folder} for item, folder in entries],
+                          'limited': limited}
+                if not directory.parts and (self.custom_worker or self.handoff):
+                    # Avoid probing a non-repository with a failing shell command.
+                    # Report only directory presence, never follow a link or read metadata.
+                    with self.project._folder(Path()) as root:
+                        try:
+                            info = root.stat('.git')
+                        except FileNotFoundError:
+                            result['git_directory'] = False
+                        else:
+                            result['git_directory'] = stat.S_ISDIR(info.st_mode) and not _link(info)
+                return result
             except ProjectError as error:
                 if (not self.handoff or str(error) not in (_UNSAFE, _UNAVAILABLE, _LIMIT)
                         or not _source_lookup(args.get('path', ''))):
@@ -398,12 +412,16 @@ class ProjectTools:
                 result['member_manifests'] = members
         # A page rejected at the Agent boundary is not a successful read.
         if self._check_share:
-            self._check_share(result)
+            try:
+                self._check_share(result)
+            except ProjectError:
+                raise ProjectError('File withheld by the privacy filter, not missing. No edit authorized. '
+                                   'Do not retry through another tool. Report the blocked input.') from None
         self._remember(document)
         return result
 
     def _remember(self, document):
-        limit = MAX_DISCOVERY + MAX_ACTIONS if self.handoff else MAX_ACTIONS
+        limit = MAX_DISCOVERY + MAX_ACTIONS if self.handoff or self.custom_worker else MAX_ACTIONS
         if document.path not in self._documents and len(self._documents) >= limit:
             self._documents.pop(next(iter(self._documents)))
         self._documents[document.path] = _snapshot(document)

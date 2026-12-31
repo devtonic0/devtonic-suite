@@ -41,21 +41,26 @@ _GATED = ('This is the first ungated assignment, {stage_id}. A blocked handoff i
           'gate pass from a readiness check. Report actual missing prerequisites as STATUS: BLOCKED. '
           'Do not modify the queue, gate, receipts or dispatchers. Do not release, push, merge or restart services.')
 _REPORT_BUDGET = ('Reads, listings and searches have a separate stage budget from commands and edits. '
-                  'Watch discovery_calls_remaining, action_calls_remaining and model_rounds_remaining warnings.')
+                  'Watch discovery_calls_remaining, edit_calls_remaining, action_calls_remaining (commands) '
+                  'and model_rounds_remaining. Reserve time for edits and final checks. '
+                  'Use list_files at the root before Git; skip Git probes when git_directory is false. '
+                  'Use search_files for lookups instead of shell probes that can exit nonzero. '
+                  'Never bypass a privacy filter. Nonzero commands and withheld reads block completion.')
 
 
 def stage_result(answer, plan):
-    failure = plan.tool_failure or 'A tool failed or was declined. Check the project before starting another chain.'
+    failure = '\n'.join(filter(None, (plan.tool_failure, plan.checklist_error)))
+    failure = failure or 'A tool failed or was declined. Check the project before starting another chain.'
     try:
         marker, _, body = _message(answer).partition('\n')
         body = _message(body)
         if len(body) > 4000 or not body.replace('\n', '').replace('\t', '').isprintable():
             raise ValueError
     except ValueError:
-        if plan.tool_failed:
+        if plan.tool_failed or plan.checklist_error:
             raise ProjectError(failure) from None
         raise ProjectError('No usable public handoff. Check the project before retrying.') from None
-    if plan.tool_failed:
+    if plan.tool_failed or plan.checklist_error:
         # A validated public blocker can add context but cannot override a
         # failed action. Keep the journal's 4,000-character bound intact.
         if marker.strip() == 'STATUS: BLOCKED' and len(failure) + len(body) + 1 <= 4000:
@@ -96,6 +101,12 @@ def _stage(store, run, row, prompt, config, approve, ws):
         # Match ProjectTools binding: a valid queue ID can still be too private for a report.
         if stage and store.project.for_tools(stage)._queue_path is not None:
             ws.options['instructions'] += '\n' + _REPORT_BUDGET
+    else:
+        ws.options['instructions'] += '\n' + _REPORT_BUDGET
+        if 'agent.max_turns' in ws.options:
+            ws.options['instructions'] += (f" You have at most {ws.options['agent.max_turns']} model rounds. "
+                                           'Batch independent reads. Finish checks before the last round, '
+                                           'then answer without tools. Do not skip checks to fit the budget.')
     ws.options['suite.env_prompts'] = False
     ws.project = store.project
     ws.project_access = True

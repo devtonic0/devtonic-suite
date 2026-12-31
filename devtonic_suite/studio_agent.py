@@ -9,7 +9,9 @@ from .turn_plan import wants_plan
 
 
 _PLAN = ('For multi-step requests start a fresh public todo_list with merge=false, then update it as you work. '
-         'Use short single-line task descriptions. Only mark work done when verified. Do not include private data. '
+         'Use short string IDs without spaces, omit parent for root items and use status pending, in_progress, '
+         'completed or cancelled. Use single-line descriptions up to 512 characters, without markup. '
+         'Only mark work done when verified. Do not include private data. '
          'This checklist is in memory.')
 _PROJECT = ('You have project tools. For coding requests, use them to inspect the selected project, make '
             'requested changes and run relevant checks. Call tools directly; Suite handles approval for risky '
@@ -88,7 +90,7 @@ class StudioSession(Session):
         # like the pinned Agent's inherited tool snapshot, even when empty.
         agent._tool_snapshot_generation = _FROZEN_TOOL_SNAPSHOT_GENERATION
         agent.max_iterations = options['agent.max_turns']
-        if plan.project_tools and plan.project_tools.handoff:
+        if plan.stage_budgets:
             plan.round_limit = agent.max_iterations
         agent._tool_use_enforcement = mode
         agent.reasoning_config = parse_reasoning_effort(options['agent.reasoning_effort'])

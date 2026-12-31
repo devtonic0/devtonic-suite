@@ -70,6 +70,8 @@ class WindowRequest:
     def __init__(self, bus, request, revision):
         self.bus = bus
         self.work = request['work'] is True
+        # Per delivery, never a cached capability of the receiving window.
+        self.worker_titles = request.get('workerTitles') is True
         self.channel = request['channel']
         self.source = request['source']
         self.call = request['call']
@@ -203,7 +205,8 @@ class WindowBus:
                     raise ValueError(_BUSY)
                 link.window_lease = lease
                 request = dict(source=self.id, target=target, channel=link.window_channel, call=call,
-                               name=name, args=args, work=link.work is True, expires=int(deadline * 1_000_000_000))
+                               name=name, args=args, work=link.work is True, workerTitles=link.worker_titles is True,
+                               expires=int(deadline * 1_000_000_000))
                 revision = self.area._publish(folder, target + '.in', _seal(cipher, request), None, _LIMIT)
             while monotonic() < deadline and not self.done.wait(.04):
                 if lease.closed or not current():

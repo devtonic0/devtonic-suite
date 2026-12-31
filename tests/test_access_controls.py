@@ -428,7 +428,8 @@ class AccessControlTests(unittest.TestCase):
             h.modal = h._project_decision = approval
             h.code_dirty = not approval
 
-        def call(name, args, *, admission):
+        def call(name, args, *, admission, worker_titles):
+            self.assertIs(worker_titles, False)
             if before:
                 guard()
             with admission:

@@ -348,6 +348,33 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([c.args[4] for c in approve.call_args_list], requests)
         child.wait.assert_called_once()
 
+    def test_stop_during_worker_review_cannot_persist_permission_or_reply_yes(self):
+        from devtonic_suite import desktop, worker_chains
+        host = desktop.Desktop.__new__(desktop.Desktop)
+        host.closed = host.modal = host.writing = host.code_dirty = False
+        host.signing_in = host.switching = None
+        host.wx = Mock(CallAfter=lambda run: run())
+        host.permissions = Mock()
+        host.permissions.allows.return_value = False
+        chains = worker_chains.Chains(self.user, Mock(), host.approve_project)
+        chains.bind(self.project)
+        host.worker = Mock()
+        host.worker.studio.project = self.project
+        store, other = chains.store, self.journal()
+        run = self.create(store)
+        host.decision = Mock(side_effect=lambda *args, **kw: other.control(run, 'stop') or 'always')
+        child = Mock()
+        child.stdin = Mock(__enter__=Mock(), __exit__=Mock())
+        child.stdout = BytesIO(b'["edit", "review", "change"]\n')
+        with (store.claim(run), patch('subprocess.Popen', return_value=child),
+              patch.object(worker_chains, 'Thread') as thread):
+            chains.spawn(store, run, 'custom', 'demo', self.steps, revision=home.revision())
+            thread.call_args.kwargs['target']()
+            host.decision.assert_called_once()
+            self.assertEqual(store.rows()[0]['status'], 'stopping')
+            host.permissions.remember.assert_not_called()
+            self.assertEqual(child.stdin.write.call_args.args, (b'no\n',))
+
     def test_approval_destination_is_not_loaded_from_a_mutable_journal(self):
         from devtonic_suite.worker_runner import execute
         store = self.journal()
@@ -383,6 +410,62 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(self.launches)
         finally:
             ws.busy = False
+
+    def test_model_chain_consent_cannot_outlive_an_intervening_launch(self):
+        app = self.desk()
+        ws, other = app.chat.workspace, self.journal()
+        ws.busy, ws.actual_model = True, 'actual'
+        self.addCleanup(setattr, ws, 'busy', False)
+
+        def compete(description):
+            run = self.create(other)
+            other.control(run, 'stop')
+            return True
+
+        app.chains.confirm.side_effect = compete
+        with self.assertRaises(ProjectError):
+            app.chains.start(app, self.steps, plan=ws.plan)
+        app.chains.confirm.assert_called_once()
+        app.chains.spawn.assert_not_called()
+        self.assertEqual([row['status'] for row in other.rows()], ['stopped'])
+        self.assertFalse(app.chat.pending_workers())
+
+    def test_model_chain_rechecks_previous_run_inside_reservation(self):
+        app = self.desk()
+        ws, store, other = app.chat.workspace, app.chains.store, self.journal()
+        ws.busy, ws.actual_model = True, 'actual'
+        self.addCleanup(setattr, ws, 'busy', False)
+        reserve = store.reserve
+
+        def compete(*args, **kwargs):
+            # Another window wins between the final read and the journal lock.
+            run = self.create(other)
+            other.control(run, 'stop')
+            return reserve(*args, **kwargs)
+
+        with patch.object(store, 'reserve', compete), self.assertRaises(ProjectError):
+            app.chains.start(app, self.steps, plan=ws.plan)
+        app.chains.spawn.assert_not_called()
+        self.assertEqual([row['status'] for row in other.rows()], ['stopped'])
+        self.assertFalse(app.chat.pending_workers())
+
+    def test_model_chain_connection_change_during_reservation_prevents_spawn(self):
+        app = self.desk()
+        ws, store = app.chat.workspace, app.chains.store
+        ws.busy, ws.actual_model = True, 'actual'
+        self.addCleanup(setattr, ws, 'busy', False)
+        reserve = store.reserve
+
+        def replace(*args, **kwargs):
+            run = reserve(*args, **kwargs)
+            home.connection_changed()
+            return run
+
+        with patch.object(store, 'reserve', replace), self.assertRaises(ProjectError):
+            app.chains.start(app, self.steps, plan=ws.plan)
+        app.chains.spawn.assert_not_called()
+        self.assertEqual(store.rows()[0]['status'], 'failed')
+        self.assertFalse(app.chat.pending_workers())
 
     def test_saved_queue_fixture_covers_all_29_rows_without_a_selector_or_session(self):
         from devtonic_suite.worker_queue import selection

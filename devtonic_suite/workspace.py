@@ -56,6 +56,7 @@ class Workspace:
         self.project_access = False
         self.phone_turn = False
         self.phone_work = False
+        self._queued_turn = False
         self.resume_history = []
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
@@ -130,6 +131,7 @@ class Workspace:
         self._key = None
         self._prompt = None
         self.phone_turn = self.phone_work = False
+        self._queued_turn = False
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
         self.turn_stats = None
@@ -172,7 +174,7 @@ class Workspace:
             self._key = key
         self._start(None, request)
 
-    def _start(self, prompt, request=None, *, retry=False, phone=False, phone_work=False):
+    def _start(self, prompt, request=None, *, retry=False, phone=False, phone_work=False, queued=False):
         # The queue retains the selected base route. Classify the final text
         # only when admitted; Retry and confirmed file reviews cannot drift.
         root, model, provider = self._key
@@ -181,6 +183,7 @@ class Workspace:
             # never upgrades it to a local tool-capable prompt.
             self.phone_turn = phone
             self.phone_work = phone_work
+            self._queued_turn = queued
             self.actual_model, self.tier = (model, '') if request is not None else preferences.route(
                 self.options.get('routes', {}), provider, model, prompt)
         # Reviews and explicit phone work never touch the retained session.
@@ -280,7 +283,7 @@ class Workspace:
         if resume:
             self.paused = False
         prompt = self._pending.pop(0)
-        self._start(prompt)
+        self._start(prompt, queued=True)
         return prompt
 
     def _run_turn(self, session, text):
@@ -364,7 +367,9 @@ class Workspace:
                                    custom_worker=not self.gated_worker and self.worker_check is not None
                                    and self.worker_preflight is not None and not self.phone_turn,
                                    desktop_commands=local and (foreground or self.worker_commands is True),
-                                   progress=local and foreground)
+                                   progress=local and foreground,
+                                   git_setup=foreground and not self._queued_turn and not self.worker_commands
+                                   and (local or self.phone_work is True))
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 session.configure(options, self.plan)
             # Recheck the worker after potentially slow route and session setup.

@@ -1,5 +1,5 @@
 """Native WebKit / WebView2 host for the installed, offline Suite workspace."""
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 import json
 import os
 from pathlib import Path
@@ -12,8 +12,8 @@ from threading import Thread
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from . import project_create, project_env, sheets
-from .access_controls import AccessControls, valid_request as access_request
+from . import project_create, project_env, project_tabs, sheets
+from .access_controls import AccessControls, approval_origin, valid_request as access_request
 from .browser import Browser
 from .desktop_actions import open_action, valid_action
 from .home import current_profile, notify_started, startup_signal
@@ -163,8 +163,10 @@ class Worker:
 
 class Desktop(AccessControls):
     _creation_guard = None
+    tabs = theme = None
+    normal_close = restarting = False
 
-    def __init__(self, root, *, project=None, updates=None, lease=None):
+    def __init__(self, root, *, project=None, updates=None, lease=None, tabs=None):
         import wx
         import wx.html2 as html
         from .google_workspace import GoogleWorkspace
@@ -192,7 +194,7 @@ class Desktop(AccessControls):
                         chains=Chains(root, self.confirm_chain, self.approve_project),
                         agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
                         confirm_history=self.confirm_model, store=WorkspaceStore(), git_host=self)
-        resume = os.environ.pop('DEVTONIC_SUITE_WORKSPACE', '')
+        resume = 'blank' if tabs else os.environ.pop('DEVTONIC_SUITE_WORKSPACE', '')
         if project is not None:
             studio.choose(project)
         elif resume != 'blank' and not self.setup.state()['firstRun']:
@@ -201,18 +203,46 @@ class Desktop(AccessControls):
         backend = html.WebViewBackendEdge if sys.platform == 'win32' else html.WebViewBackendWebKit
         if not self.entry.is_file() or not html.WebView.IsBackendAvailable(backend):
             raise RuntimeError('System webview unavailable')
-        frame = self.frame = wx.Frame(None, title=self.window_title())
-        self.chrome = WindowChrome(frame)
-        frame.SetMinSize(frame.FromDIP((800, 560)))
-        area = wx.GetClientDisplayRect()
-        wanted = frame.FromDIP((1440, 900))
-        frame.SetSize(min(wanted.width, area.width), min(wanted.height, area.height))
-        frame.Centre()
-        if sys.platform != 'darwin':
-            frame.SetIcon(wx.Icon(str(root / 'suite.png'), wx.BITMAP_TYPE_PNG))
-        self.view = view = sheets.workspace(wx, frame, lambda parent: html.WebView.New(parent, backend=backend),
-                                            self._backdrop)
-        self.browser = Browser(view.GetParent())
+        self.tabs = tabs or project_tabs.ProjectTabs()
+        if tabs:
+            self.frame, self.chrome = tabs.active.frame, tabs.active.chrome
+        else:
+            frame = self.frame = wx.Frame(None, title=self.window_title())
+            self.chrome = WindowChrome(frame)
+            frame.SetMinSize(frame.FromDIP((800, 560)))
+            area = wx.GetClientDisplayRect()
+            wanted = frame.FromDIP((1440, 900))
+            frame.SetSize(min(wanted.width, area.width), min(wanted.height, area.height))
+            frame.Centre()
+            if sys.platform != 'darwin':
+                frame.SetIcon(wx.Icon(str(root / 'suite.png'), wx.BITMAP_TYPE_PNG))
+            frame.Bind(wx.EVT_CLOSE, self.tabs.close)
+        try:
+            self.view = sheets.workspace(wx, self.frame, lambda parent: self._create_view(parent, html, backend),
+                                         self._backdrop)
+            self.browser = Browser(self.view.GetParent())
+            google = GoogleWorkspace(pick_client=self.pick_google_client, open_browser=self.open_google,
+                                     confirm=self.confirm_google)
+            self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model, self.ask_env,
+                                 google=google, launch_window=self.new_window)
+            self.tabs.add(self)
+            if not tabs:
+                self.frame.Show()
+            self.view.LoadURL(self.entry.as_uri())
+        except Exception:
+            if tabs and self in tabs.items:
+                tabs.remove(self)
+            else:
+                studio.close()
+                if not tabs:
+                    self.frame.Destroy()
+                elif hasattr(self, 'view'):
+                    self.view.GetParent().Destroy()
+            raise
+
+    def _create_view(self, parent, html, backend):
+        wx = self.wx
+        view = html.WebView.New(parent, backend=backend)
         view.EnableHistory(False)
         view.EnableAccessToDevTools(False)
         view.EnableBrowserAcceleratorKeys(False)
@@ -221,17 +251,33 @@ class Desktop(AccessControls):
         view.Bind(html.EVT_WEBVIEW_NEWWINDOW, lambda event: event.Veto())
         view.Bind(wx.PyEventBinder(html.wxEVT_WEBVIEW_DOWNLOAD_REQUESTED, 1), lambda event: event.Veto())
         view.Bind(html.EVT_WEBVIEW_LOADED, self.loaded)
+        view.Bind(html.EVT_WEBVIEW_ERROR, self._load_failed)
         view.Bind(html.EVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, self.message)
         if not view.AddScriptMessageHandler('suite'):
-            frame.Destroy()
             raise RuntimeError('Native messaging unavailable')
-        google = GoogleWorkspace(pick_client=self.pick_google_client, open_browser=self.open_google,
-                                 confirm=self.confirm_google)
-        self.worker = Worker(studio, self.deliver, self.updates, self.confirm_model, self.ask_env,
-                             google=google, launch_window=self.new_window)
-        frame.Bind(wx.EVT_CLOSE, self.close)
-        frame.Show()
-        view.LoadURL(self.entry.as_uri())
+        return view
+
+    def new_tab(self):
+        Desktop(self.root, updates=self.updates, lease=self.lease, tabs=self.tabs)
+
+    def update_profile(self, *, config=None, settings=None):
+        def update():
+            studio = self.worker.studio
+            if self.closed or studio.chat.blocked or studio.review.state(studio.chat)['locked']:
+                return  # Existing on-disk revision checks still fail closed.
+            if config is not None:
+                studio.chat.configure(config.runtime())
+                studio.config = config
+            else:
+                studio.setup.use_defaults(settings)
+                studio.chat.default_route = studio.setup.default
+            self.deliver(state=studio.state())
+        self.worker.jobs.put(update)
+
+    def _load_failed(self, event):
+        if not self.ready and not self.closed and self in self.tabs.items and len(self.tabs.items) > 1:
+            self.tabs.remove(self)
+            self.tabs.active.send('projectTabError', 'Could not load the new project tab.')
 
     def navigating(self, event):
         if self.ready or not (event.GetURL() == 'about:blank' or local_page(event.GetURL(), self.entry)):
@@ -244,11 +290,13 @@ class Desktop(AccessControls):
         return f'{project}{suffix}' if project else ' '
 
     def loaded(self, event):
-        if not self.ready and local_page(event.GetURL(), self.entry):
+        if not self.closed and not self.ready and local_page(event.GetURL(), self.entry):
             self.ready = True
             self.restore_phone()
-            self.send('startStudio', {'token': self.token, 'state': self.state})
-            notify_started()
+            self.send('startStudio', {'token': self.token, 'state': self.state, 'newTab': self.tab_id != 1})
+            self.tabs.refresh()
+            if self.tab_id == 1:
+                notify_started()
 
     def send(self, callback, payload):
         if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
@@ -265,7 +313,7 @@ class Desktop(AccessControls):
         if self.closed:
             return
         if reply.get('envError'):
-            if not self.modal:
+            if not self.modal and self._active():
                 self.modal = True
                 try:
                     sheets.notice(self.wx, self.frame, 'Could not open the variable editor',
@@ -274,6 +322,8 @@ class Desktop(AccessControls):
                     self.modal = False
             return
         self.pending.discard(reply.get('id'))
+        if self.tabs:
+            self.tabs.finish_profile(self, reply)
         if 'id' in reply and reply['id'] == getattr(self, '_git_pending', None):
             self._git_pending = None
         self._pending_views.discard(reply.get('id'))
@@ -288,8 +338,11 @@ class Desktop(AccessControls):
             self.state = reply['state']
             if switched:
                 self.restore_phone()
-                self.frame.SetTitle(self.window_title())
+                if self._active():
+                    self.frame.SetTitle(self.window_title())
         self.send('receiveStudio', reply)
+        if self.tabs and 'state' in reply:
+            self.tabs.refresh()
         if 'id' in reply and reply['id'] == getattr(self, 'switching', None):
             self.switching = None
             self._creation_guard = None
@@ -298,30 +351,74 @@ class Desktop(AccessControls):
     def confirm(self, text):
         return sheets.confirm(self.wx, self.frame, text)
 
+    def _active(self):
+        return not self.tabs or self.tabs.active is self
+
     def _native(self, action):
         # Invoked only by host workers. No secret or authorization URL
         # is part of a Request, a job queue entry or a message to the renderer.
         result = Future()
+        origin = approval_origin.get()
+
+        def cancel():
+            if result.done():
+                return
+            if self._project_decision is origin:
+                # The sheet is pumping this event. Let its own callback unwind.
+                sheets.cancel_decision(self.frame)
+            else:
+                if self.tabs:
+                    self.tabs.discard(self, run)
+                result.set_result(False)
 
         def run():
+            if result.done():
+                return
             try:
                 result.set_result(None if self.closed else action())
+            except project_tabs.InactiveTab:
+                self.tabs.defer(self, run)
             except ProjectError as exc:
                 result.set_exception(exc)
             except Exception:
                 result.set_exception(RuntimeError('Review panel unavailable.'))
 
+        if self.closed:
+            return None
         self.wx.CallAfter(run)
+        # A hidden tab may never be selected again. Check on the originating
+        # thread, not a GUI timer: a worker's Stop can come from another window.
+        cancelling = False
+        while origin is not None and not wait([result], timeout=.25).done:
+            if self.closed:
+                return False  # The frame can exit before either CallAfter runs.
+            if cancelling:
+                continue
+            try:
+                if origin():
+                    continue
+            except Exception:
+                pass  # An unverifiable owner cannot keep a decision alive.
+            self.wx.CallAfter(cancel)
+            cancelling = True
         return result.result()
 
     def decision(self, title, description, allow, *, always=None):
         """A native, deny-by-default decision. No renderer method can grant it."""
+        if not self._active():
+            raise project_tabs.InactiveTab
         return sheets.decision(self.wx, self.frame, title, description, allow, always=always)
 
-    def _exclusive(self, action):
+    def _exclusive(self, action, *, background=False):
         def prompt():
-            if self.closed or self.modal or self.signing_in is not None:
+            if self.closed or self.signing_in is not None:
                 return False
+            if self.modal or (self.tabs and self._active() and getattr(self.frame, '_reviewing', False) is True):
+                if self.tabs:
+                    raise project_tabs.InactiveTab
+                return False
+            if not background and not self._active():
+                raise project_tabs.InactiveTab
             self.modal = True
             try:
                 return action()
@@ -367,31 +464,53 @@ class Desktop(AccessControls):
         return self._exclusive(connect) is True
 
     def confirm_chain(self, description):
+        origin = approval_origin.get()
+
         def prompt():
             if self.writing or self.code_dirty or self.switching is not None or self.restarting:
                 raise ProjectError('Finish saving changes before starting workers.')
-            return self.decision('Start this worker chain?', description, 'Start worker chain')
+            if origin is not None and not origin():
+                return False
+            # Only a live turn has a cancellable decision. Panel starts stay modal.
+            self._project_decision = origin or False
+            try:
+                return self.decision('Start this worker chain?', description, 'Start worker chain')
+            finally:
+                self._project_decision = False
         return self._exclusive(prompt)
 
     def launch_chain(self, plan, steps):
-        # Agent calls arrive on the turn thread. Admit under the same owner as
-        # chat, route changes and Stop; never mutate a transcript on that thread.
-        result = Future()
+        # Keep the turn waiting on its own decision, not the queue serving Stop.
+        worker = self.worker
+        studio = worker.studio
 
-        def submit():
-            studio = self.worker.studio
-            try:
-                if self.closed:
+        def guard(project):
+            if self.worker is not worker or worker.studio is not studio or self.signing_in is not None:
+                raise ProjectError('The workspace changed. Please try again.')
+            self.check_editor(project)
+
+        def on_owner(action):
+            result = Future()
+
+            def submit():
+                try:
+                    guard(studio.project)
+                    result.set_result(action())
+                except Exception as exc:
+                    result.set_exception(exc)
+                if not self.closed and self.worker is worker and worker.studio is studio:
+                    self.deliver(state=studio.state())
+
+            if self.closed:
+                raise ProjectError('Window closed.')
+            worker.jobs.put(submit)
+            # Closing can put the shutdown sentinel just ahead of this job.
+            while not wait([result], timeout=.25).done:
+                if self.closed or not worker.thread.is_alive():
                     raise ProjectError('Window closed.')
-                run = studio.chains.start(studio, steps, plan=plan)
-            except Exception as exc:
-                result.set_exception(exc)
-            else:
-                result.set_result(run)
-            self.deliver(state=studio.state())
+            return result.result()
 
-        self.worker.jobs.put(submit)
-        return result.result()
+        return studio.chains.start(studio, steps, plan=plan, on_owner=on_owner, check_editor=guard)
 
     def confirm_google(self, text):
         return self._exclusive(lambda: sheets.decision(self.wx, self.frame, 'Confirm Google action', text,
@@ -416,7 +535,7 @@ class Desktop(AccessControls):
 
     def ask_env(self, project, key, target, *, automatic=False):
         def prompt():
-            if (self.modal or self.writing or self.signing_in is not None or not project
+            if (not self._active() or self.modal or self.writing or self.signing_in is not None or not project
                     or automatic and self.pending):
                 if automatic:
                     return False  # Still available in Secrets, never stack a dialog.
@@ -430,6 +549,8 @@ class Desktop(AccessControls):
 
     def ask_key(self, label):
         def prompt():
+            if not self._active():
+                raise project_tabs.InactiveTab
             if self.modal:
                 return None
             self.modal = True
@@ -447,7 +568,7 @@ class Desktop(AccessControls):
         if ((parsed.scheme, parsed.netloc, parsed.path) != ('https', 'auth.openai.com', '/oauth/authorize')
                 or not parsed.query or parsed.fragment or not url.isprintable()):
             return False
-        return bool(self._native(lambda: self.wx.LaunchDefaultBrowser(url)))
+        return bool(self._native(lambda: self._active() and self.wx.LaunchDefaultBrowser(url)))
 
     def new_window(self, workspace):
         if not self.launch_profile(current_profile(), workspace):
@@ -491,6 +612,22 @@ class Desktop(AccessControls):
         else:
             self.reply(id=request.id, data=accepted)
 
+    def _reload_editor(self, request):
+        # Serialized with opens, saves and reviews. The inactive page may only
+        # refresh its own exact clean buffer, never open a new path or search hit.
+        studio = self.worker.studio
+        try:
+            files = studio.files
+            self.check_editor(studio.project)
+            if (files.document is None or request.args['path'] != files.document.path.as_posix()
+                    or request.args['revision'] != files.revision):
+                raise ProjectError('The open file changed. Reload it in Code.')
+            data = studio.handle(request.epoch, 'files.open', {'path': request.args['path']})
+        except Exception as error:
+            self.deliver(id=request.id, error=public_error(error))
+        else:
+            self.deliver(id=request.id, data=data)
+
     def message(self, event):
         if self.closed or not self.ready or not local_page(self.view.GetCurrentURL(), self.entry):
             return
@@ -509,8 +646,22 @@ class Desktop(AccessControls):
             self.reply(id=request.id, error='The workspace changed. Please try again.')
             return
         if name == 'ui.theme':
-            self.chrome.apply(args['theme'])
+            self.theme = args['theme']
+            if self._active():
+                self.chrome.apply(self.theme)
             self.reply(id=request.id, data=True)
+            return
+        if not self._active() and name not in _PASSIVE_VIEWS and name not in (
+                'ui.guard', 'browser.place', 'browser.close', 'access.status', 'local.status', 'usage.prices', 'files.reload'):
+            self.reply(id=request.id, error='Return to this project tab first.')
+            return
+        if project_tabs.valid_request(name, args):
+            try:
+                changed = self.tabs.dispatch(self, name, args)
+                if not self.closed:
+                    self.reply(id=request.id, data=changed)
+            except Exception as error:
+                self.reply(id=request.id, error=public_error(error))
             return
         if access_request(name, args):
             self.access_request(request)
@@ -550,6 +701,8 @@ class Desktop(AccessControls):
                     return
                 self.dirty, self.writing = args['dirty'], args['writing']
                 self.code_dirty = args.get('codeDirty', self.dirty)
+                if self.tabs:
+                    self.tabs.refresh()
             self.reply(id=request.id)
             return
         if name == 'setup.cancel':
@@ -561,6 +714,13 @@ class Desktop(AccessControls):
                 name.startswith('setup.') and name not in ('setup.catalog', 'setup.refresh')
                 or name in ('local.start', 'local.pull', 'local.run', 'env.prompt'))):
             self.reply(id=request.id, error='Finish the current action first.')
+            return
+        if name == 'files.reload':
+            if self.writing or self.code_dirty or args.keys() != {'path', 'revision'}:
+                self.reply(id=request.id, error='Save or discard open edits before reloading.')
+                return
+            self.pending.add(request.id)
+            self.worker.jobs.put(lambda: self._reload_editor(request))
             return
         if valid_action(name, args):
             if self.pending or self.writing:
@@ -580,6 +740,12 @@ class Desktop(AccessControls):
                 self.reply(id=request.id, error='Save your edits and finish the current action before using Git.')
                 return
             self._git_pending = request.id
+        if self.tabs and name in ('config.save', 'setup.save', 'setup.codex', 'setup.key'):
+            try:
+                self.tabs.begin_profile(self, request)
+            except ProjectError as error:
+                self.reply(id=request.id, error=str(error))
+                return
         if name == 'setup.codex':
             self.setup.cancel.clear()
             self.signing_in = request.id
@@ -653,6 +819,9 @@ class Desktop(AccessControls):
         self.worker.jobs.put(operation)
 
     def _restart(self, request_id, version):
+        if self.tabs and len(self.tabs.items) > 1:
+            self.reply(id=request_id, error='Close the other project tabs before restarting Suite.')
+            return
         chat = self.state['chat']
         if self.worker.library.status()['busy']:
             self.reply(id=request_id, error=_MODEL_BUSY)
@@ -696,33 +865,29 @@ class Desktop(AccessControls):
         self._start_restart(prepare)
 
     def close(self, event):
-        if self.signing_in is not None:
-            self.setup.cancel.set()
+        targets = self.tabs.items if self.tabs else [self]
+        for target in targets:
+            if target.signing_in is not None:
+                target.setup.cancel.set()
         ordinary = event.CanVeto()
-        if ordinary:
-            if self.modal or self.writing or self.pending or getattr(self, 'restarting', False):
-                event.Veto()
-                return
-            chat = self.state['chat']
-            model_busy = self.worker.library.status()['busy']
-            if (self.dirty or chat['busy'] or chat['pending'] or self.state['review']['locked']
-                    or self.state.get('workspace', {}).get('warning') or model_busy):
-                self.modal = True
-                try:
-                    message = 'Close Suite? Unsaved changes and active or queued work will be lost. Completed changes are not undone.'
-                    if model_busy:
-                        message += '\n\nThis will interrupt the local model download or startup.'
-                    if not self.confirm(message):
-                        event.Veto()
-                        return
-                finally:
-                    self.modal = False
+        if ordinary and not project_tabs.can_close(self, targets, quitting=True):
+            event.Veto()
+            return
         self.normal_close = ordinary
+        for target in targets:
+            if target is not self:
+                target.dispose()
+        self.dispose()
+        self.frame.Destroy()
+
+    def dispose(self):
         self.closed = True
+        if self.tabs:
+            for run in self.tabs.waiting.pop(self, []):
+                run()  # Return a denial before joining the worker.
         self.leave_project()
         self.browser.close()
         self.worker.close()
-        self.frame.Destroy()
 
 
 def launch(root):
@@ -740,9 +905,11 @@ def launch(root):
         updates = Updater(root)
         window = Desktop(root, updates=updates, lease=lease)
         app.SetTopWindow(window.frame)
+        lifecycle = window.tabs or window
+        del window
         updates.start()
         app.MainLoop()
-        if window.normal_close:
+        if lifecycle.normal_close:
             updates.finish(lease)
     finally:
         if updates is not None:

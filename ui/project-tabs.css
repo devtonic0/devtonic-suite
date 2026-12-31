@@ -1,0 +1,19 @@
+.project-tabs, .project-tabs-scroll, .project-tab, .project-tabs button {
+  display:flex; align-items:center; min-width:0; gap:5px;
+}
+.project-tabs { flex:none; margin-bottom:8px; user-select:none; font-size:12px; font-weight:500 }
+.project-tabs-scroll { overflow-x:auto; scrollbar-width:thin; padding-bottom:1px }
+.project-tabs button { font:inherit; background:none; color:inherit; border:none; border-radius:6px; line-height:1 }
+.project-tab { flex:none; max-width:224px; border:1px solid transparent; border-radius:8px; color:var(--dim); gap:0 }
+.project-tab:hover, .project-tabs .project-tab-new:hover { color:var(--text); background:var(--hover) }
+.project-tab[data-selected=true] { border-color:var(--border2); color:var(--text); background:var(--panel) }
+.project-tab[data-selected=true] .project-tab-select svg { color:var(--accent) }
+.project-tabs .project-tab-select { gap:8px; padding:0 10px; height:29px }
+.project-tab-select svg { flex:none }
+.project-tab-select span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.project-tab-select i { flex:none; width:6px; height:6px; border-radius:50%; background:var(--dim) }
+.project-tab-select .working { background:var(--accent); box-shadow:0 0 0 3px var(--selected) }
+.project-tab-select small { padding:3px 5px; border-radius:4px; font-size:11px; color:var(--accent); background:var(--selected) }
+.project-tabs .project-tab-new, .project-tabs .project-tab-close { flex:none; padding:7px; color:var(--dim) }
+.project-tabs .project-tab-close { margin-right:4px; padding:4px }
+.project-tabs .project-tab-close:hover { color:var(--text); background:var(--border) }

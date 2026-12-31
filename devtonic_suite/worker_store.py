@@ -146,6 +146,14 @@ def _control_state(row):
     return row['status'], len(row['results']), tuple(row['labels'])
 
 
+def journal_head(rows):
+    # An empty journal is a specific snapshot, not an unchecked reservation.
+    if not rows:
+        return ()
+    row = rows[0]
+    return row['id'], row['revision'], row['status']
+
+
 class WorkerStore(files.WorkspaceStore):
     """Serialize transitions separately from the child-held OS liveness lease."""
     def __init__(self, project):
@@ -211,7 +219,7 @@ class WorkerStore(files.WorkspaceStore):
         with self._transaction() as (rows, _, __):
             return rows
 
-    def reserve(self, provider, model, steps, *, check=None):
+    def reserve(self, provider, model, steps, *, check=None, expected_head=None):
         steps = steps_for(steps)
         labels = [s.split('\n', 1)[0][:100] for s in steps]
         # Hand off from the final consent check to the durable starting row.
@@ -219,6 +227,8 @@ class WorkerStore(files.WorkspaceStore):
             if check is not None:
                 check()
             with self._transaction(start=True) as (rows, _, __):
+                if expected_head is not None and journal_head(rows) != expected_head:
+                    raise ProjectError(_STALE)
                 if rows and rows[0]['status'] in ACTIVE:
                     raise ProjectError('A worker chain is already active in this project. Open Workers.')
                 run = token_hex(16)

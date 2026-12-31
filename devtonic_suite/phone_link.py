@@ -213,7 +213,8 @@ class PhoneLink:
         self._notice = None
         self._notice_sent = Event()
         # Set only by the native code-comparison sheet, never by the remote peer.
-        self.work = self.windows = False
+        self.controls = self.work = self.windows = False
+        self._title_grant = None  # Session only; never persisted with the pairing.
         self.window_channel = secrets.token_hex(16)
         self.window_lease = None
 
@@ -229,6 +230,7 @@ class PhoneLink:
         link = cls(origin, lambda _: False, dispatch, **options)
         link._room, link._url, link._key = room, url, key
         link._record = record
+        link.controls = getattr(record, 'controls', False) is True
         link.work = getattr(record, 'work', False) is True
         link.windows = getattr(record, 'windows', False) is True
         link._status = 'reconnecting'
@@ -243,6 +245,18 @@ class PhoneLink:
             record.work, record.windows = self.work, self.windows
             record.save(self._url, self._key)
             self._record = record
+            self.controls = True
+
+    @property
+    def worker_titles(self):
+        return self.controls is True and self._title_grant is not None
+
+    def set_worker_titles(self, enabled):
+        with self._lock:
+            if (self.controls is not True or self._status not in ('linked', 'reconnecting')
+                    or not self._active() or type(enabled) is not bool):
+                raise ValueError('Phone link ended.')
+            self._title_grant = object() if enabled else None
 
     def start(self):
         with self._lock:
@@ -300,6 +314,7 @@ class PhoneLink:
     # _finish and _active are called with _lock held. No socket or GUI waits.
     def _finish(self, status):
         self._status = status
+        self._title_grant = None
         self._key = None
         self._expires = 0
         self._seen.clear()
@@ -438,6 +453,7 @@ class PhoneLink:
             ws.send(frame)
 
     def _request(self, ws, body):
+        grant = self._title_grant
         unlink = body['name'] == 'unlink'
         if unlink:
             # Never acknowledge revocation before deleting the durable copy.
@@ -460,6 +476,17 @@ class PhoneLink:
                 if not self._active():
                     return
                 reply = dict(type='reply', at=int(self._clock()), id=body['id'])
+                # The local worker or a different window may have been queued
+                # while sharing was revoked. Recheck at final frame admission.
+                data = payload.get('data')
+                if isinstance(data, dict) and (not self.worker_titles or grant is not self._title_grant):
+                    if 'workerTitles' in data:
+                        data['workerTitles'] = False
+                    for worker in data.get('workers') or ():
+                        worker.pop('title', None)
+                        worker.pop('stageTitle', None)
+                        if 'checklist' in worker:
+                            worker['checklist'].pop('current', None)
                 try:
                     frame = _encode({**reply, **payload}, self._key, self._room)
                 except (ValueError, TypeError, RecursionError, OverflowError):

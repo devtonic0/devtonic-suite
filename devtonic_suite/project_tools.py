@@ -66,6 +66,29 @@ SCHEMAS = [
 ]
 _INDEX = {'type': 'integer', 'minimum': 0, 'maximum': MAX_ITEMS - 1}
 _TITLE = {'type': 'string', 'minLength': 1, 'maxLength': 240}
+_GIT_SETUP = [
+    _schema('git_status', 'Inspect local Git state, branch, head and bounded eligible changes, including the root '
+            '.gitignore. Private and ignored paths may be omitted. No network.', []),
+    _schema('git_init', 'Request desktop approval to initialize this project on main, without staging or publishing.', []),
+    _schema('git_stage', 'Request desktop review of these exact changed files from git_status, not directories or '
+            'patterns. No add-all, force or ignored files.', ['paths'],
+            paths={'type': 'array', 'items': _PATH, 'minItems': 1, 'maxItems': 200, 'uniqueItems': True}),
+    _schema('git_commit', 'Request desktop review and local commit of the complete staged changes. Check git_status '
+            'first. Uses configured Git identity; never supply credentials.', ['message'], message=_STRING),
+    _schema('github_status', 'With desktop consent, check GitHub CLI availability and the active github.com login '
+            'only. No sign-in, tokens or account changes.', []),
+    _schema('github_publish_private', 'Only when explicitly asked, request desktop approval to create a NEW private '
+            'github.com repository, push exactly the initial main commit, verify it and set origin. No existing '
+            'remote, history, public repo, force push or credentials.', ['owner', 'name', 'commit'],
+            owner={'type': 'string', 'description': 'Exact GitHub username or organization, without @'},
+            name={'type': 'string', 'description': 'Repository name only, without owner or .git'},
+            commit={'type': 'string', 'description': 'Full 40-character head from git_commit or git_status'}),
+]
+_GIT_NAMES = {schema['name'] for schema in _GIT_SETUP}
+# Catch ordinary setup requests even in local shell mode. This is a routing
+# guard, not a sandbox for arbitrary user-authorized code or build scripts.
+_GIT_COMMAND = re.compile(r'''(?:^|[\s;&|`(/\\"'])(?:gh(?:\.exe)?\b|git(?:\.exe)?["']?[ \t]++'''
+                          r'''(?:[^;&|\n]*[ \t])?(?:init|add|commit|remote|push|send-pack|credential)\b)''', re.I)
 _PROGRESS = [
     _schema('read_progress', 'Read saved Progress tasks and Mission phases with zero-based indices. '
             'Returns configured=false when there is no shared tracker.', []),
@@ -94,7 +117,10 @@ def _validate(name, args, definitions):
         raise ProjectError(_INVALID)
     for key, value in args.items():
         field = params['properties'].get(key)
-        if not field or type(value) is not {'string': str, 'boolean': bool, 'integer': int}[field['type']]:
+        if not field or type(value) is not {'string': str, 'boolean': bool, 'integer': int, 'array': list}[field['type']]:
+            raise ProjectError(_INVALID)
+        if type(value) is list and (not field['minItems'] <= len(value) <= field['maxItems']
+                                    or not all(type(item) is str for item in value) or len(value) != len(set(value))):
             raise ProjectError(_INVALID)
         if type(value) is int and not field['minimum'] <= value <= field.get('maximum', MAX_BYTES):
             raise ProjectError(_INVALID)
@@ -218,10 +244,14 @@ class _Files:
 
 class ProjectTools:
     def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None,
-                 desktop_commands=False, progress=False, custom_worker=False):
-        project = project.for_tools(stage_id if gated else None)
+                 desktop_commands=False, progress=False, git_setup=False, custom_worker=False):
+        setup = git_setup is True and not gated and stage_id is None and callable(check_share)
+        project = project.for_tools(stage_id if gated else None, git_setup=setup)
         self.desktop_commands = desktop_commands is True and not gated and stage_id is None
         self.schemas = [_DESKTOP_TERMINAL if self.desktop_commands and s['name'] == 'terminal' else s for s in SCHEMAS]
+        if setup:
+            self.schemas.extend(_GIT_SETUP)
+        self._git_declined = self._publication_requested = False
         if progress is True and not gated and stage_id is None and callable(check_share):
             self.schemas.extend(_PROGRESS)
         self._params = {s['name']: s['parameters'] for s in self.schemas}
@@ -231,6 +261,9 @@ class ProjectTools:
         # A custom stage has no queue report. Separate its budgets without
         # granting a report path, shell access or any of the queue exceptions.
         self.custom_worker = custom_worker is True and not gated and stage_id is None
+        # Queued desktop chats retain the shell but not the native setup tools.
+        # An independently launched local worker keeps its own command policy.
+        self._route_git_setup = setup or (self.desktop_commands and not self.custom_worker)
         self.project = project
         self._gated = gated
         self._stage_id = stage_id
@@ -260,6 +293,8 @@ class ProjectTools:
             allowed = False
         self._check()
         if allowed is not True:
+            if kind == 'git_setup':
+                self._git_declined = True
             if kind == 'output':
                 raise ProjectError('Command ran. Output sharing declined. Do not retry.')
             raise ProjectError(_DENIED)
@@ -268,6 +303,8 @@ class ProjectTools:
         if self._sharing is None:
             self._sharing = False  # Failure, including dialog failure, is sticky for this turn.
             detail = 'Allow folder listings, searches and saved text from non-private project files. '
+            if 'git_status' in self._params:
+                detail += 'Include local Git status and the root .gitignore. Publication requires separate approval. '
             if 'read_progress' in self._params:
                 detail += 'Include saved Progress task text and completion, and Mission phase names and statuses. '
             self._ask('read', 'Share project files for this turn or remember this choice?',
@@ -291,11 +328,19 @@ class ProjectTools:
                 return {'ok': False, 'error': 'Could not complete this project operation.'}
 
     def _call(self, name, /, **args):
+        if name in _GIT_NAMES:
+            return self._git(name, args)
         if name == 'read_progress':
             return self._read_progress()
         if name == 'update_progress':
             return self._update_progress(args)
         if name == 'terminal':
+            if self._git_declined:
+                raise ProjectError(_DENIED)
+            if self._route_git_setup and _GIT_COMMAND.search(args['command'], 0, 16384):
+                if 'git_init' not in self._params:
+                    raise ProjectError('Git setup requires a new project Chat message, not a queued command.')
+                raise ProjectError('Use the native Git setup tools, not terminal. Never use a shell to publish.')
             if self._gated and args['command'].startswith(('git restore ', 'npm ci')):
                 raise ProjectError('Destructive commands are unavailable in a saved queue.')
             return self._terminal(args['command'])
@@ -355,6 +400,28 @@ class ProjectTools:
             self._consent()
             return self._edit(path, **args)
         raise ProjectError(_INVALID)
+
+    def _git(self, name, args):
+        from . import git_setup
+
+        if self._git_declined:
+            raise ProjectError(_DENIED)
+        if name == 'github_publish_private' and self._publication_requested:
+            raise ProjectError('Publication already requested. Check GitHub on the computer. Do not retry.')
+        self._consent()
+
+        def confirm(summary, detail):
+            if name == 'github_publish_private':
+                self._publication_requested = True
+            self._ask('git_setup', summary, detail)
+            self._command_idle.clear()
+            self._check()
+            return True
+
+        try:
+            return git_setup.perform(self.project, name, args, confirm, self._stopped, self._check_share)
+        finally:
+            self._command_idle.set()
 
     def _read_progress(self):
         self._progress_snapshot = None  # A failed refresh cannot leave edit authority behind.
@@ -446,7 +513,13 @@ class ProjectTools:
         # Check the receipt before approval, not only after publishing bytes.
         if self._check_share:
             self._check_share(target)
-        self._ask('edit', f'{action} {target} on disk?', _diff(target, before, content))
+        kind = 'git_setup' if target == '.gitignore' else 'edit'
+        if kind == 'git_setup' and self._git_declined:
+            raise ProjectError(_DENIED)
+        summary = f'{action} {target} on disk?'
+        if kind == 'git_setup':
+            summary += '\nThese rules change which untracked files Git ignores. They do not protect tracked files.'
+        self._ask(kind, summary, _diff(target, before, content))
         # Never silently fall back to the editor's metadata policy on Linux.
         reviewed = sys.platform == 'linux'
         if before:

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { draftLabel, messageAction, validSteps, windowTitle } from '../session.mjs';
+import { draftLabel, messageAction, validSteps, windowTitle, workerNotice, workerView } from '../session.mjs';
 import { PhoneBuild } from './updates.jsx';
 import { Markdown } from './Markdown.jsx';
 import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
@@ -163,20 +163,30 @@ function Tasks({ chat, tasks }) {
   </section></>;
 }
 
-const workerStatus = { starting: 'Starting', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
-  gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
-
-function Worker({ row, chat, phone, disabled }) {
+function Worker({ row, chat, phone, disabled, shared }) {
   const [confirm, setConfirm] = useState(false);
   const gate = row.status === 'gate';
+  const view = workerView(row, shared);
   async function control(name) {
     setConfirm(false);
     await phone.act(name, chat, row);
   }
-  return <section className="surface stack" aria-label={'Worker run ' + row.id}>
-    <div className="row"><Workflow className="accent"/><h2>{workerStatus[row.status]}</h2><small className="run-id">Run {row.id.slice(0, 8)}</small></div>
-    <Progress done={row.done} count={row.count}/>
-    {row.phase && <p>{row.phase}</p>}
+  return <section className="surface stack worker" aria-label={'Worker run ' + row.id}>
+    <div className="worker-summary">
+      <div className={'row worker-status ' + view.tone}><Workflow/><strong>{view.status}</strong>
+        <small className="run-id">Run {row.id.slice(0, 8)}</small></div>
+      <h2><bdi>{view.title}</bdi></h2>
+    </div>
+    <div className="worker-summary">
+      <div className="row worker-stage"><strong>{view.stage}</strong><span>{row.done} of {row.count} complete</span></div>
+      <progress aria-label="Stages completed" max={row.count} value={row.done}/>
+      {view.stageTitle && <bdi>{view.stageTitle}</bdi>}
+      {view.note && <p>{view.note}</p>}
+    </div>
+    {view.checklist && (row.checklist ? <div className="worker-list" aria-live="polite">
+      <div className="row accent"><ListChecks/><strong>{view.checklist}</strong></div>
+      {view.current && <bdi>{view.current}</bdi>}
+    </div> : <p>{view.checklist}</p>)}
     {row.canResume && !confirm && <p>Continuing this chain may incur model charges.</p>}
     {confirm && row.canStop ? <>
       <p>Stop this chain?<bdi className="run-id">{row.id}</bdi>Remaining stages will be canceled. Completed changes will not be undone.</p>
@@ -253,14 +263,15 @@ function Launch({ state, currentWindow, phone, disabled }) {
   </section>;
 }
 function Workers({ state, currentWindow, phone, disabled }) {
-  const { chat, work, workers } = state.data;
+  const { chat, work, workers, workerTitles: shared } = state.data;
+  const notice = workerNotice(shared);
   return <>
-    {work ? <Launch key={`${state.data.window}:${chat.id}`} {...{ state, currentWindow, phone, disabled }}/> :
-      <p>To start workers, save drafts, update Suite, unlink and pair again with Allow project work on your computer.</p>}
-    {workers?.length ? <><p>Stopping a chain does not stop the chat.</p>
-      {workers.map(row => <Worker key={`${state.data.window}:${row.id}:${row.revision}`} {...{ row, chat, phone, disabled }}/>)}</> :
+    {work && <Launch key={`${state.data.window}:${chat.id}`} {...{ state, currentWindow, phone, disabled }}/>}
+    {workers?.length ? <>{notice && <p>{notice}</p>}
+      {workers.map(row => <Worker key={`${state.data.window}:${row.id}:${row.revision}`} {...{ row, chat, phone, disabled, shared }}/>)}</> :
       <section className="surface"><p>{workers === undefined ? olderLink
         : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</p></section>}
+    {!work && Array.isArray(workers) && <p>Starting workers requires Allow project work. To change this, save drafts and pair again on your computer.</p>}
   </>;
 }
 function Mission({ mission }) {

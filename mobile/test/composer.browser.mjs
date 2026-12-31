@@ -512,6 +512,28 @@ test('worker stage limits count Unicode characters and aggregate UTF-8 bytes', a
   assert.deepEqual(await requests(page), []);
 });
 
+test('Workers updates the current stage in place and forgets shared titles on a narrow phone', async t => {
+  const run = { id: 'e'.repeat(32), revision: 7, status: 'running', done: 1, count: 3, phase: 'Waiting for approval…',
+    canPause: true, canStop: true, canResume: false };
+  const titles = { title: 'Prepare release', stageTitle: '文'.repeat(64) };
+  const counts = { done: 1, total: 4, live: true };
+  const active = { ...run, ...titles, checklist: { ...counts, current: 'Inspect assets' } };
+  const page = await workspace(t, { width: 320, height: 568, changes: { workerTitles: true, workers: [active] } });
+  await navigate(page, 'Workers');
+  for (const text of [titles.title, titles.stageTitle, 'Stage 2 of 3', 'Inspect assets', 'Checklist · 1 of 4', run.phase]) {
+    await page.getByText(text, { exact: true }).waitFor();
+  }
+  assert.ok(await page.locator('.page').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await poll(page, { workerTitles: true, workers: [{ ...active, checklist: { ...counts, done: 3 } }] });
+  await page.getByText('Checklist · 3 of 4').waitFor();
+  assert.equal(await page.getByText('Inspect assets').count(), 0);
+  await poll(page, { workerTitles: false, workers: [{ ...run, status: 'stopped', phase: '' }] });
+  await page.getByText('Stopped', { exact: true }).waitFor();
+  await page.getByText(/Share worker titles/).waitFor();
+  for (const value of Object.values(titles)) assert.equal(await page.getByText(value).count(), 0);
+  assert.ok((await requests(page)).every(name => name === 'state'));
+});
+
 test('Workers controls target the displayed run and discard held or stale confirmations', async t => {
   const page = await workspace(t, { width: 320, height: 568 });
   const run = { id: 'a'.repeat(32), revision: 5, status: 'running', phase: 'Checking the build',

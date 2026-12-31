@@ -9,6 +9,9 @@ export function changeAccess(value) {
   if (!phones.has(value?.phone)) return initialAccess;
   const scopes = typeof value.work === 'boolean' && typeof value.windows === 'boolean'
     ? { work: value.work, windows: value.windows } : {};
+  if (['linked', 'reconnecting'].includes(value.phone) && typeof value.workerTitles === 'boolean') {
+    scopes.workerTitles = value.workerTitles;
+  }
   if (typeof value.full !== 'boolean' || !Number.isSafeInteger(value.count) || value.count < 0) {
     return { full: false, count: null, phone: value.phone, ...scopes };
   }

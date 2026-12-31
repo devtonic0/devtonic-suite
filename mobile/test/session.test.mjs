@@ -27,6 +27,26 @@ function windows() {
   } }), calls };
 }
 
+test('a refused refresh clears previously disclosed worker text without forgetting drafts or controls', async () => {
+  const row = { id: 'a'.repeat(32), revision: 8, canStop: true, status: 'running', phase: 'Working…', count: 2, done: 1 };
+  const checklist = { total: 3, done: 0, live: true };
+  const data = { ...routed(), workerTitles: true, workers: [{ ...row, title: 'Private job', stageTitle: 'Private stage',
+    checklist: { ...checklist, current: 'Private task' } }] };
+  const { phone, link } = setup({ resume: async () => data, request: async () => {
+    throw Object.assign(new Error('Refresh required.'), { code: 'desktop' });
+  } });
+  await phone.resume();
+  phone.edit(data.chat, 'Keep draft');
+  await phone.poll();
+  assert.doesNotMatch(JSON.stringify(phone.read()), /Private/);
+  assert.equal(phone.read().draft, 'Keep draft');
+  assert.equal(phone.read().data.workers[0].canStop, true);
+  link.request = async () => ({ ...routed(), workerTitles: false, workers: [{ ...row, checklist }] });
+  await phone.poll();
+  assert.equal(phone.read().data.workerTitles, false);
+  assert.doesNotMatch(JSON.stringify(phone.read()), /Private/);
+});
+
 test('window titles work without a list and extend a colliding suffix only as needed', () => {
   const single = snapshot();
   assert.equal(windowTitle(single, { ...single, id: single.window }), 'Project · Window 1');

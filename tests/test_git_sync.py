@@ -206,10 +206,11 @@ class SyncTests(unittest.TestCase):
         self.action('stageAll', snapshot)
         self.host.confirm_git.assert_called_once()
         details = self.host.confirm_git.call_args.args[0]
-        for name in ('note.txt', 'other.txt'):
+        for name in ('.gitignore', 'note.txt', 'other.txt'):
             self.assertIn(name, details)
         self.assertNotIn('ignored.txt', details)
-        self.assertEqual(self.git(self.repo, 'diff', '--cached', '--name-only').splitlines(), ['note.txt', 'other.txt'])
+        self.assertEqual(self.git(self.repo, 'diff', '--cached', '--name-only').splitlines(),
+                         ['.gitignore', 'note.txt', 'other.txt'])
         self.action('unstageAll')
         self.assertFalse(self.git(self.repo, 'diff', '--cached', '--name-only'))
         self.assertEqual(path.read_text(), 'changed later')

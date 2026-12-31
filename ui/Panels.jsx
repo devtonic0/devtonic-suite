@@ -83,7 +83,8 @@ export function Notes() {
 
 const shortcuts = [
   ['Ctrl K', 'Find a panel or action'], ['Ctrl B', 'Collapse or expand sidebar'], ['Ctrl T', 'New chat'],
-  ['Ctrl Shift N', 'Open a separate Suite window'],
+  ['Ctrl Shift T', 'New project tab'], ['Ctrl Tab / Ctrl Shift Tab', 'Next / previous project tab'],
+  ['Ctrl W', 'Close project tab'], ['Ctrl Shift N', 'Open a separate Suite window'],
   ['Ctrl P', 'Quick open'], ['Ctrl Shift F', 'Search project'], ['Ctrl S', 'Save file'], ['Ctrl F', 'Find in file'],
   ['Ctrl G', 'Go to line in the editor'], ['Ctrl Shift O', 'Recent files'], ['Alt Z', 'Toggle word wrap'],
   ['F1', 'Help'], ['F2', 'Code'], ['F4', 'Usage'], ['F5', 'Progress'], ['F6', 'Review'], ['F7', 'Agents'],
@@ -94,7 +95,8 @@ export function Help() {
   return <div className="panel-body"><div className="studio-help">
     <h2>Workspace</h2>
     <p>Drag a sidebar item or tab to split a pane. Drag the dotted handle to move an entire pane. Use the arrows in the corner to maximize or restore it.</p>
-    <p>When you open a folder, choose whether to remember it. <button onClick={() => open('workspaces')}>Workspaces</button> restores saved chats, drafts, layout and editor position. Open a new window to run another session while this one works. Review saved context before sharing it again.</p>
+    <p>Choose <strong>+ New tab</strong> above the panes to work on another project without closing this one. A Review badge means that tab needs your decision. Switch back to answer it.</p>
+    <p>When you open a folder, choose whether to remember it. <button onClick={() => open('workspaces')}>Workspaces</button> restores saved chats, drafts, layout and editor position. Review saved context before sharing it again.</p>
     <p>Connect <button onClick={() => open('gmail')}>Gmail</button> and <button onClick={() => open('calendar')}>Google Calendar</button> from either panel. Mail and events are separate from Chat. Check the details in Suite before sending a message or creating an event.</p>
     <h3>Project tools</h3>
     <p><strong>Project access</strong> allows reads, edits and checked output without a prompt. Desktop Chat can run build tools like Make and Blood. Review the exact shell command before it runs, or enable Full access in <button onClick={() => open('settings')}>Settings</button> → Danger zone for a trusted project. Use Config → Agent → Review routine tools to ask first. Commands run as you, not in a sandbox. Stop cannot undo completed work.</p>

@@ -430,8 +430,10 @@ export default function Code() {
       // Freeze only while Python advances the open revision. A failed read
       // leaves the existing editor, undo history and dirty flag intact.
       lock(buffer.view, true);
-      const data = await call('files.open', args);
+      const refresh = background && force;
+      const data = await call(refresh ? 'files.reload' : 'files.open', args);
       if (!host.current) return;
+      if (refresh && (buffer.dirty || buffer.file?.revision !== args.revision || previous !== buffer.view?.state.doc)) return;
       if (background && buffer.file?.path === data.path && buffer.file.revision === data.revision) return;
       const doc = display(buffer, host.current, data, needle);
       publish(data, doc, false);
@@ -524,13 +526,14 @@ export default function Code() {
     };
   }, [buffer, load, showSearch]);
   // The review event may precede React's unlock render. Pin the exact buffer.
+  const reloadBlocked = blocked || Object.values(studio.writing).some(Boolean);
   useEffect(() => {
-    if (!reload || blocked) return;
+    if (!reload || reloadBlocked) return;
     setReload(null);
-    if (buffer.file === reload && !buffer.dirty) load({ path: reload.path }, {
+    if (buffer.file === reload && !buffer.dirty) load({ path: reload.path, revision: reload.revision }, {
       force: true, background: true, offset: buffer.view.state.selection.main.head,
     });
-  }, [reload, blocked, buffer, load]);
+  }, [reload, reloadBlocked, buffer, load]);
 
   function showRecent() {
     if (blocked || !recent.length) return;

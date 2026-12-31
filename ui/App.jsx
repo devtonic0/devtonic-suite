@@ -9,6 +9,7 @@ import { useAccess } from './AccessSettings.jsx';
 import Setup from './Setup.jsx';
 import Browser from './Browser.jsx';
 import Workspaces from './Workspaces.jsx';
+import ProjectTabs from './ProjectTabs.jsx';
 import { Calendar, Gmail } from './GoogleWorkspace.jsx';
 import Secrets from './Secrets.jsx';
 import Config from './Config.jsx';
@@ -98,7 +99,7 @@ function useGuards(call, notify) {
 }
 
 const shortcuts = { F1: 'help', F2: 'code', F4: 'usage', F5: 'progress', F6: 'review', F7: 'tasks', F8: 'git', F9: 'plan', F10: 'browser' };
-export default function App({ state, request }) {
+export default function App({ state, request, newTab }) {
   const dockRef = useRef(null);
   const [initialLayout] = useState(() => restoreLayout(state.workspace.view.layout || preference('layout'), Object.keys(TABS)));
   const previousLayout = useRef(initialLayout);
@@ -175,6 +176,8 @@ export default function App({ state, request }) {
     if (key === 'chat') requestAnimationFrame(() => window.dispatchEvent(new Event('studio:focus-chat')));
   }, []);
 
+  useEffect(() => { if (newTab) openTab('workspaces'); }, [newTab, openTab]);
+
   const openWorker = useCallback(id => {
     setWorkerId(id || null);
     openTab('workers');
@@ -246,7 +249,7 @@ export default function App({ state, request }) {
       previousLayout.current = layout;
       const raw = JSON.stringify({ dockbox: layout.dockbox });
       if (state.workspace.slot) saveView({ layout: raw });
-      else preference('layout', raw);
+      else if (!newTab) preference('layout', raw); // The new-tab chooser isn't a layout preference.
     }
     setActive(visiblePanels(layout));
   }
@@ -282,10 +285,12 @@ export default function App({ state, request }) {
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
         working={activeWorker(state.workers?.runs[0])}
         theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick, newWindow, newProject, scan: scanProject,
+          newTab: () => act('tabs.new'),
           routing: () => { setConfigPage('auto'); openTab('config'); },
           terminal: () => act('ui.terminal'), reveal: () => act('ui.reveal'),
           quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
       <main className="workbench">
+        <ProjectTabs />
         <ProjectOffer project={state.project} doc={mission.doc} blocked={scanBlocked} onScan={scanProject}
           onCreate={() => mission.run('create', { revision: mission.doc.revision })} />
         <div className="workspace-host">

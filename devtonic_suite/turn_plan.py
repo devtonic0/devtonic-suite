@@ -12,6 +12,9 @@ _MAX_CALL_IDS = 1024  # All stage budgets plus room for checklist calls and refu
 _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files': 'Search files',
            'write_file': 'Write a file', 'edit_file': 'Edit a file', 'terminal': 'Run a command',
            'read_progress': 'Read progress', 'update_progress': 'Update progress',
+           'git_status': 'Check local Git', 'git_init': 'Initialize Git', 'git_stage': 'Stage selected files',
+           'git_commit': 'Commit staged changes', 'github_status': 'Check GitHub sign-in',
+           'github_publish_private': 'Publish a private GitHub repository',
            'start_worker_chain': 'Request a background chain'}
 _CHAIN = {'name': 'start_worker_chain',
           'description': 'Request native approval for background workers in order, each with a fresh session. '
@@ -110,7 +113,7 @@ class TurnPlan:
         self.rounds_left = None
 
     def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None,
-             desktop_commands=False, progress=False, custom_worker=False):
+             desktop_commands=False, progress=False, git_setup=False, custom_worker=False):
         from .project_tools import ProjectTools
 
         def ask(kind, summary, detail):
@@ -122,7 +125,7 @@ class TurnPlan:
 
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
                                           check_share=_check_share, desktop_commands=desktop_commands,
-                                          progress=progress, custom_worker=custom_worker)
+                                          progress=progress, git_setup=git_setup, custom_worker=custom_worker)
         self.launch_chain = launch_chain
         self.schemas = list(self.project_tools.schemas)
         if launch_chain:
@@ -247,7 +250,8 @@ class TurnPlan:
         self.phase = label + '…'
         status = 'Not completed'
         try:
-            if name in ('write_file', 'edit_file', 'update_progress', 'terminal'):
+            if name in ('write_file', 'edit_file', 'update_progress', 'terminal', 'git_init', 'git_stage',
+                        'git_commit', 'github_publish_private'):
                 self.may_have_written = True
             if name == 'start_worker_chain':
                 from .worker_store import steps_for

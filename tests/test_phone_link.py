@@ -52,6 +52,36 @@ class BoundaryTests(unittest.TestCase):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 PhoneLink(origin, bool, dict, allow_loopback=True)
 
+    def test_worker_title_grant_does_not_survive_restore_or_revocation_during_dispatch(self):
+        record = Mock(controls=True, work=False, windows=True)
+        record.load.return_value = ('wss://example.test/v1/' + 'a' * 32, b'x' * 32)
+        dispatch = Mock()
+        link = PhoneLink.restore(record, dispatch)
+        link._status = 'linked'
+        self.assertIs(link.worker_titles, False)
+        link.set_worker_titles(True)
+        self.assertIs(link.worker_titles, True)
+        self.assertIs(PhoneLink.restore(record, dispatch).worker_titles, False)
+        record.save.assert_not_called()
+
+        def late(*_):
+            link.set_worker_titles(False)
+            link.set_worker_titles(True)  # A fresh permission must not revive an old reply.
+            return dict(workerTitles=True, workers=[dict(title='private job', stageTitle='private stage',
+                        checklist=dict(done=1, total=2, live=True, current='private task'))])
+
+        dispatch.side_effect = late
+        with patch.object(phone_link, '_encode', return_value='frame') as encode:
+            link._request(Mock(), dict(name='state', id='abc', args={}))
+        reply = encode.call_args.args[0]
+        self.assertNotIn('private', str(reply))
+        self.assertIs(reply['data']['workerTitles'], False)
+        self.assertEqual(reply['data']['workers'][0]['checklist']['done'], 1)
+        link.close()
+        self.assertIs(link.worker_titles, False)
+        with self.assertRaises(ValueError):
+            link.set_worker_titles(True)
+
     def test_offline_does_not_invite_or_block_the_gui(self):
         calls = []
         release = Event()

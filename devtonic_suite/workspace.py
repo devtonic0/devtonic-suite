@@ -340,8 +340,12 @@ class Workspace:
                 if ((not self.phone_turn or self.phone_work) and self.project_access and self.approve and self.project
                         and self.project.root == root):
                     launch = partial(self.launch_chain, self.plan) if self.launch_chain and not self.phone_turn else None
+                    # Custom workers use the desktop adapter too, without a queue stage.
+                    foreground = (not self.phone_turn and not self.phone_work and not self.gated_worker
+                                  and self.worker_check is None and self.worker_preflight is None)
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
-                                   launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id)
+                                   launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id,
+                                   progress=foreground)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 session.configure(options, self.plan)
             # Recheck the worker after potentially slow route and session setup.

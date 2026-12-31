@@ -37,7 +37,7 @@ class Backlog:
     document: Document | None
     items: tuple[Item, ...]
 
-    def save(self, project, items):
+    def save(self, project, items, *, check_source=None):
         if len(items) > MAX_ITEMS:
             raise ProjectError('Progress supports up to 1,000 items.')
         if items == self.items:
@@ -47,9 +47,9 @@ class Backlog:
         data = {'version': 1, 'items': [{'title': item.title, 'done': item.done} for item in items]}
         text = json.dumps(data, ensure_ascii=False, indent=2) + '\n'
         if self.document is None:
-            document = project.create_progress(text)
+            document = project.create_progress(text, check_source=check_source)
         elif self.document.path == Path(PROGRESS_FILE):
-            document = project.save(self.document, text)
+            document = project.save(self.document, text, check_source=check_source)
         else:
             raise ProjectError(_INVALID)
         return Backlog(document, items)

@@ -180,6 +180,13 @@ def probe(payload):
         raise RuntimeError('Inherited another account')
     check_phone_runtime()
 
+    parent = home / 'Projects'
+    parent.mkdir()
+    existing = parent / 'Welcome'
+    (existing / 'src').mkdir(parents=True)
+    (existing / 'src' / 'main.py').write_text('print("Welcome")\n', encoding='utf-8')
+    (existing / 'README.md').write_text('# Welcome\n\n- [ ] Confirm the welcome screen\n', encoding='utf-8')
+    (existing / 'pyproject.toml').write_text('[project]\nname = "welcome"\nversion = "1.0"\n', encoding='utf-8')
     project = home / 'sample project'
     project.mkdir()
     (project / 'hello.py').write_text('greeting = "Hello"\n', encoding='utf-8')
@@ -195,6 +202,7 @@ def probe(payload):
     script = Path(__file__).with_suffix('.js').read_text(encoding='utf-8')
     release = threading.Event()
     finish_plan = threading.Event()
+    progress_visible = threading.Event()
     rounds = []
     access_rounds = []
     decisions = []
@@ -233,27 +241,41 @@ def probe(payload):
 
         def project_request(self, body, users, tools):
             index = len(access_rounds)
-            followup = index >= 3
+            followup = index >= 8
             expected = ['Update the greeting.'] + (['Read again.'] if followup else [])
-            if (users != expected or body['model'] != helpers['MODEL'] or index > 4 or set(tools) != {
+            if (users != expected or body['model'] != helpers['MODEL'] or index > 9 or set(tools) != {
                     'list_files', 'search_files', 'read_file', 'edit_file', 'write_file', 'terminal',
-                    'start_worker_chain'}):
+                    'start_worker_chain', 'read_progress', 'update_progress'}):
                 return self.send_error(400, 'Wrong project tools, conversation or model')
             results = [json.loads(m['content']) for m in body['messages'] if m['role'] == 'tool']
-            if (len(results) != (index - 3 if followup else index)
-                    or index == 1 and results[-1].get('content') != 'greeting = "Hello"\n'
-                    or index == 2 and not results[-1].get('ok')
-                    or index == 4 and 'denied' not in results[-1].get('error', '').lower()):
+            if (len(results) != (index - 8 if followup else index)
+                    or 1 <= index <= 7 and not results[-1].get('ok')
+                    or index == 1 and (results[0].get('tasks') != [
+                        {'index': 0, 'text': 'Check the installed build', 'done': False}]
+                        or set(results[0]) != {'ok', 'configured', 'tasks', 'phases'})
+                    or index == 2 and results[-1].get('task_index') != 1
+                    or index == 3 and results[-1].get('content') != 'greeting = "Hello"\n'
+                    or index == 4 and 'update_progress' not in results[-1].get('tracker', '')
+                    or index == 5 and results[-1].get('content') != 'greeting = "Welcome"\n'
+                    or index == 6 and results[-1].get('done') is not True
+                    or index == 7 and results[-1].get('phase_index') != 1
+                    or index == 9 and 'denied' not in results[-1].get('error', '').lower()):
                 return self.send_error(400, 'Wrong tool result, denial or history')
+            if index == 2 and not progress_visible.wait(30):
+                return self.send_error(408, 'No live Progress update')
             access_rounds.append(index)
-            if index in (2, 4):
-                text = 'Greeting updated.' if index == 2 else 'Read declined.'
+            if index in (7, 9):
+                text = 'Read declined.' if followup else 'Greeting updated.'
                 return self.respond(body, {'role': 'assistant', 'content': text}, 'stop', f'access{index}')
-            args = {'path': 'hello.py'}
-            if index == 1:
-                args.update(old_string='Hello', new_string='Welcome')
+            name, args = {
+                0: ('read_progress', {}),
+                1: ('update_progress', {'text': 'Update the greeting', 'done': False}),
+                3: ('edit_file', {'path': 'hello.py', 'old_string': 'Hello', 'new_string': 'Welcome'}),
+                5: ('update_progress', {'task_index': 1, 'done': True}),
+                6: ('update_progress', {'name': 'Review greeting', 'status': 'active'}),
+            }.get(index, ('read_file', {'path': 'hello.py'}))
             call = {'id': f'file_{index}', 'type': 'function', 'function': {
-                'name': 'edit_file' if index == 1 else 'read_file', 'arguments': json.dumps(args)}}
+                'name': name, 'arguments': json.dumps(args)}}
             self.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': [call]}, 'tool_calls', f'access{index}')
 
         def respond(self, body, message, reason, identifier):
@@ -292,7 +314,17 @@ def probe(payload):
         os.environ.update(TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
         updates = offline_updates(payload)
         updates.start()
-        window = Desktop(payload, project=project, updates=updates)
+        window = Desktop(payload, project=existing, updates=updates)
+        picker = cleanup.enter_context(patch.object(wx, 'DirDialog'))
+        selection = picker.return_value.__enter__.return_value
+        selection.ShowModal.return_value = wx.ID_OK
+        selection.GetPath.side_effect = [str(parent), str(project)]
+        confirm = window.worker.studio.confirm_history
+
+        def remember(text):
+            return True if text.startswith('Remember this workspace on this device?') else confirm(text)
+
+        window.worker.studio.confirm_history = remember
         window.worker.studio.chains.spawn = Mock(side_effect=AssertionError('No worker launches in smoke tests'))
         review = window.decision
 
@@ -321,7 +353,7 @@ def probe(payload):
             # No dialog for the initial read + edit. The later turn explicitly
             # enables strict review and declines the read in the same chat.
             if (always != 'Always allow' or str(project) not in description or helpers['MODEL'] not in description
-                    or len(access_rounds) != 4 or label != 'Allow reads this turn'):
+                    or len(access_rounds) != 9 or label != 'Allow reads this turn'):
                 raise AssertionError('Unexpected permission prompt')
             decisions.append(label)
             return False
@@ -346,18 +378,36 @@ def probe(payload):
                 else:
                     window.frame.Close(True)
 
+        def allow_picker(project_name, flag):
+            if window.closed:
+                return
+            if (window.pending or window.switching is not None or window.writing or window.modal
+                    or window.state['project'] != project_name):
+                wx.CallLater(40, allow_picker, project_name, flag)
+                return
+            window.view.RunScriptAsync(f'window.{flag} = true; void 0;')
+
         def on_title(event):
             title = event.GetString()
             if title.startswith('probe:'):
                 print(title, flush=True)
                 results.append(title)
+                if title == 'probe: scan cancellation on disk' and not (existing / tracker.name).exists():
+                    window.view.RunScriptAsync('window.scanCancelledCleanly = true; void 0;')
+                if title == 'probe: ready to create project':
+                    wx.CallAfter(allow_picker, existing.name, 'readyToCreate')
+                if title == 'probe: ready to switch back':
+                    wx.CallAfter(allow_picker, 'Fresh project', 'readyToSwitch')
                 if title == 'probe: Agent reply':
                     release.set()
                 if title == 'probe: finish checklist':
                     finish_plan.set()
+                if title == 'probe: live tracker visible':
+                    progress_visible.set()
                 if title.startswith(('probe: passed', 'probe: failed')):
                     release.set()
                     finish_plan.set()
+                    progress_visible.set()
                     if title == 'probe: passed':
                         wx.CallLater(500, close_saved)
                     else:
@@ -381,9 +431,18 @@ def probe(payload):
             raise RuntimeError('Unable to turn off updates from Settings')
         if worker_prompts != [True, True] or window.worker.studio.chains.spawn.called:
             raise RuntimeError('Expected exactly one declined queue prompt and no dispatch')
+        scanned = json.loads((existing / tracker.name).read_text(encoding='utf-8'))
+        created = json.loads((parent / 'Fresh project' / tracker.name).read_text(encoding='utf-8'))
+        if (picker.call_count != 2 or not scanned['phases'] or not any(
+                item['text'] == 'Confirm the welcome screen' and not item['done'] for item in scanned['todos'])
+                or created['todos'] or [item['name'] for item in created['phases']] != ['Plan', 'Build', 'Verify', 'Ship']):
+            raise RuntimeError('Project creation or local scan did not persist')
         saved = json.loads(tracker.read_text(encoding='utf-8'))
-        if (saved['todos'][0]['text'] != 'Check the installed build' or saved['notes'] != 'Shared note'
-                or saved['phases'] != [{'name': 'Ship', 'id': 'stable', 'status': 'done'}]
+        if ([(t['text'], t['done']) for t in saved['todos']] != [
+                ('Check the installed build', False), ('Update the greeting', True)] or saved['notes'] != 'Shared note'
+                or saved['phases'][0] != {'name': 'Ship', 'id': 'stable', 'status': 'done'}
+                or len(saved['phases']) != 2 or saved['phases'][1]['name'] != 'Review greeting'
+                or saved['phases'][1]['status'] != 'active' or not saved['phases'][1]['id']
                 or saved['untouched'] != [1, 2] or (project / 'devtonic-progress.json').exists()
                 or electron.read_text(encoding='utf-8') != fixture):
             raise RuntimeError('Project continuity failed')
@@ -397,7 +456,7 @@ def probe(payload):
         totals = read_usage(usage_path()).report(7).total
         if not (project / 'example').read_text(encoding='utf-8').endswith('value = greeting_label'):
             raise RuntimeError('Editor did not save the accepted prediction')
-        if access_rounds != list(range(5)) or decisions != ['Allow reads this turn'] or 'Welcome' not in (project / 'hello.py').read_text():
+        if access_rounds != list(range(10)) or decisions != ['Allow reads this turn'] or 'Welcome' not in (project / 'hello.py').read_text():
             raise RuntimeError('Project tools/turn consent failed')
         calls = 1 + len(rounds) + len(access_rounds)
         if rounds != [0, 1, 2] or totals.buckets != (17 * calls, 4 * calls, 0, 0) or totals.calls != calls:
@@ -411,6 +470,10 @@ def probe(payload):
         try:
             restored.reopen()
             state = restored.state()
+            mission = restored.handle(restored.epoch, 'mission.load', {})
+            if (mission['done'] != 1 or mission['count'] != 2 or mission['phases'][1]['name'] != 'Review greeting'
+                    or mission['upNext'] != ['Check the installed build']):
+                raise RuntimeError('Progress or Mission lost on restart')
             view = state['workspace']['view']
             if (state['project'] != project.name or len(state['chat']['chats']) != 2
                     or state['chat']['chats'][0]['name'] != 'Colour notes'
@@ -427,7 +490,7 @@ def probe(payload):
             raise RuntimeError('Unexpected Config or project variable state')
         check_worker_session(server, helpers['MODEL'])
         print('Installed worker session passed: tools and edit after compaction, then chat-only isolation.')
-        print('Installed webview passed: setup, update notice, editor, Git, Map, Notes, Usage, Progress, Mission, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, automatic edit, strict read denial, Google setup, permission controls, QR and loopback link.')
+        print('Installed webview passed: setup, project creation, local scan, live Progress and Mission updates, update notice, editor, Git, Map, Notes, Usage, History, Browser panel, queue, chats, Config, Auto, Tasks, variable requests, automatic edit, strict read denial, Google setup, permission controls, QR and loopback link.')
 
 
 if __name__ == '__main__':

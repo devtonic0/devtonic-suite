@@ -37,11 +37,13 @@ class AccessControls:
 
         if project_access is not True and kind != 'context':
             return False
-        # Full gates use the command envelope but never saved command consent.
-        require_grant(provider, model, 'terminal' if kind == 'gate' else kind, detail)
+        # Validate one-shot requests without granting or consulting a saved rule.
+        envelope = {'gate': 'terminal', 'remove_progress': 'edit'}.get(kind, kind)
+        require_grant(provider, model, envelope, detail)
         title, label = {
             'read': ('Share project files with this model?', 'Allow reads this turn'),
             'edit': ('Apply this change to disk?', 'Apply this change'),
+            'remove_progress': ('Remove this saved project entry?', 'Remove entry'),
             'terminal': ('Run this command on your computer?', 'Run once'),
             'gate': ('Run full project verification?', 'Run full gate once'),
             'output': ('Send this output to the model?', 'Share this output'),
@@ -49,13 +51,13 @@ class AccessControls:
         }[kind]
 
         def show():
-            if self.writing or kind in ('edit', 'terminal', 'gate') and getattr(self, 'code_dirty', False):
+            if self.writing or envelope in ('edit', 'terminal') and getattr(self, 'code_dirty', False):
                 raise ProjectError('Save your open edits before running a command or making a change.')
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
             if studio and (studio.project is not project or self.switching is not None or self.restarting):
                 return False
             scope = project, provider, model, kind, detail
-            once = project_access is not True or kind == 'gate'
+            once = project_access is not True or kind in ('gate', 'remove_progress')
             if once:
                 self.permissions.check_once(project)
             else:

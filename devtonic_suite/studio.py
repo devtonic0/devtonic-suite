@@ -1,5 +1,5 @@
 """Small, versioned message boundary shared by the native frame and offline UI."""
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -7,7 +7,8 @@ import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
-from . import browser, electron_history, mission, preferences, project_env, worker_profile, worker_store, workspace_state
+from . import (browser, electron_history, mission, preferences, project_create, project_env,
+               worker_profile, worker_store, workspace_state)
 from .access_controls import valid_request as access_request
 from .desktop_actions import valid_action
 from .local_models import valid_request as local_request
@@ -59,7 +60,15 @@ def decode(raw, token):
         if (not isinstance(data, dict) or data.keys() != {'token', 'id', 'epoch', 'name', 'args'}
                 or not isinstance(data['token'], str) or not secrets.compare_digest(data.pop('token'), token)
                 or not all(type(data[k]) is int and 0 <= data[k] < 2**53 for k in ('id', 'epoch'))
-                or not isinstance(data['args'], dict) or not isinstance(data['name'], str)
+                or not isinstance(data['name'], str)):
+            return None
+        if data['name'] == 'project.create':
+            # A switch makes the page inert. Preserve the authenticated reply ID
+            # even on invalid arguments, but never forward a renderer path.
+            if not project_create.valid_args(data['args']):
+                data['args'] = {}
+            return Request(**data)
+        if (not isinstance(data['args'], dict)
                 or not (valid_request(data['name'], data['args'])
                         or _google_request(data['name'], data['args'])
                         or access_request(data['name'], data['args'])
@@ -119,6 +128,7 @@ class Studio:
         self.files = FilesController(project)
         self.git = GitController(project)
         self.insights = InsightsController(project)
+        self.insights.mission.poll()
         self.history = electron_history.ElectronHistory(project, self.confirm_history)
         self.review = ReviewController()
         if self.chains:
@@ -127,6 +137,7 @@ class Studio:
 
     def state(self):
         return {'project': self.project.root.name if self.project else '', 'epoch': self.epoch,
+                'trackerVersion': self.insights.mission.version,
                 'workspace': {'slot': self.store.slot if self.saving else 0, 'warning': self.warning,
                               'view': self.view.copy()},
                 'setup': self.setup.state() if self.setup else None,
@@ -147,6 +158,30 @@ class Studio:
         # Keep the picker's original identity across the native prompt.
         with project._folder(Path()):
             self.choose(project, remember=remember)
+
+    def create_project(self, target, args):
+        if not isinstance(target, project_create.Destination) or args != {'name': target.root.name}:
+            raise ProjectError('Choose a name and a parent folder for the project.')
+        # A failed outgoing save must block mkdir, not leave an orphan project.
+        epoch = self.epoch
+        target.check_parent()
+        target.guard.check()
+        self._before_switch()
+        with project_create.new_folder(target) as (project, check_folder):
+            remember = self._remember(project)
+            self.check_epoch(epoch)
+            self._check_switch()
+            check_folder(empty=True)
+            project.save_mission(None, mission._encode(mission.starter()), stopped=target.guard.cancelled)
+            check_folder()
+
+            def commit():
+                self.check_epoch(epoch)
+                self._check_switch()
+                check_folder(commit=True)
+
+            self._switch(project, remember=remember, commit=commit)
+        return True
 
     def _remember(self, project):
         if not self.store:
@@ -194,9 +229,12 @@ class Studio:
         self._bind(project)
         self.epoch += 1
 
-    def _before_switch(self):
+    def _check_switch(self):
         if self.chat.blocked or self.review.state(self.chat)['locked']:
             raise ProjectError('Finish the current chat or review before switching folders.')
+
+    def _before_switch(self):
+        self._check_switch()
         # A failed restore has a warning but no outgoing lease to save.
         if self.saving:
             self._save()
@@ -206,19 +244,34 @@ class Studio:
     def choose(self, path, *, remember=True, resume=False):
         project = path if path is None or isinstance(path, Project) else Project(path)
         self._before_switch()
+        # An ordinary picker can reopen this same window slot.
         if self.saving:
             self.store.close()
-        self.saving = False
-        self.warning = ''
-        saved, self.view = None, {}
-        if self.store and project and remember:
-            try:
-                saved, self.view = workspace_state.restore(self.store.open(project, resume=resume))
-                self.saving = True
-            except (ValueError, OSError):
-                # Never overwrite a snapshot we couldn't validate or acquire.
+            self.saving = False
+        self._switch(project, remember=remember, resume=resume)
+
+    def _switch(self, project, *, remember, resume=False, commit=None):
+        # Creation can still be cancelled while opening the new slot. Keep the
+        # outgoing lease, view and controllers live until the final guard wins.
+        candidate, saved, view, warning = None, None, {}, ''
+        with ExitStack() as rollback:
+            if self.store and project and remember:
+                candidate = WorkspaceStore() if self.saving else self.store
+                rollback.callback(candidate.close)
+                try:
+                    saved, view = workspace_state.restore(candidate.open(project, resume=resume))
+                except (ValueError, OSError):
+                    # Never overwrite a snapshot we couldn't validate or acquire.
+                    candidate = None
+                    warning = 'Opened temporarily. Could not load or lock the saved workspace.'
+            if commit:
+                commit()
+            if self.saving:
                 self.store.close()
-                self.warning = 'Opened temporarily. Could not load or lock the saved workspace.'
+            if candidate is not None:
+                self.store = candidate
+                rollback.pop_all()
+        self.saving, self.view, self.warning = candidate is not None, view, warning
         self.chat.reset_project(project)
         if saved:
             self.chat.restore(saved)
@@ -373,7 +426,8 @@ class Studio:
                 self._save()
             return result
         if locked and (
-                name in ('files.save', 'files.open', 'progress.save', 'mission.create', 'mission.notes', 'mission.phases')
+                name in ('files.save', 'files.open', 'progress.save', 'mission.create', 'mission.scan',
+                         'mission.applyScan', 'mission.notes', 'mission.phases')
                 or name.startswith('chat.') and name != 'chat.stop'):
             raise ProjectError('Finish or cancel the current review first.')
         if name.startswith('history.'):
@@ -411,6 +465,8 @@ class Studio:
         was_busy = self.chat.workspace.busy
         turn = self.chat.turn
         changed = self.chat.tick()
+        if self.insights.mission.poll():
+            changed = True
         if self.chains and self.chains.poll(self):
             changed = True
         if was_busy and (not self.chat.workspace.busy or turn != self.chat.turn):

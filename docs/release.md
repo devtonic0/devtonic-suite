@@ -1,5 +1,7 @@
 ## Devtonic Suite developer preview
 
+**New project** creates a folder with `devtonic.config.json` and opens it. For an existing folder, choose **Scan project** to preview Mission phases and Progress tasks locally before saving. Scan again in Mission to add suggestions without replacing existing work. Desktop Chat with **Project access** can now read and update saved tasks and phase status. Use **Chat only** to disable tools.
+
 **Mobile companion** remembers a phone across app and desktop restarts. Update both devices and pair once in a saved workspace. Reopen that window to reconnect; use **Settings → Mobile companion → Unlink phone** to revoke access. Keep the same relay address. If hosting the app, deploy the latest commit and compare **Phone build** on the relay page and in the companion’s Settings.
 
 **Already linked?** With **Allow project work**, every phone message now uses project mode without a switch. Links without it stay chat-only. To add permissions, copy unsent drafts, unlink and pair again. Choose **Allow project work** for project tools and worker launches or **Share open workspaces** to switch between open saved windows. Both are optional. Keep the linked window open. Project work follows desktop permissions, including Full access, and can incur charges. Approve tools only on the computer.

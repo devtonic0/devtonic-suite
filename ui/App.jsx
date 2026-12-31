@@ -20,7 +20,8 @@ import Code from './Code.jsx';
 import Git from './Git.jsx';
 import Review from './Review.jsx';
 import { Usage, Progress } from './Insights.jsx';
-import Mission, { useMission } from './Mission.jsx';
+import Mission, { legacyConfig, useMission } from './Mission.jsx';
+import ProjectDialog, { ProjectOffer, scanBlock } from './ProjectSetup.jsx';
 import History, { useElectronHistory } from './History.jsx';
 import { Notes, MapPanel, Help } from './Panels.jsx';
 
@@ -106,6 +107,7 @@ export default function App({ state, request }) {
   const [notice, setNotice] = useState(state.workspace.warning);
   const [draft, setDraft] = useState(() => state.workspace.view.drafts?.[state.chat.id] || '');
   const [file, setFile] = useState(null);
+  const [projectDialog, setProjectDialog] = useState(null);
   const [workerId, setWorkerId] = useState(null);
   const [configPage, setConfigPage] = useState('chat');
   useLayoutEffect(() => { document.documentElement.dataset.skin = state.config?.['display.skin'] || 'default'; },
@@ -141,7 +143,8 @@ export default function App({ state, request }) {
   useEffect(() => { if (state.workspace.warning) setNotice(state.workspace.warning); }, [state.workspace.warning]);
   const { dirty, writing, markDirty, markWriting, guards } = useGuards(call, setNotice);
   const access = useAccess(call, state.project, state.chat.version, active.includes('settings'), setNotice);
-  const mission = useMission(state.project, call, confirm, setNotice, markDirty, markWriting);
+  const mission = useMission(state.project, call, confirm, setNotice, markDirty, markWriting,
+    `${state.trackerVersion}:${state.chat.filesVersion}`);
   const history = useElectronHistory(call);
   const closeGuarded = useCallback(async id => {
     if (guards.current.writing[id]) return;
@@ -241,31 +244,58 @@ export default function App({ state, request }) {
   }
 
   const busy = state.chat.busy || state.chat.pending.length > 0 || state.review.locked || Object.values(writing).some(Boolean);
+  const scanBlocked = scanBlock(mission, dirty, busy);
+  function newProject() {
+    if (busy) return setNotice('Finish the current turn, review or save first.');
+    setProjectDialog({ mode: 'new' });
+  }
+  function scanProject() {
+    if (scanBlocked) return setNotice(scanBlocked);
+    if (legacyConfig(mission.doc)) {
+      openTab('mission');
+      return setNotice('Copy the legacy config in Mission before scanning.');
+    }
+    setProjectDialog({ mode: 'scan', revision: mission.doc.revision });
+  }
+  useEffect(() => {
+    function showTracker() {
+      openTab('mission');
+      setNotice('Project config saved. Open Progress to review tasks.');
+    }
+    window.addEventListener('studio:shared-config', showTracker);
+    return () => window.removeEventListener('studio:shared-config', showTracker);
+  }, [openTab]);
   return <StudioContext.Provider value={{ state, call, act, confirm, pick, access, notify: setNotice, open: openTab,
+    newProject, scanProject, scanBlocked,
     draft, setDraft, saveView, mission, history, note: mission.note, setNote: mission.setNote,
     file, setFile, workerId, openWorker, theme, toggleTheme, dirty, markDirty, writing, markWriting,
     closeGuarded, configPage, setConfigPage, resetLayout, visible: active }}>
     <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}
         working={activeWorker(state.workers?.runs[0])}
-        theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick, newWindow,
+        theme={theme} toggleTheme={toggleTheme} actions={{ reset: resetLayout, pick, newWindow, newProject, scan: scanProject,
           routing: () => { setConfigPage('auto'); openTab('config'); },
           terminal: () => act('ui.terminal'), reveal: () => act('ui.reveal'),
           quick: () => codeAction('quick-open'), search: () => codeAction('search') }} />
-      <main className="workbench"><div className="workspace-host">
-        <VisibleTabs.Provider value={active}>
-          <DockLayout ref={dockRef} defaultLayout={initialLayout} groups={groups} loadTab={loadTab}
-            onLayoutChange={trackPanels} style={{ position: 'absolute', inset: 0 }} />
-        </VisibleTabs.Provider>
-        <div className="workspace-notices">
-          {undo && !protectedTabs.some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
-            <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
-          </div>}
-          {notice && <div className="layout-toast workspace-notice" role="status">{notice}
-            <button title="Dismiss" onClick={() => setNotice('')}><X size={14} /></button>
-          </div>}
+      <main className="workbench">
+        <ProjectOffer project={state.project} doc={mission.doc} blocked={scanBlocked} onScan={scanProject}
+          onCreate={() => mission.run('create', { revision: mission.doc.revision })} />
+        <div className="workspace-host">
+          <VisibleTabs.Provider value={active}>
+            <DockLayout ref={dockRef} defaultLayout={initialLayout} groups={groups} loadTab={loadTab}
+              onLayoutChange={trackPanels} style={{ position: 'absolute', inset: 0 }} />
+          </VisibleTabs.Provider>
+          <div className="workspace-notices">
+            {undo && !protectedTabs.some(id => dirty[id] || writing[id]) && <div className="layout-toast" role="status">Layout changed
+              <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
+            </div>}
+            {notice && <div className="layout-toast workspace-notice" role="status">{notice}
+              <button title="Dismiss" onClick={() => setNotice('')}><X size={14} /></button>
+            </div>}
+          </div>
         </div>
-      </div></main>
+      </main>
+      {projectDialog && <ProjectDialog request={projectDialog} busy={busy} close={() => setProjectDialog(null)} />}
     </div></UpdateProvider>
     <Setup />
   </StudioContext.Provider>;

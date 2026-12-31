@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FileCode2, RefreshCw, Save, X } from 'lucide-react';
+import { FileCode2, RefreshCw, Save, ScanSearch, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import './continuity.css';
 
@@ -19,7 +19,7 @@ export function noteState(doc, previous) {
 
 // The app owns edits while tabs move or close. A refresh of another section
 // must never silently rebase local edits onto a newer revision.
-export function useMission(project, call, confirm, notify, markDirty, markWriting) {
+export function useMission(project, call, confirm, notify, markDirty, markWriting, filesVersion) {
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -47,7 +47,7 @@ export function useMission(project, call, confirm, notify, markDirty, markWritin
         edit(noteState(next));
         markDirty('notes', false);
       } else edit(previous => noteState(next, previous));
-      if (action === 'create') window.dispatchEvent(new Event('studio:shared-config'));
+      if (action === 'create' || action === 'applyScan') window.dispatchEvent(new Event('studio:shared-config'));
       return true;
     } catch (err) {
       setError(err.message);
@@ -59,19 +59,26 @@ export function useMission(project, call, confirm, notify, markDirty, markWritin
       setBusy(false);
     }
   }, [project, call, markWriting, markDirty, notify]);
+  // Coalesce host writes, focus and backlog saves, even during an older load.
+  const [refreshId, requestRefresh] = React.useReducer(n => n + 1, 0);
+  const seen = useRef(null);
   useEffect(() => {
-    const refresh = () => run();
+    const key = `${filesVersion}:${refreshId}`;
+    if (busy || working.current || seen.current === key) return;
+    seen.current = key;
+    run();
+  }, [run, busy, filesVersion, refreshId]);
+  useEffect(() => {
     const close = event => { if (event.detail === 'mission') updateDraft(null); };
-    refresh();
     window.addEventListener('studio:tab-closed', close);
-    window.addEventListener('studio:backlog-saved', refresh);
-    window.addEventListener('focus', refresh);
+    window.addEventListener('studio:backlog-saved', requestRefresh);
+    window.addEventListener('focus', requestRefresh);
     return () => {
       window.removeEventListener('studio:tab-closed', close);
-      window.removeEventListener('studio:backlog-saved', refresh);
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('studio:backlog-saved', requestRefresh);
+      window.removeEventListener('focus', requestRefresh);
     };
-  }, [run, updateDraft]);
+  }, [updateDraft]);
   const phaseConflict = !!phaseDraft && (doc?.source !== sharedFile || phaseDraft.revision !== doc.phasesRevision);
   function setPhases(phases) {
     if (doc?.source !== sharedFile || phaseConflict || latestDraft.current !== phaseDraft) return;
@@ -155,25 +162,30 @@ function Phases({ doc, locked, shared }) {
 }
 
 export default function Mission() {
-  const { mission: { doc, run, busy, error, phaseDraft }, state, dirty, writing, open, setDraft, pick } = useStudio();
+  const { mission: { doc, run, busy, error, phaseDraft }, state, dirty, writing, open, setDraft, pick,
+    newProject, scanProject, scanBlocked } = useStudio();
   const shared = doc?.source === sharedFile;
   const locked = busy || state.review.locked;
   return <section className="panel-body continuity">
     <header className="studio-bar"><strong>Mission</strong>
+      {doc && !legacyConfig(doc) && <button className="tb-btn" disabled={!!scanBlocked}
+        title={scanBlocked || 'Preview project tasks, phases and features'} onClick={scanProject}><ScanSearch size={14} />Scan project</button>}
       {state.project && <button className="icon-action" title="Refresh project config" disabled={busy} onClick={() => run()}><RefreshCw /></button>}
     </header>
     <div className="continuity-scroll">
-      {!state.project ? <button className="tb-btn" onClick={pick}>Open a project folder</button>
+      {!state.project ? <div className="continuity-actions"><button className="tb-btn" onClick={newProject}>New project</button>
+        <button className="tb-btn" onClick={pick}>Open a project folder</button></div>
         : !doc && !error && <p>Reading project config…</p>}
       {error && <p role="alert">{error}</p>}
       {doc && <>
         <div className="project-summary">
-          <strong>{doc.source || 'Share this project with Devtonic Desktop'}</strong>
+          <strong>{doc.source || 'Set up Mission and Progress'}</strong>
           {!shared && <><p>{doc.source ? 'Copy the legacy project to devtonic.config.json to start editing. The original stays in place.'
-            : 'Create devtonic.config.json with your saved Progress tasks. Your original backlog stays in place. Save or clear pending edits first.'}</p>
+            : 'Scan this folder locally to suggest tasks and phases, or create devtonic.config.json with your saved Progress tasks. The original backlog stays in place.'}</p>
             <button className="tb-btn" disabled={locked || !!phaseDraft || dirty.notes || dirty.progress || writing.progress}
               onClick={() => run('create', { revision: doc.revision })}>{doc.source ? 'Copy legacy config' : 'Create shared config'}</button></>}
           {doc.source && <><p>{doc.done} of {doc.count} tasks complete</p>
+            {!!doc.upNext.length && <ul className="mission-next">{doc.upNext.map((text, i) => <li key={i}>{text}</li>)}</ul>}
             <div className="continuity-actions">
               {shared && <button className="tb-btn" onClick={() => open('progress')}>Progress</button>}
               <button className="tb-btn" onClick={() => open('notes')}>Notes</button>

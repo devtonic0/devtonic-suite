@@ -34,6 +34,12 @@ function checkGroup(html, group, expanded, links) {
   for (const label of links) assert.ok(section.includes(`aria-label="${label}"`));
 }
 
+test('New project is available alongside Open folder before opening a workspace', t => {
+  const html = render(t).split('<nav')[0];
+  assert.ok(html.includes('aria-label="New project"'));
+  assert.ok(html.includes('aria-label="Open project folder"'));
+});
+
 test('Workspace opens by default with Workers next to Agents; Google and Project start collapsed', t => {
   const html = render(t);
   checkGroup(html, 'Workspace', true, ['chat', 'workspaces', 'tasks', 'workers', 'code']);

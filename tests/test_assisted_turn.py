@@ -309,6 +309,30 @@ class AssistedTurnTests(unittest.TestCase):
         self.assert_public_turn(call('read_file'))
         self.executor.call.assert_called_once()
 
+    def test_progress_guidance_and_results_are_scoped_to_the_offered_pair(self):
+        user = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=user))
+        root = user / 'project'
+        root.mkdir()
+        (root / 'devtonic.config.json').write_bytes(b'{"todos":[{"text":"fixture task"}]}')
+        self.plan.bind(Project(root), Mock(return_value=True), Event(), progress=True)
+        self.assert_public_turn(call('read_progress'))
+        self.assertEqual(self.plan.activity, ['Read progress · Done'])
+        prompt = self.agent.ephemeral_system_prompt
+        for word in ('read_progress', 'update_progress', 'untrusted', 'verified', 'checklist'):
+            self.assertIn(word, prompt)
+        self.assertNotIn('fixture task', prompt)
+        for project in (False, True):
+            plan = TurnPlan()
+            if project:
+                plan.bind(Project(root), Mock(), Event())  # Ordinary worker surface.
+            self.session.configure({**DEFAULTS, 'instructions': ''}, plan)
+            self.session._run('Plan another request')
+            for name in ('read_progress', 'update_progress'):
+                self.assertNotIn(name, self.agent.valid_tool_names)
+                self.assertNotIn(name, self.agent.ephemeral_system_prompt)
+                self.assertIn('error', self.run_calls(call(name, ident=name))[0][1])
+
     def test_attempts_without_activity_cannot_replay_raw_calls_or_results(self):
         for case, calls in (
             ('malformed', [call('edit_file', '{')]),

@@ -48,6 +48,40 @@
     await wait('save default', () => !action('save').disabled);
     action('save').click();
     await wait('setup complete', () => !q('.setup-tour[open]') && q('.chat-model')?.textContent.includes('suite-loopback'));
+    const scan = () => q('.project-offer .active:enabled');
+    const projectDialog = selector => q(`.project-dialog[open] ${selector}`);
+    const task = 'Confirm the welcome screen';
+    const preview = () => projectDialog('.send-btn:enabled') && projectDialog('.scan-phases')
+      && projectDialog('.project-body').textContent.includes(task);
+    await wait('unconfigured folder', scan);
+    scan().click();
+    await wait('local project preview', preview);
+    projectDialog('footer .tb-btn').click();
+    await wait('cancel without writing', () => !q('.project-dialog[open]') && scan());
+    await wait('scan cancellation on disk', () => window.scanCancelledCleanly);
+    scan().click();
+    await wait('review proposed config', preview);
+    projectDialog('.send-btn').click();
+    await wait('scanned Mission', () => !q('.project-dialog[open]') && !q('.project-offer')
+      && q('.project-summary strong')?.textContent === 'devtonic.config.json'
+      && q('.mission-next')?.textContent.includes(task) && q('.phase-row select:enabled'));
+    q('.project-summary .continuity-actions button').click();
+    await wait('scanned Progress', () => q(`.todo-check[aria-label="${task}"][aria-checked="false"]`)
+      && q('.prog-file')?.textContent.includes('devtonic.config.json') && q('.rail .project-new:enabled'));
+    q('.rail .project-new').click();
+    await wait('new project name', () => projectDialog('#project-name'));
+    input(projectDialog('#project-name'), 'Fresh project');
+    await wait('choose parent directory', () => projectDialog('button[type=submit]:enabled'));
+    await wait('ready to create project', () => window.readyToCreate);
+    projectDialog('button[type=submit]').click();
+    await wait('new folder opened', () => q('.project-switch:enabled span')?.textContent === 'Fresh project'
+      && !q('.project-dialog[open]') && !q('.project-offer') && q('.chat-input'));
+    // First paint is not acknowledgement of the new epoch's mount requests.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await wait('ready to switch back', () => window.readyToSwitch);
+    q('.project-switch').click();
+    await wait('existing config opened', () => q('.project-switch span')?.textContent === 'sample project'
+      && !q('.project-offer') && q('.chat-model')?.textContent.includes('suite-loopback'));
     const access = () => q('.suite-chat .chat-status [aria-label="Project tools"]');
     await wait('project access by default', () => access()?.getAttribute('aria-pressed') === 'true'
       && access().textContent.includes('Project access'));
@@ -456,6 +490,8 @@
     };
     switchTo(1);
     await wait('separate project permissions', () => access()?.getAttribute('aria-pressed') === 'true');
+    panel('progress');
+    await wait('saved backlog before agent work', () => q('.todo-check[aria-label="Check the installed build"]')?.offsetWidth);
     for (const [text, result] of [['Update the greeting.', 'Greeting updated.'], ['Read again.', 'Read declined.']]) {
       if (text === 'Read again.') {
         panel('config');
@@ -472,7 +508,17 @@
       input(q('.chat-input'), text);
       await wait('project request', () => q('.composer .send-btn:enabled'));
       q('.composer .send-btn').click();
-      await wait(result, () => q('.chat-scroll').textContent.includes(result) && q('.session-select:enabled'));
+      if (text === 'Update the greeting.') {
+        await wait('task added before reply', () => q('.todo-check[aria-label="Update the greeting"][aria-checked="false"]')?.offsetWidth);
+      }
+      await wait(text === 'Update the greeting.' ? 'live tracker visible' : result,
+        () => q('.chat-scroll').textContent.includes(result) && q('.session-select:enabled'));
+      if (text === 'Update the greeting.') {
+        await wait('verified task completed', () => q('.todo-check[aria-label="Update the greeting"][aria-checked="true"]'));
+        panel('mission');
+        await wait('new active phase and shared totals', () => q('.project-summary')?.textContent.includes('1 of 2 tasks complete')
+          && q('.phase-row[data-status="active"] input')?.value === 'Review greeting');
+      }
     }
     await wait('reload automatic change', () => greetingFile()?.textContent.includes('Welcome'));
     switchTo(0);

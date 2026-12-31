@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
-  FileDiff, FolderOpen, History, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck,
+  FileDiff, FolderOpen, FolderPlus, History, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck,
   Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
@@ -329,7 +329,7 @@ const Message = React.memo(function Message({ who, remote, text, notify, model, 
 });
 
 function Welcome({ suggest }) {
-  const { state: { project }, pick } = useStudio();
+  const { state: { project }, pick, newProject } = useStudio();
   return <div className="welcome">
     <Sparkles size={28} /><h1>What are we building?</h1>
     {project ? <>
@@ -337,7 +337,8 @@ function Welcome({ suggest }) {
       {['Explain this project', 'Review my changes', 'What’s left before launch?'].map(prompt =>
         <button key={prompt} onClick={() => suggest(prompt)}>{prompt}</button>)}
     </> : <>
-      <p>Open a trusted project folder to chat with Devtonic.</p>
+      <p>Start a project or open a trusted folder.</p>
+      <button onClick={newProject}><FolderPlus size={15} />New project</button>
       <button onClick={pick}><FolderOpen size={15} />Open folder</button>
     </>}
   </div>;
@@ -549,7 +550,7 @@ function ChatAccess({ disabled }) {
   const detail = access?.count === null ? 'Saved rules and Full access are unavailable.'
     : access?.full ? 'Full gates still require approval.' : review ? 'Ask before sharing files, edits and output unless allowed.'
       : 'Reads, edits and checked output are automatic. Review commands that run project code or discard work.';
-  const title = enabled ? `${mode}. ${detail} Switch to Chat only.`
+  const title = enabled ? `${mode}. ${detail} Desktop Chat can read and update shared tasks and phases. Switch to Chat only.`
     : `Chat only. Turn on project tools for this chat. ${access?.full ? 'Full access is on for this window. ' : ''}${detail}`;
   const settings = access?.full ? 'Turn off Full access in Settings → Danger zone'
     : access?.count === null || access?.count ? 'Manage permissions in Settings → Agent permissions' : '';

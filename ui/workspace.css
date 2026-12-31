@@ -32,7 +32,10 @@ a { color:var(--accent); text-underline-offset:3px }
 .identity strong { font-weight:630 }
 .identity img { width:25px; height:25px; object-fit:contain }
 .identity button, .rail kbd, .rail b, .project-switch svg:last-child, .turn-status { margin-left:auto }
-.rail .project-switch { background:var(--panel); border:1px solid var(--border2); color:var(--text); font-weight:520; min-height:37px }
+.project-actions { display:flex; gap:5px }
+.compact .project-actions { flex-direction:column }
+.rail .project-switch { flex:1; background:var(--panel); border:1px solid var(--border2); color:var(--text); font-weight:520; min-height:37px }
+.rail .project-new { color:var(--text); border:1px solid var(--border2); padding:9px; justify-content:center }
 .project-switch span, .matches small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .rail kbd, .rail b { font:500 10px Inter; padding:3px 5px; border:1px solid var(--border2); border-radius:4px }
 .rail b { background:var(--press); color:white }

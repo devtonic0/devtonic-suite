@@ -31,7 +31,7 @@ export function connect(token, initial, publish, root) {
     const id = ++sequence;
     const raw = JSON.stringify({ token, id, epoch, name, args });
     if (raw.length > 4_000_000) return reject(new Error('This request is too large.'));
-    const switching = ['project.pick', 'workspace.open', 'workspace.close'].includes(name);
+    const switching = ['project.pick', 'project.create', 'workspace.open', 'workspace.close'].includes(name);
     if (switching && root) {
       if (root.inert) return reject(new Error('Already switching workspaces.'));
       // Close the gap before the native host can disable its webview.

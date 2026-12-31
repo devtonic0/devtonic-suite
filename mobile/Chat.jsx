@@ -6,6 +6,7 @@ import ShieldCheck from 'lucide-react-native/icons/shield-check';
 import Square from 'lucide-react-native/icons/square';
 import { Button, Detail, Heading, Mark, common as c, mono, useColors } from './ui';
 import { draftLabel, messageAction } from './session.mjs';
+import { Markdown } from './Markdown.jsx';
 
 function Bubble({ item, large }) {
   const p = useColors();
@@ -17,7 +18,8 @@ function Bubble({ item, large }) {
     </View>
     <View style={[s.bubble, { backgroundColor: mine ? p.tint : p.raised, borderColor: mine ? p.accent + '50' : p.line },
       mine ? { borderTopRightRadius: 4 } : { borderTopLeftRadius: 4 }]}>
-      <Text selectable style={[c.body, { color: p.fg }, large && { fontSize: 19, lineHeight: 28 }]}>{item.text}</Text>
+      {mine ? <Text selectable style={[c.body, { color: p.fg }, large && { fontSize: 19, lineHeight: 28 }]}>{item.text}</Text>
+        : <Markdown text={item.text} large={large}/>}
     </View>
   </View>;
 }
@@ -91,7 +93,7 @@ const s = StyleSheet.create({
   messages: { padding: 16, gap: 17 },
   message: { maxWidth: '92%', gap: 6 },
   system: { textAlign: 'center', fontFamily: mono, fontSize: 13, lineHeight: 19, paddingHorizontal: 10 },
-  bubble: { paddingHorizontal: 14, paddingVertical: 11, borderWidth: 1, borderRadius: 17 },
+  bubble: { maxWidth: '100%', paddingHorizontal: 14, paddingVertical: 11, borderWidth: 1, borderRadius: 17 },
   empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, gap: 12 },
   activity: { minHeight: 44, marginHorizontal: 16 },
   compose: { padding: 10, gap: 9, marginHorizontal: 12, marginVertical: 10, borderWidth: 1, borderRadius: 19 },

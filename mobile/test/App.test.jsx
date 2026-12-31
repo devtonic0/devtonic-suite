@@ -1,5 +1,5 @@
 import React from 'react';
-import { AccessibilityInfo, BackHandler, FlatList, Keyboard } from 'react-native';
+import { AccessibilityInfo, BackHandler, FlatList, Keyboard, Linking, Platform } from 'react-native';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { Camera } from 'expo-camera';
 import { Companion } from '../App';
@@ -585,6 +585,45 @@ test('Tasks keeps the live checklist separate from bounded saved progress and ol
   expect(screen.getByText(/unavailable/i)).toBeOnTheScreen();
 });
 
+test('Chat renders selectable Markdown only for replies, with inert references and scrollable code and tables', async () => {
+  const open = jest.spyOn(Linking, 'openURL');
+  const code = '  const  message = "**literal**";\n\tprint(message);';
+  const text = ['## Trail report', 'A **bold** and *quiet* `note`.', '- Supplies\n- [x] Water\n- [ ] Food',
+    '3. Start\n4. Finish', '> Keep left', '```js\n' + code + '\n```', '| Waypoint | Miles |\n| --- | ---: |\n| Creek | 5 |',
+    '[Map](https://example.org/map) [blocked](javascript:alert(1)) ![ridge](https://image.invalid/track)',
+    '<script>notMarkup()</script>'].join('\n\n');
+  const messages = [{ who: 'system', text: '## System' }, { who: 'user', text: '**Raw draft**' }, { who: 'hermes', text }];
+  const { link } = await mount({ ...snapshot, chat: { ...snapshot.chat, messages } });
+  expect(screen.getByText('## System')).toBeOnTheScreen();
+  expect(screen.getByText('**Raw draft**')).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: 'Trail report' })).toHaveProp('selectable', true);
+  expect(screen.getByText('bold')).toHaveStyle({ fontWeight: '700' });
+  expect(screen.getByText('quiet')).toHaveStyle({ fontStyle: 'italic' });
+  expect(screen.getByText('note')).toHaveStyle({ fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' });
+  for (const value of ['•', 'Supplies', '3.', 'Start', '4.', 'Finish', 'Water', 'Food', 'Keep left', '<script>notMarkup()</script>']) {
+    expect(screen.getByText(value)).toBeOnTheScreen();
+  }
+  expect(screen.getByLabelText('Checked')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Unchecked')).toBeOnTheScreen();
+  const block = screen.getByLabelText('Code block');
+  expect(block).toHaveProp('horizontal', true);
+  expect(within(block).getByText(code, { normalizer: value => value })).toHaveProp('selectable', true);
+  const table = screen.getByLabelText('Table');
+  expect(table).toHaveProp('horizontal', true);
+  expect(within(table).getByRole('header', { name: 'Waypoint' })).toBeOnTheScreen();
+  expect(within(table).getByText('Creek')).toBeOnTheScreen();
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(screen.queryByRole('image')).toBeNull();
+  await fireEvent.press(screen.getByText(/Map \(https:\/\/example.org\/map\) blocked .*ridge/));
+  expect(open).not.toHaveBeenCalled();
+  expect(link.request).not.toHaveBeenCalled();
+  await visit('Settings');
+  await fireEvent(screen.getByLabelText('Dark mode'), 'valueChange', false);
+  await fireEvent(screen.getByLabelText('Larger messages'), 'valueChange', true);
+  await visit('Chat');
+  expect(screen.getByText('Keep left')).toHaveStyle({ fontSize: 19, color: '#212332' });
+});
+
 test('the inverted transcript follows arrivals and resizing unless reading earlier messages', async () => {
   const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset');
   const { phone, link } = await mount(snapshot);
@@ -606,7 +645,8 @@ test('the inverted transcript follows arrivals and resizing unless reading earli
   await fireEvent.scroll(log, { nativeEvent: { contentOffset: { x: 0, y: 85 },
     layoutMeasurement: { width: 390, height: 330 }, contentSize: { width: 390, height: 1200 } } });
   scroll.mockClear();
-  await receive('New reply grows');
+  await receive('## New reply grows\n\n```js\n  stillTyping()');
+  expect(screen.getByRole('header', { name: 'New reply grows' })).toBeOnTheScreen();
   await fireEvent(log, 'contentSizeChange', 390, 1500);
   expect(scroll).not.toHaveBeenCalled();
   await press('Latest message');

@@ -10,8 +10,16 @@
     "ios": { "bundleIdentifier": "io.devtonic.suite.mobile" },
     "android": {
       "package": "io.devtonic.suite.mobile",
+      "versionCode": 1,
       "softwareKeyboardLayoutMode": "resize",
-      "blockedPermissions": ["android.permission.RECORD_AUDIO", "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"]
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.VIBRATE"
+      ]
     },
     "plugins": [
       ["expo-camera", {

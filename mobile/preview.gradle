@@ -1,0 +1,16 @@
+// Opt in with ./gradlew -I ../preview.gradle :app:assembleRelease after Expo prebuild.
+// Keep test installs separate from the store app. Never ship the template's debug signature.
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            if (android.defaultConfig.applicationId != 'io.devtonic.suite.mobile') {
+                throw new GradleException('Expected the Devtonic Suite phone project')
+            }
+            def release = android.buildTypes.getByName('release')
+            release.applicationIdSuffix = '.preview'
+            release.versionNameSuffix = '-preview'
+            release.signingConfig = null
+        }
+    }
+}

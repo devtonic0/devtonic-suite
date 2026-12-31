@@ -42,6 +42,11 @@ test('hosted setup exposes no request headers, source, private files or rooms', 
 test('the Docker allowlist includes the complete public phone source', async () => {
   const root = new URL('../../', import.meta.url);
   const allow = (await readFile(new URL('.dockerignore', root), 'utf8')).split(/\r?\n/);
+  const dockerfile = await readFile(new URL('Dockerfile', root), 'utf8');
+  for (const name of ['session.mjs', 'link.mjs', 'markdown.mjs']) {
+    assert.ok(allow.includes(`!mobile/${name}`), `missing shared phone module: ${name}`);
+    assert.ok(dockerfile.split(/\s+/).includes(`mobile/${name}`), `missing COPY input: ${name}`);
+  }
   for (const name of await readdir(new URL('mobile/web/', root))) {
     if (/\.(m?js|jsx|html|css|webmanifest)$/.test(name)) {
       assert.ok(allow.includes(`!mobile/web/${name}`), `missing Docker build input: ${name}`);

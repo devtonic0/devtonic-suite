@@ -4,6 +4,8 @@
 !mobile/icon.png
 !mobile/session.mjs
 !mobile/link.mjs
+!mobile/markdown.mjs
+!mobile/web/Markdown.jsx
 !mobile/web/browser.mjs
 !mobile/web/build.mjs
 !mobile/web/index.html

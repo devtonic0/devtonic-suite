@@ -101,6 +101,8 @@ Finish or stop running chains before saving Config, replacing a connection or ch
 
 ### Link a phone (developer preview)
 
+On Android, [install the signed preview APK](mobile/README.md#install-the-android-preview) from [GitHub Releases](https://github.com/devtonic0/devtonic-suite/releases). If you already have a relay, use its address on the computer. The APK reads the address from Suite's QR code.
+
 Need a relay address? In **Settings → Mobile companion → Create your own relay**, choose [Render, Koyeb or Railway](relay/README.md#deploy-with-a-provider). Sign in on the provider's site and review its pricing. Open the deployed service's public HTTPS URL and choose **Copy relay address**. The root Dockerfile builds the relay and the phone web app, not the desktop.
 
 On iPhone, open **that same URL** in Safari, tap **Open phone app**, then **Share → Add to Home Screen → Add**. Launch it from the new icon before pairing. Only install from a host you control and trust. This is a Home Screen web app, not a TestFlight download. See [native builds and other install options](mobile/README.md).

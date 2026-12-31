@@ -312,6 +312,15 @@ class QueueStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'Permission denied'):
             worker_runner.stage_result('STATUS: BLOCKED\nBearer ' + 'hidden-value', self.plan)
 
+    def test_command_activity_distinguishes_a_refusal_from_a_real_build_failure(self):
+        self.call('terminal', command='unlisted private-argument')
+        self.assertEqual(self.plan.activity[-1], 'Run a command · Unsupported command')
+        with patch.object(project_command, 'run', return_value=(2, 'private build output')):
+            self.call('terminal', command='make -k check')
+        self.assertEqual(self.plan.activity[-1], 'Run a command · Exit 2')
+        self.assertNotIn('private', str(self.plan.activity))
+        self.assertTrue(self.plan.tool_failed)
+
     def test_diagnostic_requires_shareable_output_even_after_a_zero_exit(self):
         redactor = sys.modules['agent.redact']
         redactor.redact_sensitive_text = lambda value, **kw: value.replace('redacted-marker', 'masked')

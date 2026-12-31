@@ -28,6 +28,8 @@ test('hosted setup exposes no request headers, source, private files or rooms', 
   const html = await page.text();
   assert.match(html, /Copy relay address/);
   assert.match(html, /href="\/phone\/"/);
+  assert.match(html, /Android.*Chrome/);
+  assert.match(html, /iPhone.*Safari/);
   assert.match(html, /id="phone-build"/);
   assert.doesNotMatch(html, /untrusted\.example|<form|<iframe/);
   assert.match((await request('/setup.js')).headers.get('content-type'), /javascript/);

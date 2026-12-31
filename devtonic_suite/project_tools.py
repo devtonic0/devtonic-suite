@@ -52,6 +52,8 @@ SCHEMAS = [
             ['path', 'content'], path=_PATH, content=_STRING),
     _schema('terminal', 'Request a project command, e.g. npm test, npm run build, python -m unittest, '
             'pytest, git status, git diff, node --test [file.js] or node --check file.mjs (literal .js/.mjs/.cjs paths). '
+            'Make: make, make -k check, make -j2 test or make --version. Use literal targets in the project root, '
+            'optional -k and -j1 through -j32. No variables, paths, -C or -f. '
             'Rust: cargo build, cargo check or cargo test; optional --quiet and project-relative Cargo.toml, '
             'e.g. cargo test --manifest-path programs/Cargo.toml. Fixed scripts: node gui/test.js, '
             'bash scripts/setup-vendor.sh --check, node scripts/chain/queue.mjs --list or --next, '
@@ -492,6 +494,7 @@ class ProjectTools:
                 oversized = output is None
             else:
                 code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
+                oversized = output is None and command.partition(' ')[0] == 'make'
         finally:
             self._command_idle.set()
         if type(code) is not int:

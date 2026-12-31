@@ -204,7 +204,8 @@ class AccessControls:
                         'Full gates still require a separate decision. '
                         'Code can delete data, use the network or access files outside this project. '
                         'Only enable this in a trusted project.\n\nEnds on workspace switch or close. '
-                        'Phones with Allow project work and saved queues keep their restricted command set. '
+                        'Phones with Allow project work and saved queues can run builds, including Make, '
+                        'without asking. They cannot request a general shell. '
                         'Chat-only links stay chat only. This does not grant administrator rights.') is True:
                         if (not self._idle() or studio.epoch != request.epoch
                                 or studio.project is not project or self.closed):

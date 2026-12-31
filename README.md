@@ -78,6 +78,10 @@ For administrator work on Linux or macOS, start a separate command with `sudo`. 
 
 ### Special commands and remote work
 
+With **Allow project work**, phone Chat and phone-started workers can now request `make`, `make -k check`, `make -j2 test` or `make --version` on the computer. Saved project queues support the same commands. Use literal target names, `-k` and up to 32 parallel jobs. Use desktop Chat for variable assignments, other flags, subdirectories or shell pipelines. A failed build shows its exit code; **Unsupported command** means it never ran.
+
+Make must be installed on the computer. Suite checks the first project-root `GNUmakefile`, `makefile` or `Makefile` in that order and shows the chosen file in the argument list. Review the command on the computer unless a matching rule or **Full access** applies. Recipes, includes and other programs can run arbitrary code as you. Make does not count as a queue gate.
+
 Automatic Git status and diff summaries use an isolated view of a standalone local SHA-1 checkout. They ignore repository configuration and filters. Linked worktrees and unsupported repositories are refused rather than falling back to that configuration.
 
 Two higher-impact commands have specific warnings: `npm ci` replaces dependencies and can run install scripts; `git restore -- path` discards unstaged changes to one existing file. Restore requires read and command consent. The path must also match a single regular file in the Git index, not a directory, link or unresolved conflict.
@@ -86,7 +90,7 @@ Phone work, phone-started workers and saved project queues retain a narrower com
 
 For Rust projects, request `cargo check`, `cargo build` or `cargo test`. A complete read of a workspace `Cargo.toml` also checks for literal member manifests, including package names hidden by the token filter. This reports presence, not file contents. For trusted projects on Linux and macOS, saved queues can request `bash scripts/setup-vendor.sh --check` and the diagnostic `bash scripts/gate.sh`. The latter does not promote a stage.
 
-Desktop shell commands have 30 minutes. Verbose builds keep running past 32 KiB of output, but only the exit status is returned. Restricted commands use a temporary home and a two-minute timeout. For approved focused checks in a saved queue, Suite can report just the exit status when the output is filtered or exceeds 32 KiB. Output above 1 MiB stops that check. A timeout or nonzero exit is still a failure. Full gates may run for up to two hours. Use a separate terminal for interactive commands.
+Desktop shell commands have 30 minutes. Verbose shell and phone Make builds keep running past 32 KiB of output, but only the exit status is returned. Restricted commands use a temporary home and a two-minute timeout. On Linux and macOS, restricted Make recipes also search the user tool directories listed above, not your shell profile. On Windows, restricted Make looks for `GnuWin32/bin/make.exe` or `Git/usr/bin/make.exe` under Program Files. For approved focused checks in a saved queue, Suite can report just the exit status when the output is filtered or exceeds 32 KiB. Output above 1 MiB stops that check. A timeout or nonzero exit is still a failure. Full gates may run for up to two hours. Use a separate terminal for interactive commands.
 
 [See the in-app permission review](docs/images/access.png)
 
@@ -117,7 +121,7 @@ Finish or stop running chains before saving Config, replacing a connection or ch
 
 ### Link a phone (developer preview)
 
-On Android, open your relay's HTTPS homepage in Chrome and choose **Open phone app**. You can add it to your Home Screen. A [standalone Android preview](mobile/README.md#install-the-android-preview) is built separately from desktop releases.
+On Android, use the [Android companion guide](mobile/README.md#install-the-android-preview). For the web app, open your relay's HTTPS homepage in Chrome and choose **Open phone app → ⋮ → Add to Home screen**. Native testing APKs are separate from desktop updates.
 
 Need a relay address? In **Settings → Mobile companion → Create your own relay**, choose [Render, Koyeb or Railway](relay/README.md#deploy-with-a-provider). Sign in on the provider's site and review its pricing. Open the deployed service's public HTTPS URL and choose **Copy relay address**. The root Dockerfile builds the relay and the phone web app, not the desktop.
 

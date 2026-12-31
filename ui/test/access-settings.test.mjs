@@ -43,6 +43,7 @@ test('Agent permissions shows the effective window override and the policy after
 test('Full access spells out shell authority and the separate OS prompt', () => {
   const { full } = cards();
   assert.match(full, /shell commands.*without asking/);
+  assert.match(full, /[Pp]hone.*[Mm]ake/);
   assert.match(full, /outside the project/);
   assert.match(full, /sudo.*password/);
 });
@@ -108,6 +109,7 @@ test('relay setup is available before pairing, never asks for credentials and di
   for (const phone of [cards().phone, cards({ project: '' }).phone]) {
     assert.match(phone, /Create your own relay/);
     assert.match(phone, /Copy relay address/);
+    assert.match(phone, /Chrome.*Android/);
     for (const provider of ['Railway', 'Render', 'Koyeb']) assert.match(phone, new RegExp(provider));
     assert.match(phone, /Generate Domain/);
     assert.match(phone, /public HTTPS/);

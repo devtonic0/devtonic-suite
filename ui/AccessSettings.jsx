@@ -89,7 +89,7 @@ function RelaySetup() {
       <div>{outside('Fork on GitHub', `https://${repository}/fork`)}{outside('Railway', 'https://railway.com/new')}</div>
       <p>Fork Suite, select your fork under GitHub in Railway and deploy. Open Settings → Networking → Generate Domain.</p>
     </div>
-    <p>Open the public HTTPS URL and choose <strong>Copy relay address</strong>. Open that same URL in Safari to install your own phone app. Only use a deployment you trust.</p>
+    <p>Open the public HTTPS URL and choose <strong>Copy relay address</strong>. For the web app, open the same URL in Chrome on Android or Safari on iPhone and tap <strong>Open phone app</strong>. Only use a deployment you trust.</p>
   </details>;
 }
 
@@ -156,7 +156,7 @@ export function AccessSettings({ saving }) {
       <AccessHint id={fullHint} reason={fullReason} />
       {failure?.name === 'access.full' && <p role="alert">{failure.message}</p>}
       <p>Desktop chats and custom workers started here can run shell commands without asking. They run as you and can change files outside the project. Only enter a sudo password in the system prompt, never in Chat.</p>
-      <p>Also approves file edits, checked output and saved context. Phone requests and saved queues keep their command restrictions. Full gates still require approval.</p>
+      <p>Also approves file edits, checked output and saved context. Phone project work and saved queues can run builds including Make, but cannot request a general shell. Full gates still require approval.</p>
       <p>Switching workspaces or closing the window turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
     </section>
   </>;

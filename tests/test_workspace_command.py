@@ -131,6 +131,54 @@ class WorkspaceCommandTests(unittest.TestCase):
         self.assertEqual(self.marker.read_text().strip(), 'built')
         self.host.decision.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('make', path=project_command._PATH), 'needs system Make')
+    def test_make_check_reaches_the_same_project_from_chat_phone_and_workers(self):
+        (self.root / 'Makefile').write_text('check:\n\t@echo checked > built.txt\n', encoding='utf-8')
+        command = 'make -k check'
+        self.assertIn('denied', self.run_tool(command, phone=True)['error'])
+        self.assertFalse(self.marker.exists())
+        self.host.decision.assert_called_once()
+        self.assertIn(command, self.host.decision.call_args.args[1])
+        self.host.decision.reset_mock()
+        self.full()
+        for mode in ('desktop', 'phone', 'local worker', 'phone worker', 'saved queue'):
+            with self.subTest(mode=mode):
+                if mode == 'local worker':
+                    self.ws.worker_check = self.ws.worker_preflight = lambda: None
+                self.ws.worker_commands = mode == 'local worker'
+                self.ws.gated_worker = mode == 'saved queue'
+                self.ws.worker_stage_id = '01-baseline' if self.ws.gated_worker else None
+                result = self.run_tool(command, phone=mode == 'phone')
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['exit_code'], 0)
+                self.assertEqual(self.marker.read_text().strip(), 'checked')
+                self.marker.unlink()
+                if mode not in ('desktop', 'local worker'):
+                    schema = next(s for s in self.ws.plan.schemas if s['name'] == 'terminal')
+                    self.assertIn('make -k check', schema['description'])
+                    self.assertFalse(self.run_tool(command + ' && echo bad', phone=mode == 'phone')['ok'])
+                    self.assertFalse(self.marker.exists())
+        self.host.decision.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('make', path=project_command._PATH), 'needs system Make')
+    def test_phone_make_finishes_verbose_build_and_finds_local_compiler_without_inheriting_home(self):
+        compiler = self.user / '.blood/bin/blood'
+        compiler.parent.mkdir(parents=True)
+        compiler.write_text('#!/bin/sh\nprintf "%070000d" 1\nprintf finished > built.txt\n', encoding='utf-8')
+        compiler.chmod(0o755)
+        (self.root / 'Makefile').write_text('check:\n\t@blood build --offline\n', encoding='utf-8')
+        self.full()
+        with patch.dict(os.environ, PATH=str(self.root)), \
+                patch('subprocess.Popen', wraps=project_command.subprocess.Popen) as start:
+            result = self.run_tool('make -k check', phone=True)
+        self.assertTrue(result['ok'], result)
+        self.assertTrue(result['output_withheld'])
+        self.assertNotIn('00000', str(result))
+        self.assertEqual(self.marker.read_text(), 'finished')
+        self.assertNotEqual(start.call_args.kwargs['env']['HOME'], str(self.user))
+        self.assertNotIn(str(self.root), start.call_args.kwargs['env']['PATH'].split(os.pathsep))
+        self.host.decision.assert_not_called()
+
     def test_stop_or_root_change_while_reviewing_prevents_launch(self):
         def cancel(*_args, **_kwargs):
             self.ws.stop()

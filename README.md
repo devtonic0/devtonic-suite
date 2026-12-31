@@ -44,7 +44,13 @@ Click the profile name in Chat or open **Settings → New profile**. Use a lower
 
 ## Desktop workspace
 
-Open a trusted folder from the sidebar. Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes.
+Choose **New project** next to the folder button or from **Ctrl+K**. Enter a folder name, then choose its parent directory. Suite creates a new folder with `devtonic.config.json` at its root and opens it. Mission starts with Plan, Build, Verify and Ship. Progress starts empty. Suite won't reuse an existing folder.
+
+For an existing project, choose **Open folder**. If there's no config, choose **Scan project** to preview phases, tasks and project details from local files. Review the suggestions, then choose **Create project config**. The scan doesn't run your code or call a model. Cancel leaves the folder alone. You can also create a starter config without scanning, dismiss the offer, or scan again from **Mission**. A repeat scan offers additions, not replacements for your edits or completed work.
+
+[See New project, the scan preview and the resulting Mission](docs/images/project-setup.png)
+
+Drag a tab or sidebar tool onto the edge of a pane to split it, or drop in the middle to group tabs. Use the dotted handle to move an entire pane. The corner arrows maximize and restore it. **Ctrl+K** → **Reset workspace layout** restores the side-by-side view. Undo is available after moves. The bottom of the sidebar switches light/dark themes.
 
 **Workspace** starts expanded; **Google** and **Project** start collapsed. Toggle any of the three headings or use its chevron in the compact sidebar. Suite remembers your choices. Hiding a group leaves its tabs open. **Ctrl+K** (⌘K on Mac) still finds every panel.
 
@@ -255,11 +261,13 @@ Use up to four files, each up to 32 KiB of normalized UTF-8 text and 1,024 line 
 
 ## Project progress (F5)
 
-Choose **Open folder** → **Progress**. This is the project's backlog, not a plan for the current prompt. A new conversation leaves it alone. Suite never creates items from chat or sends this list to the agent.
+Choose **Open folder** → **Progress**. This is the project's backlog, not a plan for the current prompt. A new conversation leaves it alone. With **Project access**, Suite asks desktop Chat to read the tracker before building, add and rename tasks and phases as scope changes, reopen regressions and mark verified work complete. Removing an entry requires confirmation on this computer. Mission and Progress follow saved changes while work is running. Unsaved drafts stay in place.
+
+Tracker tools don't share Notes or the raw config. Choose **Chat only** to disable tools, or enable **Config → Agent → Review routine tools** to ask first. Live checklists in **Tasks** aren't copied into Progress.
 
 - Enter a title and press **Enter** to add it. Toggle the checkbox to change completion. Use the pencil to edit the title. **Remove** asks first.
 - Choose **Original order**, **Unfinished first** or **Completed first**. **Hide completed** removes a finished item from view immediately. Neither control changes the file order. The completed count includes hidden items.
-- **Save** (**Ctrl+S** or **⌘+S**) writes the file shown in Progress. The desktop prefers `todos` in `devtonic.config.json`. When both files exist, **Open Suite-only tasks** switches to the separate `devtonic-progress.json`. Classic and projects without a shared config use the separate file. There is no autosave. Review the file before sharing it.
+- **Save** (**Ctrl+S** or **⌘+S**) writes the file shown in Progress. The desktop prefers `todos` in `devtonic.config.json` and creates that config on the first save in a folder without a tracker. An existing Suite-only backlog stays separate until you choose to copy it. When both files exist, **Open Suite-only tasks** switches to `devtonic-progress.json`. Classic uses the separate file. Manual edits aren't autosaved. Review the file before sharing it.
 - Closing, switching projects or choosing **Reload** prompts before discarding work. If the file was changed, created or deleted elsewhere, Save refuses to overwrite it. Keep a copy of your edits before reloading. Unknown formats cannot be edited from Progress.
 
 Use up to 1,000 single-line titles of 240 characters each (4,096 in shared config), within the editor's 256 KiB file and privacy limits. First save needs a local filesystem with hard-link support. See [file safety](ARCHITECTURE.md#project-progress).

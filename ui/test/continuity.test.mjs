@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const bundle = buildSync({ stdin: { resolveDir: directory, contents: `export { StudioContext } from './bridge.js';
   export { default as Mission, projectBrief, noteState, useMission } from './Mission.jsx';
+  export { progressChanged } from './Insights.jsx';
   export { Notes } from './Panels.jsx';
   export { default as Tasks } from './Tasks.jsx';
   export { default as History, HistoryMessages, HistorySettings } from './History.jsx';` },
@@ -44,10 +45,14 @@ async function mountMission(t) {
   const markDirty = (id, dirty) => { app.dirty[id] = dirty; };
   const confirm = async () => app.approve, notify = text => app.notices.push(text), markWriting = () => {};
   function Probe() {
-    app.mission = useMission('Work', call, confirm, notify, markDirty, markWriting);
+    app.mission = useMission('Work', call, confirm, notify, markDirty, markWriting, app.filesVersion);
     return null;
   }
-  await act(async () => root.render(createElement(Probe)));
+  app.refresh = () => act(async () => {
+    app.filesVersion = (app.filesVersion || 0) + 1;
+    root.render(createElement(Probe));
+  });
+  await app.refresh();
   return app;
 }
 
@@ -75,6 +80,54 @@ test('a refresh during a note edit preserves its original revision until saved o
 const legacy = { ...doc, source: '.hermes/mission.json', phasesRevision: 'legacy' };
 const removed = { ...doc, source: '', phases: [], phasesRevision: 'missing' };
 const edited = [{ ...doc.phases[0], name: 'My draft' }];
+
+test('Mission exposes local scan both before setup and on a configured project, but never over legacy', () => {
+  for (const item of [doc, removed]) {
+    const html = render(Mission, { mission: { doc: item } });
+    assert.match(html, /Scan project/);
+  }
+  assert.doesNotMatch(render(Mission, { mission: { doc: legacy } }), /Scan project/);
+});
+
+test('a new shared revision recovers even an uninitialized Progress pane without switching an explicit backlog', () => {
+  const { progressChanged } = mod.exports;
+  const old = { source: 'devtonic-progress.json', hasSuite: false };
+  const shared = { source: doc.source, revision: 'one' };
+  assert.equal(progressChanged(null, null, null), false);
+  assert.equal(progressChanged(null, 'new', null), true);
+  assert.equal(progressChanged(old, 'new', null), true);
+  assert.equal(progressChanged({ ...old, hasSuite: true }, 'new', null), false);
+  assert.equal(progressChanged(shared, 'one', null), false);
+  assert.equal(progressChanged(shared, 'two', 'one'), true);
+  assert.equal(progressChanged(shared, null, 'one'), true);
+});
+
+test('an explicit scan publishes the new shared document and signals Progress once', async t => {
+  const app = await mountMission(t);
+  const events = [];
+  window.addEventListener('studio:shared-config', () => events.push('shared'));
+  app.next = { ...doc, count: 3, upNext: ['New task'] };
+  await act(async () => app.mission.run('applyScan', { preview: 'fresh' }));
+  assert.deepEqual(events, ['shared']);
+  assert.deepEqual(app.mission.doc.upNext, ['New task']);
+});
+
+test('a project tool write during reload refreshes the tracker but preserves unsaved notes and phases', async t => {
+  const app = await mountMission(t);
+  act(() => { app.mission.setPhases(edited); app.mission.setNote('Keep me'); });
+  const held = Promise.withResolvers();
+  app.next = held.promise;
+  let first;
+  await act(async () => { first = app.mission.run(); });
+  app.next = { ...doc, count: 4, phasesRevision: 'external', notesRevision: 'new' };
+  await app.refresh();
+  await act(async () => { held.resolve(doc); await first; });
+  assert.equal(app.mission.doc.count, 4);
+  assert.equal(app.mission.phaseConflict, true);
+  assert.equal(app.mission.note, 'Keep me');
+  assert.equal(app.mission.conflict, true);
+  assert.equal(app.calls.length, 3);
+});
 
 test('refocus after deletion, legacy fallback or replacement keeps a copyable phase conflict until confirmed discard', async t => {
   const app = await mountMission(t);

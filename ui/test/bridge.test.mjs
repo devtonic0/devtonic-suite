@@ -37,7 +37,7 @@ test('workspace changes freeze input synchronously through publication and relea
   global.window = { suite: { postMessage: raw => messages.push(JSON.parse(raw)) } };
   try {
     const request = connect('nonce', { epoch: 0 }, () => assert.equal(root.inert, true), root);
-    for (const op of ['project.pick', 'workspace.open', 'workspace.close']) {
+    for (const op of ['project.pick', 'project.create', 'workspace.open', 'workspace.close']) {
       const switching = request(0, op);
       assert.equal(root.inert, true);
       await assert.rejects(request(0, 'workspace.close'), /switch|changing/);

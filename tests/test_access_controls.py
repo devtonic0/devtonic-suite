@@ -47,6 +47,22 @@ class AccessControlTests(unittest.TestCase):
             self.assertIs(h.approve_project(*self.scope, 'edit', 'Edit', 'private diff'), answer is True)
             h.permissions.remember.assert_not_called()
 
+    def test_tracker_removal_is_always_a_single_local_decision(self):
+        h = self.host
+        h.permissions.allows.return_value = h.permissions.full_access.return_value = True
+        h.worker.studio.config = Mock()
+        h.worker.studio.config.state.return_value = {'suite.review_tools': False}
+        for answer in (False, 'always', True):
+            h.decision.return_value = answer
+            self.assertIs(h.approve_project(*self.scope, 'remove_progress', 'Remove', 'Check export'), answer is True)
+            self.assertIsNone(h.decision.call_args.kwargs['always'])
+            self.assertIn('Check export', h.decision.call_args.args[1])
+        h.permissions.remember.assert_not_called()
+        h.permissions.allows.assert_not_called()
+        h.code_dirty = True
+        with self.assertRaises(ProjectError):
+            h.approve_project(*self.scope, 'remove_progress', 'Remove', 'Task')
+
     def test_always_allow_is_explicit_and_kind_specific(self):
         h = self.host
         h.decision.return_value = 'always'

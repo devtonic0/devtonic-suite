@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppWindow, Bot, Boxes, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen, Folders, Mail,
-  GitBranch, Globe, History, KeyRound, ListChecks, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, Search, Target,
+  FolderPlus, GitBranch, Globe, History, KeyRound, ListChecks, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, ScanSearch, Search, Target,
   Settings2, SlidersHorizontal, SquareTerminal, Sun, Waypoints, Workflow, X } from 'lucide-react';
 import { DragDropDiv } from 'rc-dock';
 import logo from './logo-small.png';
@@ -88,7 +88,9 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
     [SlidersHorizontal, 'Automatic model switching', actions.routing, 'Auto routing · tiers'],
     [Target, 'Project config, phases, architecture and features', () => open('mission'), 'devtonic.config.json'],
     [History, 'View Electron conversations', () => open('history'), 'Desktop chat history'],
+    [FolderPlus, 'New project…', actions.newProject, 'Create folder and project config'],
     [FolderOpen, 'Open folder…', actions.pick],
+    ...(project ? [[ScanSearch, 'Scan project…', actions.scan, 'Mission · Progress']] : []),
     [AppWindow, 'New window', actions.newWindow, 'Ctrl Shift N · Parallel session'],
     [FolderOpen, 'Reveal project in file manager', actions.reveal],
     [SquareTerminal, 'Open system terminal', actions.terminal, 'Ctrl `'],
@@ -118,10 +120,14 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
         setCompact(!compact);
       }}><PanelLeft /></button>
     </div>
-    <button className="project-switch" disabled={busy} aria-label="Open project folder"
-      title={busy ? 'Finish the current turn or review to switch projects' : (project || 'Open folder…')} onClick={actions.pick}>
-      <FolderOpen /><span>{project || 'Open folder…'}</span><ChevronDown />
-    </button>
+    <div className="project-actions">
+      <button className="project-switch" disabled={busy} aria-label="Open project folder"
+        title={busy ? 'Finish the current turn or review to switch projects' : (project || 'Open folder…')} onClick={actions.pick}>
+        <FolderOpen /><span>{project || 'Open folder…'}</span><ChevronDown />
+      </button>
+      <button className="project-new" title="New project" aria-label="New project" disabled={busy}
+        onClick={actions.newProject}><FolderPlus aria-hidden /></button>
+    </div>
     <button className="find" title="Find a panel (Ctrl+K)" onClick={() => show('panels')}><Search />All panels<kbd>Ctrl K</kbd></button>
     <nav aria-label="Workspace">{Object.entries(groups).map(([group, ids]) => <SidebarGroup key={group} name={group}>
       {ids.map(link)}

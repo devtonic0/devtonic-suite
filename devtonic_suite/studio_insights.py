@@ -60,6 +60,7 @@ class InsightsController:
         self.project = project
         self.mission = Mission(project)
         self._explicit_suite = False
+        self._legacy = None
         self._backlog = None
         self._revision = None
         self._lock = Lock()
@@ -91,6 +92,14 @@ class InsightsController:
             raise ProjectError(_INVALID)
         return self._report()
 
+    def _check_backlog_target(self):
+        if self._explicit_suite:
+            return
+        if self.project.read_mission():
+            raise ProjectError('Project config appeared. Copy your edits before using Reload.')
+        if not self._backlog.document and self.project.read_mission(legacy=True) != self._legacy:
+            raise ProjectError('Legacy project changed. Copy your edits before using Reload.')
+
     def _progress(self, name, args):
         if self.project is None:
             raise ProjectError('Open a project folder first.')
@@ -102,30 +111,38 @@ class InsightsController:
                     self._backlog = None
                     return shared
             backlog = load_progress(self.project)
+            self._legacy = self.project.read_mission(legacy=True) if not args and not backlog.document else None
             self._explicit_suite = bool(args)
         elif name == 'progress.title' and args.keys() == {'title'} and self._revision is not None:
             if self._backlog is None:
                 return {'title': self.mission.title(args['title'])}
             return {'title': Item(args['title']).title}
-        elif name == 'progress.save' and args.keys() == {'revision', 'items'}:
+        elif name == 'progress.save' and args.keys() in ({'revision', 'items'}, {'revision', 'items', 'createShared'}):
             if not isinstance(args['revision'], str) or args['revision'] != self._revision:
                 raise ProjectError('Progress changed. Copy your edits before using Reload.')
+            if 'createShared' in args:
+                if (args['createShared'] is not True or self._backlog is None or self._backlog.document
+                        or self._explicit_suite or self._legacy):
+                    raise ProjectError(_INVALID)
+                self.mission.create_from_tasks(args['items'])
+                return self._progress('progress.load', {})
             if self._backlog is None:
                 shared = self.mission.progress(args)
                 self._revision = shared['revision']
                 return shared
-            if not self._explicit_suite and self.project.read_mission():
-                raise ProjectError('Project config appeared. Copy your edits before using Reload.')
+            self._check_backlog_target()
             rows = args['items']
             if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
                 raise ProjectError('Progress supports a list of up to 1,000 tasks.')
-            backlog = self._backlog.save(self.project, tuple(_item(row) for row in rows))
+            backlog = self._backlog.save(self.project, tuple(_item(row) for row in rows),
+                                         check_source=self._check_backlog_target)
         else:
             raise ProjectError(_INVALID)
         # Failed loads and conflicts never replace the original document.
         self._backlog = backlog
         self._revision = token_hex(16)
         return {'source': PROGRESS_FILE, 'hasSuite': self._explicit_suite,
+                'createShared': not (self._explicit_suite or self._legacy or backlog.document),
                 'revision': self._revision, 'exists': backlog.document is not None, 'maxItems': MAX_ITEMS,
                 'items': [{'title': item.title, 'done': item.done} for item in backlog.items]}
 

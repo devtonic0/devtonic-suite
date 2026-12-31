@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppWindow, FolderOpen, History, RefreshCw, X } from 'lucide-react';
+import { AppWindow, FolderOpen, FolderPlus, History, RefreshCw, ScanSearch, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import './workspaces.css';
 
 export default function Workspaces() {
-  const { state, call, act, pick, visible, writing } = useStudio();
+  const { state, call, act, pick, newProject, scanProject, scanBlocked, visible, writing } = useStudio();
   const { project, workspace, chat, review } = state;
   const [recent, setRecent] = useState(null);
   const [error, setError] = useState('');
@@ -34,7 +34,9 @@ export default function Workspaces() {
           <h2>{project || 'Choose a project'}</h2></div>
         <p>{workspace.slot ? 'Your layout, open file, recent chats and drafts are saved locally. File edits still need Save.' : 'When opening a folder, choose Remember to resume it here next time.'}</p>
         <div className="ws-actions">
+          <button className="tb-btn" disabled={locked} onClick={newProject}><FolderPlus size={14} />New project</button>
           <button className="tb-btn" disabled={locked} onClick={pick}><FolderOpen size={14} />Open folder</button>
+          {project && <button className="tb-btn" disabled={!!scanBlocked} title={scanBlocked} onClick={scanProject}><ScanSearch size={14} />Scan project</button>}
           <button className="tb-btn" disabled={opening} onClick={newWindow}><AppWindow size={14} />{opening ? 'Opening…' : 'New window'}</button>
           {project && <button className="tb-btn" disabled={locked} onClick={() => act('workspace.close')}>Close folder</button>}
         </div>

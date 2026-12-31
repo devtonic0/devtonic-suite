@@ -38,11 +38,13 @@ class AccessControls:
 
         if project_access is not True and kind != 'context':
             return False
-        # Full gates use the command envelope but never saved command consent.
-        require_grant(provider, model, 'terminal' if kind == 'gate' else kind, detail)
+        # Validate one-shot requests without granting or consulting a saved rule.
+        envelope = {'gate': 'terminal', 'remove_progress': 'edit'}.get(kind, kind)
+        require_grant(provider, model, envelope, detail)
         title, label = {
             'read': ('Share project files with this model?', 'Allow reads this turn'),
             'edit': ('Apply this change to disk?', 'Apply this change'),
+            'remove_progress': ('Remove this saved project entry?', 'Remove entry'),
             'terminal': ('Run this command on your computer?', 'Run once'),
             'shell': ('Run this shell command on your computer?', 'Run once'),
             'gate': ('Run full project verification?', 'Run full gate once'),
@@ -51,7 +53,7 @@ class AccessControls:
         }[kind]
 
         def current():
-            if self.writing or kind in ('edit', 'terminal', 'shell', 'gate') and getattr(self, 'code_dirty', False):
+            if self.writing or envelope in ('edit', 'terminal', 'shell') and getattr(self, 'code_dirty', False):
                 raise ProjectError('Save your open edits before running a command or making a change.')
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
             return not self.closed and (not studio or (studio.project is project and self.switching is None
@@ -62,7 +64,7 @@ class AccessControls:
                 return False
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
             scope = project, provider, model, kind, detail
-            once = project_access is not True or kind == 'gate'
+            once = project_access is not True or kind in ('gate', 'remove_progress')
             if once:
                 self.permissions.check_once(project)
             else:

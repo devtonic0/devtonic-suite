@@ -355,14 +355,14 @@ class Workspace:
                 if ((not self.phone_turn or self.phone_work) and self.project_access and self.approve and self.project
                         and self.project.root == root):
                     launch = partial(self.launch_chain, self.plan) if self.launch_chain and not self.phone_turn else None
-                    # Only a local turn or explicitly desktop-launched custom worker can
-                    # request a shell. This is not a model, bridge or phone argument.
+                    # Only foreground desktop work gets tracker tools. A custom worker
+                    # can also request a shell if it was explicitly launched locally.
+                    local = not self.phone_turn and not self.phone_work and not self.gated_worker
                     foreground = self.worker_check is None and self.worker_preflight is None
-                    commands = (not self.phone_turn and not self.phone_work and not self.gated_worker
-                                and (foreground or self.worker_commands is True))
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
                                    launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id,
-                                   desktop_commands=commands)
+                                   desktop_commands=local and (foreground or self.worker_commands is True),
+                                   progress=local and foreground)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 session.configure(options, self.plan)
             # Recheck the worker after potentially slow route and session setup.

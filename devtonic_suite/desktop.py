@@ -12,7 +12,7 @@ from threading import Thread
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from . import project_env, sheets
+from . import project_create, project_env, sheets
 from .access_controls import AccessControls, valid_request as access_request
 from .browser import Browser
 from .desktop_actions import open_action, valid_action
@@ -27,7 +27,7 @@ from .updates import Updater
 from .window_chrome import WindowChrome, create_app
 
 
-_SWITCH = ('workspace.open', 'workspace.close', 'project.pick')
+_SWITCH = ('workspace.open', 'workspace.close', 'project.pick', 'project.create')
 # Explicit allowlist: never ignore an unknown request, project mutation,
 # foreground turn, worker launch or linked-phone action during a native grant.
 _PASSIVE_VIEWS = ('workspace.view', 'workspace.recent', 'files.list', 'files.search', 'git.status', 'git.diff', 'git.review',
@@ -104,6 +104,8 @@ class Worker:
                     studio.check_epoch(request.epoch)
                     if request.name == 'project.pick':
                         studio.pick(path)
+                    elif request.name == 'project.create':
+                        reply['data'] = studio.create_project(path, request.args)
                     elif request.name == 'workspace.new':
                         self.background(request, self.launch_window, studio.window_key())
                         continue
@@ -160,6 +162,8 @@ class Worker:
 
 
 class Desktop(AccessControls):
+    _creation_guard = None
+
     def __init__(self, root, *, project=None, updates=None, lease=None):
         import wx
         import wx.html2 as html
@@ -288,6 +292,7 @@ class Desktop(AccessControls):
         self.send('receiveStudio', reply)
         if 'id' in reply and reply['id'] == getattr(self, 'switching', None):
             self.switching = None
+            self._creation_guard = None
             self.view.Enable(True)
 
     def confirm(self, text):
@@ -537,6 +542,12 @@ class Desktop(AccessControls):
         if name == 'ui.guard':
             if (args.keys() in ({'dirty', 'writing'}, {'dirty', 'writing', 'codeDirty'})
                     and all(type(x) is bool for x in args.values())):
+                # A guard notification can represent another dirty tab even if
+                # the aggregate flags match. A later clear cannot renew consent.
+                if self._creation_guard is not None and not self._creation_guard.cancel():
+                    # The worker committed the switch; its GUI reply is still in flight.
+                    self.reply(id=request.id, error='The workspace changed. Please try again.')
+                    return
                 self.dirty, self.writing = args['dirty'], args['writing']
                 self.code_dirty = args.get('codeDirty', self.dirty)
             self.reply(id=request.id)
@@ -585,7 +596,7 @@ class Desktop(AccessControls):
                 finally:
                     self.modal = False
         path = None
-        if name in ('project.pick', 'ui.confirm'):
+        if name in ('project.pick', 'project.create', 'ui.confirm'):
             self.modal = True
             try:
                 if name == 'ui.confirm':
@@ -593,20 +604,40 @@ class Desktop(AccessControls):
                     self.reply(id=request.id, data=isinstance(text, str) and 0 < len(text) <= 2048
                                and self.confirm(text))
                     return
-                if args or self.writing or self.pending:
-                    self.reply(id=request.id, error='Finish the current action before changing folders.')
-                    return
-                if self.dirty and not self.confirm('Discard unsaved changes and drafts and switch projects?'):
+                creating = name == 'project.create'
+                if creating and not args:
+                    raise ProjectError('Enter a single, non-private folder name without path separators.')
+                if (args and not creating) or self.writing or self.pending or (creating and not self._idle()):
+                    raise ProjectError('Finish the current action before changing folders.')
+                if creating:
+                    self._creation_guard = project_create.SwitchGuard()
+                dirty = self.dirty or (creating and self.code_dirty)
+                if dirty and not self.confirm('Discard unsaved changes and drafts and switch projects?'):
                     self.reply(id=request.id, data=False)
                     return
                 wx = self.wx
-                with wx.DirDialog(self.frame, 'Open project folder', style=wx.DD_DIR_MUST_EXIST) as picker:
+                title = f'Choose a parent folder to create “{args["name"]}”' if creating else 'Open project folder'
+                with wx.DirDialog(self.frame, title, style=wx.DD_DIR_MUST_EXIST) as picker:
                     if picker.ShowModal() != wx.ID_OK:
                         self.reply(id=request.id, data=False)
                         return
                     path = Path(picker.GetPath())
+                if creating:
+                    # A modal picker runs a nested event loop. Recheck writes,
+                    # drafts and the workspace before handing off the selection.
+                    if (request.epoch != self.state['epoch'] or self.pending or not self._idle()
+                            or self.closed or self.restarting or self.switching is not None
+                            or not dirty and (self.dirty or self.code_dirty)):
+                        raise ProjectError('The workspace changed. Please try again.')
+                    self._creation_guard.check()
+                    path = project_create.select(path, args['name'], guard=self._creation_guard)
+            except Exception as error:
+                self.reply(id=request.id, error=public_error(error))
+                return
             finally:
                 self.modal = False
+                if not isinstance(path, project_create.Destination):
+                    self._creation_guard = None
         if name in _SWITCH:
             # Keep the old workspace read-only until this exact request either
             # fails or publishes its replacement. Catalog locks can take time.

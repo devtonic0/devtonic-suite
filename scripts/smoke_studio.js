@@ -205,10 +205,15 @@
     await wait('Tab completes and diagnostics clear', () => q('.cm-content')?.textContent.endsWith('value = greeting_label')
       && !q('.code-problems') && !q('.cm-lint-marker-error') && q('.code-path [aria-label="Save"]:enabled'));
     q('.code-path [aria-label="Save"]').click();
-    await wait('save prediction', () => q('.code-path [aria-label="Save"]:disabled') && q('.code-position:enabled'));
-    q('.ft-item[data-path="hello.py"]').click();
-    // CodeMirror attaches its DOM before React commits the file toolbar on WKWebView.
-    await wait('CodeMirror', () => q('.cm-editor')?.textContent.includes('greeting')
+    // Save disables immediately, but the tree stays locked until the native reply.
+    const nextFile = () => q('.ft-item[data-path="hello.py"]:enabled');
+    await wait('save prediction', () => q('.code-status [role="status"]')?.textContent === 'Saved'
+      && q('.code-path [aria-label="Save"]:disabled') && nextFile());
+    nextFile().click();
+    // Both fixtures contain “greeting”. Wait for the new document and React toolbar.
+    const greetingFile = () => q('.cm-content[aria-label="hello.py"]');
+    await wait('CodeMirror', () => greetingFile()?.textContent.includes('greeting')
+      && q('.code-crumbs [data-crumb="hello.py"][aria-current="page"]')
       && q('.code-line-wrap:enabled') && q('.code-position:enabled') && q('.code-recent-toggle:enabled'));
     q('.code-line-wrap').click();
     await wait('line wrapping', () => q('.cm-content.cm-lineWrapping'));
@@ -218,7 +223,7 @@
     q('.code-goto [type="submit"]').click();
     await wait('cursor position', () => q('.code-position')?.textContent.includes('Col 4'));
     q('.code-recent-toggle').click();
-    await wait('recent files', () => q('.code-recents[open] [data-path="hello.py"]'));
+    await wait('recent files', () => q('.code-recents[open] [data-path="hello.py"][aria-current="true"]'));
     q('[aria-label="Close recent files"]').click();
     q('[title="Maximize pane"]').click();
     await wait('maximize', () => q('.dock-mbox-show [title="Restore pane"]'));
@@ -267,7 +272,7 @@
     q('.project-ref').click();
     await wait('linked code reference', () => q('.code-position')?.textContent.includes('Col 1'));
     panel('code');
-    await wait('preserved buffer', () => q('.cm-editor')?.offsetWidth && q('.cm-editor').textContent.includes('greeting'));
+    await wait('preserved buffer', () => greetingFile()?.offsetWidth && greetingFile().textContent.includes('greeting'));
     panel('progress');
     await wait('progress', () => q('.todo-add input') && q('.prog-file').textContent.includes('devtonic.config.json'));
     input(q('.todo-add input'), 'Check the installed build');
@@ -443,7 +448,7 @@
     panel('secrets');
     await wait('masked entry handoff', () => q('.dock-tab-active') && q('[data-panel="secrets"][aria-pressed="true"]'));
     panel('code');
-    await wait('return to saved file', () => q('.code-position')?.offsetWidth);
+    await wait('return to saved file', () => greetingFile()?.offsetWidth && q('.code-position')?.offsetWidth);
     const switchTo = index => {
       const menu = q('.session-select');
       menu.selectedIndex = index;
@@ -469,7 +474,7 @@
       q('.composer .send-btn').click();
       await wait(result, () => q('.chat-scroll').textContent.includes(result) && q('.session-select:enabled'));
     }
-    await wait('reload automatic change', () => q('.cm-content')?.textContent.includes('Welcome'));
+    await wait('reload automatic change', () => greetingFile()?.textContent.includes('Welcome'));
     switchTo(0);
     await wait('original chat only', () => access()?.getAttribute('aria-pressed') === 'false'
       && q('.chat-scroll').textContent.includes('Cobalt.') && !q('.chat-scroll').textContent.includes('Greeting updated.'));

@@ -89,7 +89,7 @@ class WorkerGateTests(unittest.TestCase):
         self.report(ws.worker_stage_id)
         return 'Ready for verification.'
 
-    def execute(self, *, stage=None):
+    def execute(self, *, stage=None, approve=None):
         def stop_wait(_):
             # A regression must not leave a CI test waiting on a 24-hour gate.
             row = self.store.rows()[0]
@@ -99,7 +99,7 @@ class WorkerGateTests(unittest.TestCase):
                 sleep(.01)
         with patch.object(worker_runner, '_stage', side_effect=stage or self.stage), \
                 patch.object(worker_runner, 'sleep', side_effect=stop_wait):
-            worker_runner.execute(self.store, self.run_id, None, self.decision,
+            worker_runner.execute(self.store, self.run_id, None, approve or self.decision,
                                   route=['custom', 'demo'], workspace=Mock)
         return self.store.rows()[0]
 
@@ -110,6 +110,91 @@ class WorkerGateTests(unittest.TestCase):
         self.assertEqual(self.checks, [['scripts/gate.sh', '--repair', k] for k in self.calls])
         self.assertEqual(len(row['results']), 2)
         self.assertEqual(len(list(self.status.glob('*.gate'))), 2)
+
+    def test_disposable_gate_needs_a_status_folder_before_spending_a_worker_turn(self):
+        (self.root / '.devnet').mkdir()
+        self.status.rmdir()
+        row = self.execute()
+        self.assertEqual((row['status'], self.calls, self.checks), ('failed', [], []))
+        self.assertIn('docs/chain/status', row['detail'])
+        self.assertFalse(self.status.exists())
+        with self.assertRaisesRegex(ProjectError, 'docs/chain/status'):
+            worker_gate.run_gate(self.project, self.decision, Event())
+        self.assertFalse(self.checks)
+
+    def test_disposable_gate_rechecks_status_after_next_output_approval(self):
+        (self.root / '.devnet').mkdir()
+        decisions = []
+
+        def approve(kind, summary, detail):
+            if '--next' in summary:
+                decisions.append(kind)
+                if kind == 'output':
+                    self.status.rmdir()
+            return self.decision(kind, summary, detail)
+
+        row = self.execute(approve=approve)
+        self.assertEqual(decisions, ['terminal', 'output'])
+        self.assertFalse(self.status.exists())
+        self.assertEqual((row['status'], self.calls, self.checks, row['results']), ('failed', [], [], []))
+        self.assertIn('docs/chain/status', row['detail'])
+
+    def test_disposable_gate_rechecks_status_on_later_next_command_approval(self):
+        # The first in-place gate leaves local state, so the next gate needs a copy.
+        self.gate.write_text(_GATE + 'mkdir .devnet\n')
+        moved = self.status.with_name('moved')
+
+        def approve(kind, summary, detail):
+            if kind == 'terminal' and '--next' in summary and self.checks:
+                self.status.rename(moved)
+                self.status.symlink_to(moved, target_is_directory=True)
+            return self.decision(kind, summary, detail)
+
+        row = self.execute(approve=approve)
+        self.assertTrue(self.status.is_symlink())
+        self.assertEqual((row['status'], self.calls, len(row['results'])), ('failed', ['01-baseline'], 1))
+        self.assertEqual(self.checks, [['scripts/gate.sh', '--repair', '01-baseline']])
+        self.assertIn('docs/chain/status', row['detail'])
+        self.assertFalse((moved / 'repair-02-second.md').exists())
+
+    def change_during_session_setup(self, change, *, steps=None):
+        session = Mock()
+        session.configure.side_effect = lambda *_: change()
+        session.ask.return_value = 'STATUS: BLOCKED\nAlready billed.'
+        studio = Mock(StudioSession=Mock(return_value=session))
+
+        def inline(*, target, args, **kwargs):
+            return Mock(start=lambda: target(*args))
+
+        with (patch.dict(sys.modules, {'devtonic_suite.studio_agent': studio}),
+              patch('devtonic_suite.connections.runtime_provider', return_value='custom'),
+              patch('devtonic_suite.workspace.Thread', side_effect=inline)):
+            worker_runner.execute(self.store, self.run_id, steps, self.decision, route=['custom', 'demo'])
+        session.configure.assert_called_once()
+        session.ask.assert_not_called()
+        row, = self.store.rows()
+        self.assertEqual((self.checks, row['results']), ([], []))
+        return row
+
+    def test_saved_queue_rechecks_status_after_session_setup_before_the_first_model_request(self):
+        (self.root / '.devnet').mkdir()
+        row = self.change_during_session_setup(self.status.rmdir)
+        self.assertFalse(self.status.exists())
+        self.assertEqual(row['status'], 'failed')
+        self.assertIn('docs/chain/status', row['detail'])
+
+    def test_saved_queue_rechecks_selector_after_session_setup(self):
+        row = self.change_during_session_setup(lambda: self.selector.write_text('// changed\n'))
+        self.assertEqual(row['status'], 'failed')
+        self.assertIn('queue changed', row['detail'])
+
+    def test_saved_queue_rechecks_stop_after_session_setup(self):
+        row = self.change_during_session_setup(lambda: self.store.control(self.run_id, 'stop'))
+        self.assertEqual(row['status'], 'stopped')
+
+    def test_custom_worker_rechecks_stop_after_session_setup(self):
+        row = self.change_during_session_setup(lambda: self.store.control(self.run_id, 'stop'), steps=['Check'])
+        self.assertEqual(row['status'], 'stopped')
 
     def test_already_ready_handoff_needs_no_duplicate_model_turn(self):
         self.report('01-baseline')
@@ -486,6 +571,26 @@ class WorkerGateTests(unittest.TestCase):
         self.assertIn('PASS  diagnostic', result['output'])
         self.assertEqual(self.checks, [['scripts/gate.sh']])
         self.assertFalse(list(self.status.glob('*.gate')))
+
+    def test_real_diagnostic_over_the_sharing_limit_fails_before_output_approval(self):
+        limit = project_command._OUTPUT
+        approve = Mock(return_value=True)
+        tools = ProjectTools(self.project, approve, Event(), gated=True, stage_id='01-baseline')
+        self.gate.write_text(f"printf '%0{limit}d' 1\n")
+        result = tools.call('terminal', {'command': 'bash scripts/gate.sh'})
+        self.assertTrue(result['ok'], result.get('error'))
+        self.assertEqual(len(result['output']), limit)
+        self.assertEqual([call.args[0] for call in approve.call_args_list], ['read', 'gate', 'output'])
+        approve.reset_mock()
+        self.gate.write_text(f"printf '%0{limit + 1}d' 1\n")
+        result = tools.call('terminal', {'command': 'bash scripts/gate.sh'})
+        self.assertFalse(result['ok'])
+        self.assertNotIn('output', result)
+        self.assertNotIn('exit_code', result)
+        self.assertEqual([call.args[0] for call in approve.call_args_list], ['gate'])
+        self.assertIn('32 KiB', result['error'])
+        with self.assertRaisesRegex(ProjectError, '32 KiB'):
+            worker_gate.run_gate(self.project, self.decision, Event())
 
     def test_worker_report_view_allows_only_the_exact_assigned_exception(self):
         path = 'docs/chain/status/repair-02-wallet.md'

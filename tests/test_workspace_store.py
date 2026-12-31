@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from devtonic_suite import home, workspace_store
-from devtonic_suite.project import Project, ProjectError
+from devtonic_suite.project import Project, ProjectError, valid_root
 from devtonic_suite.studio import Studio
 
 
@@ -320,6 +320,28 @@ class WorkspaceStoreTests(unittest.TestCase):
             self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
             for file in self.folder.iterdir():
                 self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+
+    def test_package_like_public_roots_keep_the_catalog_and_saved_windows_usable(self):
+        store = self.store()
+        store.open(self.project)
+        store.save(self.snapshot)
+        first = store.window_key()
+        store.close()
+        for prefix in ('pypi-', 'npm_'):
+            with self.subTest(prefix=prefix):
+                name = prefix + 'a' * 16
+                self.assertTrue(valid_root(self.user / name, self.user))
+                project = self.make_project(name)
+                store.open(project)
+                store.save(self.snapshot)
+                store.close()
+                restarted = self.store()
+                row = restarted.recent()[0]
+                self.assertEqual(row['name'], name)
+                self.assertEqual(restarted.open(restarted.resolve(row['id'])), self.snapshot)
+                restarted.close()
+                self.assertEqual(restarted.open(restarted.resolve(first)), self.snapshot)
+                restarted.close()
 
     def test_profiles_do_not_share_snapshots_or_open_handles(self):
         default = self.store()

@@ -325,6 +325,29 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(decide('edit', 'edit?', 'diff'))  # Broken pipe does not imply approval.
             self.assertEqual([json.loads(s)[0] for s in output.getvalue().splitlines()], ['terminal', 'edit'])
 
+    def test_one_failed_desktop_decision_cannot_disconnect_subsequent_approvals(self):
+        from devtonic_suite import worker_chains
+        # A dirty editor, followed by a failed prompt, then fresh decisions.
+        approve = Mock(side_effect=[ProjectError('Save first.'), RuntimeError('private-marker'), True, False])
+        chains = worker_chains.Chains(self.user, Mock(), approve)
+        chains.bind(self.project)
+        store = chains.store
+        run = self.create(store)
+        requests = ['edit', 'terminal', 'gate', 'edit']
+        child = Mock()
+        child.stdin = Mock()
+        child.stdin.__enter__ = Mock()
+        child.stdin.__exit__ = Mock()
+        child.stdout = BytesIO(b''.join(json.dumps([kind, 'review', 'fixture']).encode() + b'\n'
+                                        for kind in requests))
+        with patch('subprocess.Popen', return_value=child), patch.object(worker_chains, 'Thread') as thread:
+            chains.spawn(store, run, 'custom', 'demo', None, revision=home.revision())
+            thread.call_args.kwargs['target']()
+        replies = [c.args[0] for c in child.stdin.write.call_args_list[1:]]
+        self.assertEqual(replies, [b'no\n', b'no\n', b'yes\n', b'no\n'])
+        self.assertEqual([c.args[4] for c in approve.call_args_list], requests)
+        child.wait.assert_called_once()
+
     def test_approval_destination_is_not_loaded_from_a_mutable_journal(self):
         from devtonic_suite.worker_runner import execute
         store = self.journal()

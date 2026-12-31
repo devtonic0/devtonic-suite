@@ -192,8 +192,14 @@ class Chains:
                         # Only the host knows this is a reviewed queue launch.
                         # The child also pins its selector throughout the run.
                         options = {'queue': True} if steps is None and kind == 'terminal' else {}
-                        allowed = self.store is store and self.approve(
-                            store.project, 'Worker ' + run[:8], provider, model, kind, summary, detail, **options)
+                        try:
+                            allowed = self.store is store and self.approve(
+                                store.project, 'Worker ' + run[:8], provider, model, kind, summary, detail, **options)
+                        except Exception:
+                            # An unavailable sheet or dirty editor denies this
+                            # request, not the next independent decision. Broken
+                            # framing or I/O still closes the channel below.
+                            allowed = False
                         child.stdin.write(b'yes\n' if allowed is True and self.store is store else b'no\n')
                         child.stdin.flush()
             except Exception:

@@ -43,6 +43,20 @@ def _needs_copy(project):
         return _stat(folder, 'devnet.sh') is not None
 
 
+def check_gate_workspace(project):
+    isolated = _needs_copy(project)
+    if isolated:
+        # The disposable gate needs a real directory to lock and publish
+        # into. No worker has permission to create missing parent folders.
+        try:
+            with project._folder(_QUEUE_STATUS):
+                pass
+        except ProjectError:
+            raise ProjectError('Full verification needs an accessible, non-linked docs/chain/status folder. '
+                               'Check the project setup before starting the saved queue.') from None
+    return isolated
+
+
 def _gate_inputs(project, target, scripts):
     inputs = []
     for source in scripts:
@@ -220,7 +234,7 @@ def run_gate(project, approve, stopped, *, stage=None, stamp=None, prior=(), ver
     args = [GATE, '--repair', stage] if stage else [GATE]
     argv = commands._argv(project, 'bash', args, None)
     version = commands._versions(argv, 'bash')
-    isolated = _needs_copy(project)
+    isolated = check_gate_workspace(project)
     if stage or isolated:
         scripts.append(project.read(commands.QUEUE_SCRIPT))
 
@@ -279,7 +293,7 @@ def run_gate(project, approve, stopped, *, stage=None, stamp=None, prior=(), ver
     if stage:
         return code, ''  # Repair output (including the next assignment) stays off the model and journal.
     if len(raw) > commands._OUTPUT:
-        return code, 'Diagnostic output exceeded 32 KiB and was withheld.'
+        raise ProjectError('Diagnostic output exceeded 32 KiB and was withheld.')
     try:
         return code, raw.decode('utf-8')
     except UnicodeError:

@@ -58,6 +58,25 @@ class TurnPlanTests(unittest.TestCase):
             self.assertNotIn('private', repr(plan.rows))
             self.assertFalse(TurnPlan().rows)
 
+    def test_chat_only_checklist_never_mutates_on_rejected_or_repeated_ids(self):
+        plan = TurnPlan()
+        todo = Mock(return_value=json.dumps({'todos': [item('a')]}))
+        args = json.dumps({'todos': [item('a')]})
+        with patch.dict(sys.modules, {
+            'tools.todo_tool': NS(todo_tool=todo, TodoStore=list),
+            'agent.redact': NS(redact_sensitive_text=lambda text, **kwargs: text),
+        }):
+            calls = [NS(id='denied', function=NS(name='terminal', arguments='{}'))]
+            calls.extend(NS(id=ident, function=NS(name='todo_list', arguments=args))
+                         for ident in ('denied', '', None, 'x' * 257, 'fresh', 'fresh'))
+            messages = []
+            plan.execute(NS(tool_calls=calls), messages, 'fixture')
+            self.assertEqual([m['tool_call_id'] for m in messages], [c.id for c in calls])
+            self.assertEqual(['error' in json.loads(m['content']) for m in messages],
+                             [True, True, True, True, True, False, True])
+            todo.assert_called_once()
+            self.assertEqual(plan.rows, [item('a')])
+
     def test_forced_agent_redaction_rejects_private_fields_before_write_and_publication(self):
         marker = 'npm_' + 'x' * 24
 

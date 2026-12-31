@@ -40,10 +40,11 @@ def assignment(text, label):
 
 
 class QueueCursor:
-    def __init__(self, read, *, approve=None, repair=None):
+    def __init__(self, read, *, approve=None, repair=None, before_turn=None):
         self.read = read
         self.approve = approve
         self._repair = repair
+        self.before_turn = before_turn
         self.index, self.labels = self._listing()
         self.remaining = self.labels[self.index:]
         self.pending = self.waiting
@@ -86,7 +87,7 @@ class QueueCursor:
 def project_queue(project, approve, check, *, progress=lambda phase: None):
     """Pin the selector and use the same command, output and privacy gates as Chat."""
     from agent.redact import redact_sensitive_text
-    from .worker_gate import GATE, _progress, run_gate, supported
+    from .worker_gate import GATE, _progress, check_gate_workspace, run_gate, supported
 
     class Cancellation(Event):
         next_poll = 0
@@ -145,6 +146,9 @@ def project_queue(project, approve, check, *, progress=lambda phase: None):
         text = result['output']
         if redact_sensitive_text(text, force=True, redact_url_credentials=True) != text:
             raise ProjectError('Queue output withheld because it may contain private information.')
+        # Earlier stages and either selector approval can outlast the initial workspace check.
+        if gate and flag == '--next':
+            check_gate_workspace(project)
         return text
 
     def repair(stage, prior):
@@ -169,4 +173,13 @@ def project_queue(project, approve, check, *, progress=lambda phase: None):
         verify()
         return True
 
-    return QueueCursor(read, approve=permission, repair=repair if gate else None)
+    def before_turn():
+        # Session setup can outlast the selector checks. Never rerun project scripts here.
+        verify()
+        if gate:
+            check_gate_workspace(project)
+
+    cursor = QueueCursor(read, approve=permission, repair=repair if gate else None, before_turn=before_turn)
+    if gate and not cursor.waiting:
+        check_gate_workspace(project)
+    return cursor

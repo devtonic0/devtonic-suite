@@ -16,11 +16,29 @@ import unittest
 from unittest.mock import Mock, patch
 
 from devtonic_suite import project_command
-from devtonic_suite.project import Project
+from devtonic_suite.project import Project, ProjectError
 from devtonic_suite.project_tools import ProjectTools
 
 
 _NPM = os.name == 'posix' and all(shutil.which(tool, path=project_command._PATH) for tool in ('npm', 'node'))
+
+
+class QueueCheckPolicyTests(unittest.TestCase):
+    def test_only_admitted_focused_checks_support_status_without_output(self):
+        supported = ('cargo test', 'cargo check --quiet', 'cargo build --manifest-path api/Cargo.toml',
+                     'npm test', 'npm run test:unit', 'npm run lint', 'npm run build', 'npm run typecheck',
+                     'pytest -q', 'python -m unittest', 'python3 -m unittest discover -s tests -v',
+                     'node --test', 'node --test tests/one.mjs', 'node --check scripts/chain/queue.mjs',
+                     'node gui/test.js', 'bash scripts/setup-vendor.sh --check')
+        excluded = ('npm ci', 'git status', 'git diff --check', 'git restore -- src/file.txt',
+                    'node scripts/chain/queue.mjs --list', 'node scripts/chain/queue.mjs --next',
+                    'node scripts/chain/queue.mjs --ready 01-baseline', 'node --test scripts/chain/queue.mjs',
+                    'node --check ../other.js', 'node gui/test.js --extra', 'cargo test -- --list',
+                    'npm test; ls', 'python -m pip', 'bash scripts/gate.sh --check', None, ['npm', 'test'])
+        with patch.object(project_command, '_argv', side_effect=AssertionError):
+            for command in (*supported, *excluded):
+                with self.subTest(command=command):
+                    self.assertIs(project_command.queue_check_supported(command), command in supported)
 
 
 @unittest.skipUnless(os.name == 'posix' and (sys.platform == 'darwin' or hasattr(os, 'waitid')
@@ -605,6 +623,58 @@ class TestFixture(unittest.TestCase):
             self.assertIn('error', result)
             self.assertEqual(self.kinds, ['terminal'])
             self.assertNotIn('never-show', str((self.requests, result)))
+
+    def queue_check(self, command='python -m unittest'):
+        return project_command.run(self.tools.project, command, self.tools._ask, self.stopped,
+                                   consent_read=self.tools._consent, queue_check=True)
+
+    @unittest.skipUnless(shutil.which('node', path=project_command._PATH), 'needs system Node')
+    def test_noisy_queue_check_waits_for_one_real_exit_and_never_returns_a_prefix(self):
+        script = self.root / 'gui/test.js'
+        script.parent.mkdir()
+        marker = self.root / 'finished'
+        for size, code in ((32 * 1024, 0), (32 * 1024 + 1, 0), (1024 * 1024, 23), (1024 * 1024 + 1, 0)):
+            with self.subTest(size=size), patch('subprocess.Popen', wraps=subprocess.Popen) as start:
+                marker.unlink(missing_ok=True)
+                script.write_text(f"process.stdout.write('x'.repeat({size}), () => {{\n"
+                                  "  require('node:fs').appendFileSync('finished', 'once');\n"
+                                  f"  process.exitCode = {code};\n}});\n")
+                if size > 1024 * 1024:
+                    with self.assertRaisesRegex(ProjectError, 'withheld.*1 MiB'):
+                        self.queue_check('node gui/test.js')
+                else:
+                    result = self.queue_check('node gui/test.js')
+                    self.assertEqual(marker.read_text(), 'once')
+                    self.assertEqual(result, (code, 'x' * size if size <= 32 * 1024 else None))
+                start.assert_called_once()
+        self.assertEqual(self.kinds, ['read'] + ['terminal'] * 4)
+
+    def test_queue_only_withholds_complete_noisy_or_malformed_unittest_output(self):
+        for expression in ("b'x' * 200000", "b'never-share\\xff'"):
+            with self.subTest(expression=expression):
+                self.write_case(f"import sys\nsys.stderr.buffer.write({expression})\nsys.stderr.flush()\n"
+                                "self.fail('expected fixture failure')\n")
+                self.assertIn('withheld', self.run_command()['error'])
+                self.assertEqual(self.queue_check(), (1, None))
+        self.assertEqual(self.kinds, ['terminal'] * 4)
+
+    def test_queue_check_still_honors_stop_and_timeout_after_noisy_eof(self):
+        self.write_case("from pathlib import Path\nimport os, time\nprint('x' * 200000, flush=True)\n"
+                        "os.close(1)\nos.close(2)\nPath('written').touch()\ntime.sleep(10)\n")
+        written = self.root / 'written'
+        with patch.object(self.stopped, 'is_set', side_effect=written.exists):
+            with self.assertRaisesRegex(ProjectError, 'stopped'):
+                self.queue_check()
+        written.unlink()
+
+        def clock():  # Expire the deadline only once the real child has closed the pipe.
+            return time.monotonic() + (project_command.TIMEOUT if written.exists() else 0)
+
+        with patch.object(project_command, 'monotonic', side_effect=clock):
+            with self.assertRaisesRegex(ProjectError, 'timed out'):
+                self.queue_check()
+        self.assertTrue(written.exists())
+        self.assertEqual(self.kinds, ['terminal', 'terminal'])
 
     def test_nonzero_exit_still_offers_checked_diagnostics(self):
         self.script.write_text("import sys\nprint('fixture failure', file=sys.stderr, flush=True)\n"

@@ -1,4 +1,5 @@
 """Worker checklists from the embedded turn executor. Disposable journals and tool fixtures only."""
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -33,8 +34,12 @@ def todo_tool(*, store, todos=None, merge=False):
     return json.dumps({'todos': list(store.values()), 'diagnostics': 'Not for the report'})
 
 
+_call_ids = count()
+
+
 def call(plan, **args):
-    tool = NS(id='call', function=NS(name='todo_list', arguments=json.dumps(args)))
+    # Each scripted update is a new tool call, even when it merges the same task IDs.
+    tool = NS(id=str(next(_call_ids)), function=NS(name='todo_list', arguments=json.dumps(args)))
     plan.execute(NS(tool_calls=[tool]), [], 'fixture')
 
 
@@ -141,6 +146,27 @@ class WorkerTaskTests(unittest.TestCase):
         self.assertNotIn('todo_list', self.prompts[1][1]['instructions'])
         self.assertFalse(wants_plan('never', self.prompts[1][0]))
 
+    def test_gated_budget_guidance_requires_an_assigned_report_but_keeps_the_config_cap(self):
+        for stage, assigned in (('01-baseline', True), ('01-auth', False), ('02-wallet', True),
+                                ('01-pypi-distribution-check', False)):
+            with self.subTest(stage=stage):
+                ws = Workspace()
+                ws.gated_worker, ws.worker_stage_id = True, stage
+                ws.send = Mock()
+                ws.receive = Mock(return_value=('answer', 'STATUS: DONE\nChecked'))
+                config = Mock()
+                config.runtime.return_value = {'instructions': 'Local guidance.', 'agent.max_turns': 7}
+                row = dict(provider='custom', model='demo', results=[])
+                worker_runner._stage(Mock(project=self.project), 'fixture', row, 'Worker', config, Mock(), ws)
+                text = ws.options['instructions']
+                for shared in ('Local guidance.', stage, 'STATUS: BLOCKED', 'todo_list', '7 model rounds',
+                               'before the last round', '--quiet', 'bash scripts/gate.sh', 'Do not run --repair'):
+                    self.assertIn(shared, text)
+                self.assertEqual(ws.options['agent.max_turns'], 7)
+                for warning in ('separate stage budget', 'discovery_calls_remaining', 'action_calls_remaining',
+                                'model_rounds_remaining'):
+                    self.assertEqual(warning in text, assigned, warning)
+
     def test_failure_and_stop_keep_the_last_public_snapshot_without_granting_stage_credit(self):
         def fail(plan):
             call(plan, todos=[task('Before failure')])
@@ -163,6 +189,27 @@ class WorkerTaskTests(unittest.TestCase):
                 self.assertEqual((row['status'], row['results']), (state, []))
                 self.assertEqual(row.get('tasks'), [dict(rows=[task(text)], total=1, done=0, live=False)])
                 self.assertNotRegex(str(row), 'Not saved|Unconfirmed|password|masked-marker|Read only|Late update')
+
+    def test_last_model_round_spent_on_tools_requires_a_new_handoff_not_a_summary(self):
+        def stage(plan):
+            plan.round_limit = 4
+            plan.execute(NS(tool_calls=[]), [], 'fixture', api_call_count=4)
+            yield 'error', 'STATUS: DONE\nDo not use an incomplete summary'
+
+        row = self.run_stages(stage)
+        self.assertEqual((row['status'], row['results']), ('failed', []))
+        self.assertIn('Max turns per message', row['detail'])
+        self.assertNotIn('incomplete summary', str(row))
+
+    def test_missing_final_response_preserves_safe_tool_errors_not_the_provider_error(self):
+        def stage(plan):
+            call(plan, todos=[task('masked-marker')])
+            yield 'error', 'private-provider-marker'
+
+        row = self.run_stages(stage)
+        self.assertEqual((row['status'], row['results']), ('failed', []))
+        self.assertIn('Update checklist', row['detail'])
+        self.assertNotRegex(str(row), 'private-provider-marker|masked-marker')
 
     def test_stop_between_progress_and_final_checklist_write_preserves_live_snapshot(self):
         def stage(plan):

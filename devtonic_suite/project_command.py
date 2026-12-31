@@ -27,13 +27,14 @@ from .studio_git import _GitView, _metadata, _objects, _scratch, _stat
 TIMEOUT = 120
 _WINDOWS = sys.platform == 'win32'
 _OUTPUT = 32 * 1024
+_QUEUE_CHECK_LIMIT = 1024 * 1024
 _PATH = ('/opt/homebrew/bin:' if sys.platform == 'darwin' else '') + '/usr/local/bin:/usr/bin:/bin'
 _INVALID = 'Choose a supported developer command. No shell, chaining or redirects.'
 _RESTORE = 'git restore -- '
 _INDEX_LIMIT = 4 * 1024 * 1024  # Same bounded local index as the Git panel.
 _INDEX_ERROR = 'Restore requires one unchanged regular file at the exact path in the Git index.'
 _DIRECTORY = 'Cannot verify the project directory for this command.'
-_WITHHELD = 'Command ran. Output withheld: not safe, complete plain text within 32 KiB.'
+_WITHHELD = 'Command ran. Output withheld: incomplete or not safe plain text.'
 _NPM = {'test', 'run test', 'run test:unit', 'run build', 'run check', 'run lint', 'run typecheck', 'ci'}
 # Even --check prints added lines, including lines from protected files.
 _GIT_INSPECTIONS = {'status', 'status --short', 'status -sb', 'status --porcelain',
@@ -191,6 +192,17 @@ def _arguments(command):
     return name, args, source
 
 
+def queue_check_supported(command):
+    """Classify focused checks without resolving tools, reading files or granting access."""
+    try:
+        name, args, _ = _arguments(command)
+    except ProjectError:
+        return False
+    return (name in ('cargo', 'python3') or (name == 'npm' and command != 'npm ci')
+            or (name == 'node' and args[0] in ('--test', '--check', 'gui/test.js'))
+            or command == _VENDOR_CHECK)
+
+
 def _argv(project, name, args, pin):
     # Ordinary desktop launches need not inherit a usable PATH. Never search
     # the project, a shell's aliases, the Agent's environment or Suite's Python.
@@ -276,6 +288,11 @@ def _delay(stopped, deadline):
     return min(remaining, 0.05)
 
 
+def _overflow(limit):
+    size = '1 MiB' if limit == _QUEUE_CHECK_LIMIT else '32 KiB'
+    return ProjectError(f'Output withheld: the command exceeded the {size} capture limit.')
+
+
 def _collect(process, stopped, *, timeout=None, limit=_OUTPUT):
     # Keep the leader waitable until group cleanup so its PID cannot be reused.
     deadline = monotonic() + (TIMEOUT if timeout is None else timeout)
@@ -295,7 +312,7 @@ def _collect(process, stopped, *, timeout=None, limit=_OUTPUT):
                     selector.unregister(process.stdout)
                 data.extend(chunk)
                 if len(data) > limit:
-                    raise ProjectError(_WITHHELD)
+                    raise _overflow(limit)
             elif done:
                 # A descendant still owns the pipe. Never offer a partial result.
                 raise ProjectError(_WITHHELD)
@@ -441,7 +458,8 @@ def _matches(project, document):
         return info is not None and _safe(info, project.identity[0]) and _version(info) == document.version
 
 
-def _run(project, command, argv, versions, stopped, job, *, probe=None, index=None, target=None, source=None, pin=None):
+def _run(project, command, argv, versions, stopped, job, *, probe=None, index=None, target=None,
+         source=None, pin=None, queue_check=False):
     with tempfile.TemporaryDirectory(prefix='suite-command-', dir=_scratch(project)) as home:
         name, args, _ = _arguments(command)
         inspect = name == 'git' and command.removeprefix('git ') in _GIT_INSPECTIONS
@@ -498,24 +516,38 @@ def _run(project, command, argv, versions, stopped, job, *, probe=None, index=No
             if source is not None and not _matches(project, source):
                 raise ProjectError('The script or manifest changed while awaiting approval. Review it again.')
 
+        # Allow a focused check to finish, not to share more bytes. Both
+        # collectors still require EOF and a real exit within their bounds.
+        limits = {'limit': _QUEUE_CHECK_LIMIT} if queue_check else {}
         with _launch_folder(project, stopped, recheck) as folder:
             if job:
-                code, raw = job.run(launch, folder.path, env, stopped, recheck)
+                code, raw = job.run(launch, folder.path, env, stopped, recheck, **limits)
             else:
-                code, raw = _posix(launch, folder.fd, env, stopped)
+                code, raw = _posix(launch, folder.fd, env, stopped, **limits)
         if inspect:
             if code:
                 raise ProjectError('Git inspection failed. Output withheld.')
             view.check()
+    if queue_check:
+        if type(code) is not int or not isinstance(raw, (bytes, bytearray)):
+            raise ProjectError(_WITHHELD)
+        if len(raw) > _QUEUE_CHECK_LIMIT:
+            raise _overflow(_QUEUE_CHECK_LIMIT)
+        if len(raw) > _OUTPUT:
+            return code, None
     try:
         text = raw.decode('utf-8')
         return code, text.replace('\r\n', '\n') if job else text
     except UnicodeError:
+        if queue_check:
+            return code, None
         raise ProjectError(_WITHHELD) from None
 
 
-def run(project, command, ask, stopped, *, consent_read):
+def run(project, command, ask, stopped, *, consent_read, queue_check=False):
+    """Return (exit status, text); only completed saved-queue checks may withhold text as None."""
     name, args, path = _arguments(command)
+    options = {'queue_check': True} if queue_check is True and queue_check_supported(command) else {}
     target = index = source = pin = None
     warning = ''
     if path:
@@ -553,4 +585,5 @@ def run(project, command, ask, stopped, *, consent_read):
                         or expected is not None and entry != expected):
                     raise ProjectError(_INDEX_ERROR)
                 expected = entry
-        return _run(project, command, argv, versions, stopped, job, index=index, target=target, source=source, pin=pin)
+        return _run(project, command, argv, versions, stopped, job, index=index, target=target,
+                    source=source, pin=pin, **options)

@@ -121,7 +121,8 @@ class QueueLookupTests(unittest.TestCase):
         self.assertFalse((self.root / (_REPORT + '.gate')).exists())
 
     def test_approved_command_failure_survives_a_later_report(self):
-        def run(project, command, ask, stopped, *, consent_read):
+        def run(project, command, ask, stopped, *, consent_read, queue_check):
+            self.assertTrue(queue_check)
             ask('terminal', command, 'fixture')
             return 7, 'local output'
 

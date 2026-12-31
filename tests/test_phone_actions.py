@@ -220,7 +220,9 @@ class PhoneActionTests(unittest.TestCase):
             self.assertIsNone(self.chat.take_request())
             self.assertEqual(self.chat.state()['requests'], [])
 
-        with (patch.dict(sys.modules, {'devtonic_suite.studio_agent': SimpleNamespace(StudioSession=session)}),
+        redact = Mock(side_effect=lambda text, **kw: text)
+        with (patch.dict(sys.modules, {'devtonic_suite.studio_agent': SimpleNamespace(StudioSession=session),
+                                       'agent.redact': SimpleNamespace(redact_sensitive_text=redact)}),
               patch('devtonic_suite.workspace.connections.runtime_provider', return_value='local'),
               patch('devtonic_suite.workspace.accounting'),
               patch('devtonic_suite.project_command._argv', return_value=[sys.executable]),
@@ -231,6 +233,7 @@ class PhoneActionTests(unittest.TestCase):
             remote('work', 'approve')
             self.assertEqual(path.read_bytes(), b'approve')
             self.assertEqual(results[0]['content'], 'original')
+            redact.assert_any_call('original', force=True, redact_url_credentials=True)
             self.assertTrue(results[1]['ok'])
             self.assertEqual(results[2]['output'], 'fixture output')
             self.assertIn('error', results[3])

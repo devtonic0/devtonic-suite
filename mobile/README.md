@@ -4,6 +4,8 @@ The companion shares the selected window’s **active chat**. Switching chats on
 
 ## Install the Android preview
 
+Until a signed Android prerelease is available, open your relay's HTTPS homepage in Chrome and choose **Open phone app**. Desktop releases and unsigned build outputs are not Android installers.
+
 1. On a 64-bit Android phone, open [Suite releases on GitHub](https://github.com/devtonic0/devtonic-suite/releases). Look for **Devtonic Suite for Android** under prereleases, not the desktop updater. Download the `.apk` asset, not a source archive. The matching `.sha256` file is for checking the download.
 2. Open the APK. If Android asks, allow installation from this source only for the install, then turn that permission back off. The preview uses a separate app ID. It needs neither Expo Go nor a running development server.
 3. Open **Devtonic Suite**. On the computer use the **Copy relay address** button on your existing relay’s HTTPS homepage. [Link your computer](#link-your-computer) by scanning the private QR inside the app. No new relay or browser installation is needed. A browser pairing doesn't transfer to the APK.

@@ -494,6 +494,12 @@ class WorkerGateTests(unittest.TestCase):
     def test_non_queue_worker_rejects_replaced_run_after_approval_before_command_launch(self):
         rows = self.store.rows
         replaced = Event()
+        approved = Event()
+
+        def allow(kind, *_):
+            if kind == 'terminal':
+                approved.set()
+            return True
 
         def snapshot():
             result = rows()
@@ -505,16 +511,20 @@ class WorkerGateTests(unittest.TestCase):
 
         def race(name, **kwargs):
             document = read(name, **kwargs)
-            if name == Path('gui/test.js'):
+            # Neither the run baseline nor the initial read for the prompt is
+            # the race under test. Replace the run at the post-approval read.
+            if approved.is_set() and name == Path('gui/test.js'):
                 replaced.set()
             return document
 
         (self.root / 'gui').mkdir()
         (self.root / 'gui/test.js').write_text('// fixture')
-        with (patch.object(self.store, 'rows', snapshot), patch.object(self.project, 'read', race),
+        with (patch.object(self, 'decision', allow), patch.object(self.store, 'rows', snapshot),
+              patch.object(self.project, 'read', race),
               patch.object(project_command, '_posix', return_value=(0, b'')) as spawn):
             _, result = self.worker_tool(lambda tools: tools.call('terminal', {'command': 'node gui/test.js'}),
                                          gated=False)
+        self.assertTrue(approved.is_set())
         self.assertTrue(replaced.is_set())
         spawn.assert_not_called()
         self.assertIn('stopped', result['error'])

@@ -96,8 +96,8 @@ class TurnPlan:
         self.round_limit = None
         self.rounds_left = None
 
-    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None):
-        from .project_tools import ProjectTools, SCHEMAS
+    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None, desktop_commands=False):
+        from .project_tools import ProjectTools
 
         def ask(kind, summary, detail):
             previous, self.phase = self.phase, 'Waiting for approval…'
@@ -107,9 +107,11 @@ class TurnPlan:
                 self.phase = previous
 
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
-                                          check_share=_check_share)
+                                          check_share=_check_share, desktop_commands=desktop_commands)
         self.launch_chain = launch_chain
-        self.schemas = [*SCHEMAS, _CHAIN] if launch_chain else SCHEMAS
+        self.schemas = list(self.project_tools.schemas)
+        if launch_chain:
+            self.schemas.append(_CHAIN)
 
     @property
     def store(self):

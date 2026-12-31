@@ -226,6 +226,7 @@ class _Reader(_GitView):
         if os.name == 'nt':
             self.env['SYSTEMROOT'] = os.environ['SYSTEMROOT']
         self.limited = self.skipped = False
+        self.disk_versions = {}
 
     def run(self, *args, data=b''):
         # Bounded stdin on a separate descriptor avoids pipe deadlocks. Don't
@@ -360,6 +361,7 @@ class _Reader(_GitView):
             others.difference_update(p.decode() for p in self.run('check-ignore', '--no-index', '-z', '--stdin',
                                                                   data=data).split(b'\0'))
         pending = {}
+        crlf = {}
         size = 0
         paths = head.keys() | index.keys() | others
         for number, path in enumerate(sorted(paths, key=lambda p: (head.get(p) == index.get(p), p not in index, p))):
@@ -384,12 +386,25 @@ class _Reader(_GitView):
                     # Allow Git's LF → CRLF checkout conversion, never repository
                     # filters. Preserve the encoding, final newline and mode.
                     matches = _blob_id(raw) == staged[1]
-                    if not matches and doc.newline == '\r\n':
-                        matches = _blob_id(doc.text.encode(doc.encoding)) == staged[1]
+                    if not matches and doc.newline == '\r\n' and _blob_id(doc.text.encode(doc.encoding)) == staged[1]:
+                        crlf[path] = before, staged, doc
+                        matches = True  # Resolve the per-path attributes together below.
                     executable = bool(doc.version[-1] & stat.S_IXUSR)
                     unstaged = not matches or _TRUST_FILEMODE and executable != (staged[0] == b'100755')
             if before != staged or unstaged or doc and path in others:
                 pending[path] = before, staged, doc, unstaged
+                if unstaged or path in others:
+                    self.disk_versions[path] = (_version_key(doc) if doc else None)
+        if crlf:
+            from .git_repository import normalized_crlf
+            normalized = normalized_crlf(self, crlf)
+            for path, (before, staged, doc) in crlf.items():
+                if path not in normalized:
+                    if path not in pending and len(pending) >= _MAX_CHANGES:
+                        self.limited = True
+                        break
+                    pending[path] = before, staged, doc, True
+                    self.disk_versions[path] = _version_key(doc)
         blobs = self.blobs({entry[1] for a, b, _, _ in pending.values() for entry in (a, b) if entry})
         for path, (a, b, doc, unstaged) in pending.items():
             if any(entry and entry[1] not in blobs for entry in (a, b)):
@@ -438,6 +453,10 @@ class _Reader(_GitView):
         return result
 
 
+def _version_key(doc):
+    return doc.version, doc.encoding, doc.newline, hashlib.sha256(doc.text.encode()).digest()
+
+
 def _diff(path, before, after):
     if before.count('\n') > 3000 or after.count('\n') > 3000:
         return {'diff': '', 'limited': True}
@@ -456,8 +475,13 @@ def _diff(path, before, after):
 class GitController:
     def __init__(self, project):
         self.project = project
+        self._draft_identity = self._draft_scope = None
+        self.invalidate()
+
+    def invalidate(self):
         self.snapshot = ''
         self.changes = {}
+        self.repository = None
 
     def handle(self, name, args):
         if self.project is None:
@@ -465,7 +489,7 @@ class GitController:
         if not isinstance(args, dict):
             raise ProjectError(_INVALID)
         if name == 'git.status' and not args:
-            self.snapshot, self.changes = '', {}
+            self.invalidate()
             try:
                 return self._status()
             except (OSError, ValueError, subprocess.SubprocessError):
@@ -481,6 +505,7 @@ class GitController:
         with self.project._folder(Path()) as folder:
             meta = _stat(folder, '.git')
             if meta is None:
+                self._draft_identity = self._draft_scope = None
                 return {'state': 'no-repo'}
             if not stat.S_ISDIR(meta.st_mode) or _link(meta) or meta.st_dev != self.project.identity[0]:
                 return {'state': 'unavailable'}
@@ -489,13 +514,29 @@ class GitController:
                 or Path(git).resolve().is_relative_to(self.project.root)):
             return {'state': 'missing-git'}
         with tempfile.TemporaryDirectory(prefix='suite-git-', dir=_scratch(self.project)) as tmp:
+            from .git_repository import Repository
             reader = _Reader(self.project, git, Path(tmp))
             files, changes = [], {}
             for group, path, status, before, after in reader.changes(reader.commit):
                 files.append({'group': group, 'path': path, 'status': status})
                 changes[group, path] = before, after
+            try:
+                repo = Repository(reader, changes)
+                info = repo.info
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # An unsupported remote or history must not hide a valid local diff.
+                repo = None
+                info = {'unavailableReason': 'Repository actions unavailable. Check Git metadata and refresh.'}
         reader.check()
         branch = reader.branch or 'Detached · ' + reader.commit[:8].decode()
+        # Snapshot IDs rotate on every read. Drafts can outlive a failed read,
+        # but must never reattach by a shared branch name or remote label.
+        # Keep the actual directory identity and origin digest native only.
+        identity = repo.draft_identity if repo else None
+        if identity is None or identity != self._draft_identity:
+            self._draft_identity, self._draft_scope = identity, token_hex(16)
         self.snapshot, self.changes = token_hex(16), changes
-        return {'state': 'ready', 'branch': branch, 'initial': reader.commit is None, 'files': files,
-                'limited': reader.limited, 'skipped': reader.skipped, 'snapshot': self.snapshot}
+        self.repository = repo
+        return {**info, 'state': 'ready', 'branch': branch, 'initial': reader.commit is None, 'files': files,
+                'limited': reader.limited, 'skipped': reader.skipped, 'snapshot': self.snapshot,
+                'draftScope': self._draft_scope}

@@ -116,7 +116,7 @@ export function AccessSettings({ saving }) {
           : <><p>{full ? `Full access is on for this window. ${review ? 'Ask first' : 'Project access'} resumes when you turn it off.`
             : review ? 'Ask first is on. Review ordinary file and output requests unless a saved rule applies.'
             : 'Project access lets the model read and edit project files and receive checked output automatically. Commands that run code or discard work need permission.'}</p>
-            <p>Change <strong>Review routine tools</strong> in Config → Agent. <strong>Always allow</strong> remembers a rule for this folder, profile and model. Command rules match exact arguments.</p></>}
+            <p>Change <strong>Review routine tools</strong> in Config → Agent. <strong>Always allow</strong> remembers a rule for this folder, profile and model. Command rules match exact arguments or shell text.</p></>}
       {project && !unavailable && <div className="access-row">
         <span>{count} saved {count === 1 ? 'rule' : 'rules'} · {project}</span>
         <button className="tb-btn" disabled={pending || !count} onClick={() => run('access.clear')}>Forget rules</button>
@@ -155,7 +155,8 @@ export function AccessSettings({ saving }) {
       </div>
       <AccessHint id={fullHint} reason={fullReason} />
       {failure?.name === 'access.full' && <p role="alert">{failure.message}</p>}
-      <p>Skip routine reviews and auto-approve supported commands and saved context for this project. Commands run as you and can change files outside the project. Full gates still require approval.</p>
+      <p>Desktop chats and custom workers started here can run shell commands without asking. They run as you and can change files outside the project. Only enter a sudo password in the system prompt, never in Chat.</p>
+      <p>Also approves file edits, checked output and saved context. Phone requests and saved queues keep their command restrictions. Full gates still require approval.</p>
       <p>Switching workspaces or closing the window turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
     </section>
   </>;

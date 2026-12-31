@@ -20,7 +20,7 @@ Desktop Chat shows just the selected reasoning level beside the model. Hover for
 
 **Workers → Review saved queue** starts with the first unverified assignment, including a blocked one. On Linux and macOS, Suite can request a full diagnostic or repair gate on the computer. Only approve trusted scripts. A ready handoff skips a duplicate worker turn. Each full gate needs a local decision, and the next stage still requires a verified receipt.
 
-Long stages keep their project tools when Suite shortens the conversation. For stages with an assigned report, reading files no longer uses up the calls reserved for checks and edits. **Config → Max turns per message** still limits each stage. If a stage stops, choose **Open report** and check saved changes before restarting. Suite won’t retry a billable stage automatically.
+Custom workers and saved stages with an assigned report now have separate budgets for reading files, saving changes and running commands. A long inventory won’t take away the final edit or build. Workers get warnings near each limit and can correct a checklist format error. **Config → Max turns per message** still limits each stage. Failed checks and privacy refusals still block completion. If a stage stops, choose **Open report** and check saved changes before restarting. Suite won’t retry a billable stage automatically.
 
 **Workspaces** can remember your chats, drafts, panes, file and cursor locally. Use **New window** for a parallel session. Review saved context before including it in a new prompt. Queued work and approvals never restart. **Gmail** and **Google Calendar** share a separate sign-in; see [Google setup](https://github.com/devtonic0/devtonic-suite/blob/main/docs/google-workspace.md).
 

@@ -34,9 +34,7 @@ class _ChecklistShape(ValueError):
     """A correctable checklist shape, never a rejected permission or private value."""
 
 
-def _row(item, *, partial=False):
-    from agent.redact import redact_sensitive_text
-
+def _row_shape(item, *, partial=False):
     if (not isinstance(item, dict) or not item.keys() <= {'id', 'parent', 'content', 'status'}
             or not isinstance(item.get('id'), str) or not re.fullmatch(r'[\w.-]{1,64}', item['id'])):
         raise _ChecklistShape('Use id (1–64 letters, digits, _, . or -), content, status and optional parent only.')
@@ -47,16 +45,8 @@ def _row(item, *, partial=False):
         raise _ChecklistShape('Use pending, in_progress, completed or cancelled for status.')
     if not partial or 'content' in item:
         text = item.get('content')
-        if (not isinstance(text, str) or not text.strip() or len(text) > 512 or not text.isprintable()
-                or re.search(r'<[/!]?\w|DEVTONIC_(?:ENV|SECRET)_REQUEST:', text, re.I)):
+        if not isinstance(text, str) or not text.strip() or len(text) > 512 or not text.isprintable():
             raise ValueError
-    # Apply the same forced boundary as Session's final answer. Reject rather
-    # than mask: replacing an ID could join two unrelated checklist items.
-    for value in (item['id'], parent, item.get('content')):
-        if value is not None:
-            check_private_text(value)
-            if redact_sensitive_text(value, force=True, redact_url_credentials=True) != value:
-                raise ValueError
     return {key: value for key, value in item.items() if value is not None}
 
 
@@ -74,6 +64,22 @@ def _check_share(value):
     elif isinstance(value, (list, tuple)):
         for item in value:
             _check_share(item)
+
+
+def _checklist_privacy(payload):
+    # Scan every decoded key and value, including later rows and unknown fields.
+    # Also catch credential assignments split across a JSON key and its value.
+    _check_share(payload)
+    text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    check_private_text(text)
+    if re.search(r'<[/!]?\w|DEVTONIC_(?:ENV|SECRET)_REQUEST:', text, re.I):
+        raise ValueError
+
+
+def _row(item):
+    # Journal restores validate individual rows, not an entire tool payload.
+    _checklist_privacy(item)
+    return _row_shape(item)
 
 
 class TurnPlan:
@@ -146,26 +152,38 @@ class TurnPlan:
                 or len(function.arguments) > 65536):
             raise ValueError
         args = json.loads(function.arguments, object_pairs_hook=_unique)
-        if not isinstance(args, dict) or not args.keys() <= {'todos', 'merge'} or type(args.get('merge', False)) is not bool:
-            raise _ChecklistShape('Send an object containing todos and an optional boolean merge.')
-        if 'todos' not in args:
-            return todo_tool(store=self.store)
-        todos = args['todos']
-        if not isinstance(todos, list) or len(todos) > 100:
-            raise _ChecklistShape('Use a list of at most 100 public checklist items.')
-        for item in todos:
-            # The bundled store accepts an empty parent for top-level tasks.
-            # During merge it also means detach, so pass None rather than omit it.
-            if isinstance(item, dict) and item.get('parent') == '':
-                item['parent'] = None
-            _row(item, partial=args.get('merge', False))
-        result = todo_tool(**args, store=self.store)
-        data = json.loads(result)
-        if 'error' in data or not isinstance(data.get('todos'), list):
+        _checklist_privacy(args)
+        worker = self.stage_budgets
+        try:
+            if (not isinstance(args, dict) or not args.keys() <= {'todos', 'merge'}
+                    or type(args.get('merge', False)) is not bool):
+                raise _ChecklistShape('Send an object containing todos and an optional boolean merge.')
+            todos = args.get('todos', [])
+            if not isinstance(todos, list) or len(todos) > 100:
+                raise _ChecklistShape('Use a list of at most 100 public checklist items.')
+            for item in todos:
+                # During merge an empty parent means detach, not leave unchanged.
+                if worker and isinstance(item, dict) and item.get('parent') == '':
+                    item['parent'] = None
+                _row_shape(item, partial=args.get('merge', False))
+        except _ChecklistShape as error:
+            if not worker:
+                raise
+            self.checklist_error = 'Update checklist: ' + str(error)
+            return json.dumps({'error': self.checklist_error})
+
+        # Only public input errors are correctable. Validate reads as well as
+        # writes, but never publish a read or use it to clear an earlier error.
+        result = todo_tool(**args, store=self.store) if 'todos' in args else todo_tool(store=self.store)
+        data = json.loads(result, object_pairs_hook=_unique)
+        if not isinstance(data, dict) or 'error' in data or not isinstance(data.get('todos'), list):
             raise ValueError
-        self.rows = [_row(row) for row in data['todos']]
-        if todos:
-            self.checklist_error = ''
+        _checklist_privacy(data)
+        rows = [_row_shape(row) for row in data['todos']]
+        if 'todos' in args:
+            self.rows = rows
+            if worker and todos:
+                self.checklist_error = ''
         return result
 
     def _failure(self, name, reason):
@@ -310,11 +328,6 @@ class TurnPlan:
                     result = self._call(function)
                 else:
                     result = self._project_call(function)
-            except _ChecklistShape as error:
-                # A rejected UI checklist is recoverable with a fresh, valid
-                # write. Never erase project failures or grant stage credit.
-                self.checklist_error = 'Update checklist: ' + str(error)
-                result = json.dumps({'error': self.checklist_error})
             except ProjectError as error:
                 self._failure(name, str(error))
                 result = json.dumps({'error': str(error)})

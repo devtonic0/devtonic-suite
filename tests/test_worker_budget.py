@@ -133,9 +133,90 @@ class WorkerBudgetTests(unittest.TestCase):
             worker_runner.stage_result(_DONE, self.plan)
         self.assertNotIn('private-marker', str(self.messages))
 
-    def test_repeated_id_and_failed_checks_cannot_be_cleared_by_checklist(self):
+    def test_bad_checklist_shape_cannot_hide_private_data_anywhere_in_the_request(self):
+        item = dict(id='build', content='Build', status='pending')
+        bad = dict(item, status='wrong-state')
+        for case, args in {
+            'same row': dict(todos=[dict(bad, content='private-marker')]),
+            'later row': dict(todos=[bad, dict(item, id='other', content='private-marker')]),
+            'later hidden text': dict(todos=[bad, dict(item, id='other', content='<think>hidden')]),
+            'status': dict(todos=[dict(item, status='private-marker')]),
+            'extra key': dict(todos=[{**item, 'private-marker': True}]),
+            'nested value': dict(todos=[dict(item, extra=[{'note': 'private-marker'}])]),
+            'credential field': dict(todos=[dict(item, password='fixture-value')]),
+            'envelope': {'private-marker': True, 'todos': [item]},
+            'merge': dict(todos=[dict(item, parent='private-marker')], merge='true'),
+        }.items():
+            with self.subTest(case=case):
+                self.custom()
+                self.assertIn('error', self.call('todo_list', **args))
+                self.assertFalse(self.plan.store)
+                self.assertFalse(self.plan.rows)
+                self.assertIn('todos', self.call('todo_list', todos=[item]))
+                with self.assertRaises(ProjectError) as blocked:
+                    worker_runner.stage_result(_DONE, self.plan)
+                self.assertNotRegex(str((self.messages, blocked.exception)), 'private-marker|fixture-value|hidden|wrong-state')
+
+    def test_checklist_store_failures_are_fatal_even_after_a_good_write(self):
+        item = dict(id='build', content='Build', status='pending')
+        for case, result in {
+            'invalid row': dict(todos=[dict(item, status='wrong-state')]),
+            'private metadata': dict(todos=[item], diagnostics=['private-marker']),
+            'store error': dict(error='private-marker', todos=[item]),
+        }.items():
+            for write in (False, True):
+                with self.subTest(case=case, write=write):
+                    self.custom()
+                    with patch.object(sys.modules['tools.todo_tool'], 'todo_tool', return_value=json.dumps(result)):
+                        self.assertIn('error', self.call('todo_list', **({'todos': [item]} if write else {})))
+                    self.assertFalse(self.plan.rows)
+                    self.assertIn('todos', self.call('todo_list', todos=[item]))
+                    with self.assertRaises(ProjectError) as blocked:
+                        worker_runner.stage_result(_DONE, self.plan)
+                    self.assertNotRegex(str((self.messages, blocked.exception)), 'private-marker|wrong-state')
+
+    def test_chat_and_unassigned_queue_keep_strict_checklist_validation(self):
+        item = dict(id='build', content='Build', status='pending')
+        for binding in (None, dict(desktop_commands=True), dict(gated=True, stage_id='01-auth')):
+            for invalid in (dict(parent=''), dict(status='wrong-state')):
+                with self.subTest(binding=binding, invalid=invalid):
+                    self.plan = TurnPlan()
+                    if binding is not None:
+                        self.plan.bind(self.project, self.approve, Event(), **binding)
+                    self.assertIn('error', self.call('todo_list', todos=[dict(item, **invalid)]))
+                    self.assertFalse(self.plan.store)
+                    self.assertIn('todos', self.call('todo_list', todos=[item]))
+                    self.assertTrue(self.plan.tool_failed)
+                    self.assertFalse(self.plan.checklist_error)
+
+    def test_assigned_queue_can_correct_public_shape_only_with_a_nonempty_write(self):
+        self.plan = TurnPlan()
+        self.plan.bind(self.project, self.approve, Event(), gated=True, stage_id='01-baseline')
+        item = dict(id='build', content='Build', status='pending', parent='')
+        self.assertIn('error', self.call('todo_list', todos=[dict(item, status='wrong-state')]))
+        self.call('todo_list')
+        self.call('todo_list', todos=[])
+        with self.assertRaisesRegex(ProjectError, 'checklist'):
+            worker_runner.stage_result(_DONE, self.plan)
+        self.assertIn('todos', self.call('todo_list', todos=[item], merge=True))
+        self.assertIsNone(self.plan.store[0]['parent'])
+        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+
+    def test_worker_only_checklist_guidance(self):
+        import devtonic_suite
+        with (patch.dict(sys.modules, {'devtonic.session': NS(Session=object, _create_agent=None)}),
+              patch.object(devtonic_suite, 'studio_agent', create=True)):
+            sys.modules.pop('devtonic_suite.studio_agent', None)
+            from devtonic_suite.studio_agent import _PLAN
+            for hint in ('omit parent', 'in_progress', '512 characters'):
+                self.assertNotIn(hint, _PLAN)
+                self.assertIn(hint, worker_runner._TASKS)
+
+    def test_decline_repeated_id_and_failed_checks_cannot_be_cleared_by_checklist(self):
         self.custom()
-        self.call('list_files', ident='unique')
+        self.approve.return_value = False
+        self.assertIn('denied', self.call('list_files', ident='unique')['error'])
+        self.approve.return_value = True
         repeated = self.call('todo_list', ident='unique')
         self.assertIn('ID', repeated['error'])
         for command, code in (('git status', 128), ('make -k check', 1)):
@@ -145,7 +226,7 @@ class WorkerBudgetTests(unittest.TestCase):
         with self.assertRaises(ProjectError) as blocked:
             worker_runner.stage_result(_DONE, self.plan)
         text = str(blocked.exception)
-        for clue in ('Git', 'exit 128', 'Make', 'exit 1)', 'ID'):
+        for clue in ('Git', 'exit 128', 'Make', 'exit 1)', 'ID', 'denied'):
             self.assertIn(clue, text)
         self.assertNotIn('not for the journal', text)
         self.assertNotIn('make -k check', text)

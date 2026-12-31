@@ -19,9 +19,10 @@ _CONTRACT = ('You are one worker in an ordered chain. Work only on the assigned 
              'Then give a short public handoff with evidence and remaining issues (under 4000 characters). '
              'Do not include raw file contents, credentials, internal reasoning or command output.')
 _TASKS = ('When todo_list is available, start a fresh checklist for this stage with merge=false and update it '
-          'as you work. Suite keeps a copy in the stage report. Use short public descriptions without markup '
-          'or angle brackets, never private '
-          'data or raw tool arguments. Mark tasks completed only after verification.')
+          'as you work. Suite keeps a copy in the stage report. Use short string IDs without spaces, '
+          'omit parent for root items and use status pending, in_progress, completed or cancelled. '
+          'Use public single-line descriptions up to 512 characters without markup or angle brackets, '
+          'never private data or raw tool arguments. Mark tasks completed only after verification.')
 _FAILED = 'The worker could not finish. Check the connection, project and model before retrying.'
 _GATED = ('This is the first ungated assignment, {stage_id}. A blocked handoff is work to resolve, not a reason '
           'to skip the assignment. Inspect the current files, implement the changes, run focused checks and '

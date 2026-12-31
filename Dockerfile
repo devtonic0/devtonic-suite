@@ -3,7 +3,7 @@ FROM node:22-bookworm-slim AS phone
 WORKDIR /build
 COPY mobile/package.json mobile/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY mobile/icon.png mobile/session.mjs mobile/link.mjs ./
+COPY mobile/icon.png mobile/session.mjs mobile/link.mjs mobile/markdown.mjs ./
 COPY mobile/web/ ./web/
 RUN npm run build:web
 

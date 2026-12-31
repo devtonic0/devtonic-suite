@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { draftLabel, messageAction, validSteps, windowTitle } from '../session.mjs';
 import { PhoneBuild } from './updates.jsx';
+import { Markdown } from './Markdown.jsx';
 import { ArrowDown, ArrowUp, Bot, Check, ChevronRight, Circle, CircleCheck, CircleDot, Flag, Folder, History as Clock,
   ListChecks, Menu, MessageSquare, Pause, Play, RotateCcw, Search, Settings as Gear, ShieldCheck, Square, SquarePen,
   Unlink as Disconnect, Workflow, X } from 'lucide-react';
@@ -81,7 +82,8 @@ function Chat({ phone, state, visit }) {
       {!chat.messages.length && <div className="empty"><MessageSquare/><h2>Start a conversation</h2>
         <p>Messages appear here and on your computer.</p></div>}
       <div ref={content}>{chat.messages.map(({ who, text }, i) => <article className={'message ' + who} key={i}>
-        {who !== 'system' && <small>{who === 'user' ? 'You' : 'Devtonic'}</small>}<div dir="auto">{text}</div>
+        {who !== 'system' && <small>{who === 'user' ? 'You' : 'Devtonic'}</small>}
+        {who === 'system' || who === 'user' ? <div dir="auto">{text}</div> : <Markdown text={text}/>}
       </article>)}</div>
     </div>
     {away && <button className="latest" onClick={latest}><ArrowDown/>Latest</button>}

@@ -49,8 +49,9 @@ test.before(async () => {
       function Screen() {
         const state = useSyncExternalStore(phone.subscribe, phone.read);
         const [light, setLight] = useState(false);
+        const [large, setLarge] = useState(false);
         useEffect(() => { document.documentElement.dataset.theme = light ? 'light' : 'dark'; }, [light]);
-        return state.status === 'online' ? <Workspace {...{ state, phone, light, setLight }}/> : null;
+        return state.status === 'online' ? <Workspace {...{ state, phone, light, setLight, large, setLarge }}/> : null;
       }
       phone.resume().then(() => createRoot(document.getElementById('root')).render(<Screen/>));` },
     bundle: true, jsx: 'automatic', write: false,
@@ -636,6 +637,53 @@ test('a short landscape keyboard leaves room for a warning, active turn and comp
   assert.deepEqual(await requests(page), []);
 });
 
+test('Markdown in replies stays inert and scrolls within a narrow chat in both display modes', async t => {
+  const code = '  const  route = "**' + 'track'.repeat(20) + '**";\n\tshow(route);';
+  const text = ['## Trail report', 'A **bold** and *quiet* `note`.', '- Supplies\n- [x] Water\n- [ ] Food',
+    '3. Start\n4. Finish', '> Keep left', '```js\n' + code + '\n```',
+    '| Waypoint | Elevation | Miles | Time |\n| --- | ---: | ---: | --- |\n| Creek | 745 | 5 | Morning |',
+    '[Map](https://example.org/map) [blocked](javascript:alert(1)) ![ridge](https://image.invalid/track)',
+    '<img src="https://image.invalid/load"><script>notMarkup()</script>'].join('\n\n');
+  const messages = [{ who: 'system', text: '## System' }, { who: 'user', text: '**Raw draft**' }, { who: 'hermes', text }];
+  const page = await workspace(t, { width: 320, height: 568, changes: { chat: { messages } } });
+  const log = page.getByRole('log');
+  assert.equal(await log.locator('.system > div').textContent(), '## System');
+  assert.equal(await log.locator('.user > div').textContent(), '**Raw draft**');
+  assert.equal(await log.getByRole('heading', { name: 'Trail report', level: 2 }).count(), 1);
+  assert.ok(await log.locator('h2 + p').evaluate(el => parseFloat(getComputedStyle(el).marginTop) > 0));
+  assert.equal(await log.locator('strong').textContent(), 'bold');
+  assert.equal(await log.locator('em').textContent(), 'quiet');
+  assert.equal(await log.locator('p code').textContent(), 'note');
+  assert.equal(await log.locator('ul li').count(), 3);
+  for (const label of ['Checked', 'Unchecked']) assert.equal(await log.getByLabel(label, { exact: true }).count(), 1);
+  assert.equal(await log.locator('ol').getAttribute('start'), '3');
+  assert.equal(await log.locator('blockquote').textContent(), 'Keep left');
+  assert.equal(await log.locator('pre code').textContent(), code);
+  assert.equal(await log.getByRole('columnheader', { name: 'Waypoint' }).count(), 1);
+  assert.equal(await log.getByRole('cell', { name: 'Creek' }).count(), 1);
+  assert.equal(await log.locator('img, script, a, iframe, input, button, [href], [src]').count(), 0);
+  assert.match(await log.innerText(), /<script>notMarkup\(\)<\/script>/);
+  await log.getByText(/Map \(https:\/\/example.org\/map\) blocked .*ridge/).tap();
+  assert.equal(page.url(), 'about:blank');
+  assert.deepEqual(await requests(page), []);
+  const checkWidth = async () => {
+    assert.ok(await log.evaluate(el => el.scrollWidth === el.clientWidth));
+    for (const area of [log.locator('pre'), log.getByLabel('Table')]) {
+      assert.ok(await area.evaluate(el => { el.scrollLeft = 80; return el.scrollLeft > 0; }));
+    }
+  };
+  await checkWidth();
+  await navigate(page, 'Settings');
+  await page.getByRole('switch', { name: 'Dark mode' }).tap();
+  await page.getByRole('switch', { name: 'Larger messages' }).tap();
+  await navigate(page, 'Chat');
+  assert.deepEqual(await log.locator('blockquote p').evaluate(el => {
+    const { fontSize, color } = getComputedStyle(el);
+    return [fontSize, color];
+  }), ['19px', 'rgb(26, 29, 43)']);
+  await checkWidth();
+});
+
 test('follow content growth even without a new last message, but respect scrolling up', async t => {
   const page = await workspace(t);
   const log = page.getByRole('log');
@@ -652,8 +700,9 @@ test('follow content growth even without a new last message, but respect scrolli
   assert.ok(await gap() <= 1, 'follow same-count snapshots and delayed text reflow');
   const reading = await log.evaluate(el => { el.scrollTop -= 85; return el.scrollTop; });
   await button(page, 'Latest').waitFor();
-  messages.push({ who: 'hermes', text: 'Another message' });
+  messages.push({ who: 'hermes', text: '## Another message\n\n```js\n  stillTyping()' });
   await poll(page, { chat: { messages } });
+  await log.getByRole('heading', { name: 'Another message' }).waitFor();
   assert.equal(await log.evaluate(el => el.scrollTop), reading);
   await button(page, 'Latest').tap();
   messages.at(-1).text = 'An update. '.repeat(80);

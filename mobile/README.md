@@ -2,6 +2,16 @@
 
 The companion shares the selected window’s **active chat**. Switching chats on the phone also switches them on the computer. With **Allow project work**, every message uses project mode. Links without that permission remain **Chat only**. The editor, shell, credentials and tool approvals stay on the computer.
 
+## Install the Android preview
+
+Until a signed Android prerelease is available, open your relay's HTTPS homepage in Chrome and choose **Open phone app**. Desktop releases and unsigned build outputs are not Android installers.
+
+1. On a 64-bit Android phone, open [Suite releases on GitHub](https://github.com/devtonic0/devtonic-suite/releases). Look for **Devtonic Suite for Android** under prereleases, not the desktop updater. Download the `.apk` asset, not a source archive. The matching `.sha256` file is for checking the download.
+2. Open the APK. If Android asks, allow installation from this source only for the install, then turn that permission back off. The preview uses a separate app ID. It needs neither Expo Go nor a running development server.
+3. Open **Devtonic Suite**. On the computer use the **Copy relay address** button on your existing relay’s HTTPS homepage. [Link your computer](#link-your-computer) by scanning the private QR inside the app. No new relay or browser installation is needed. A browser pairing doesn't transfer to the APK.
+
+To update, install a newer preview over the old one without uninstalling or clearing storage. Android checks the signing identity. Don't uninstall to work around a signature mismatch.
+
 ## Install on iPhone
 
 1. Open [Devtonic Companion](https://devtonic0.github.io/devtonic-suite/) in **Safari**. Check the address before scanning anything.
@@ -50,13 +60,14 @@ npm run ios                           # macOS, Xcode and CocoaPods
 
 The run commands generate native projects locally. Rebuild after changing native dependencies or plugins. Use `npm start` for Metro on later launches with the same development build. Real-device installation can require platform signing. The export command alone does not build an APK or IPA. Avoid sensitive projects in developer builds; do not enable remote debugging or traffic logging.
 
+- **Android preview:** in a clean `mobile/` checkout with JDK 21 and the Android SDK, run `npm ci --ignore-scripts` then `npx --no-install expo prebuild --platform android --no-install`. From `mobile/android/` run `./gradlew -I ../preview.gradle -PreactNativeArchitectures=arm64-v8a,x86_64 :app:assembleRelease`. This produces `app/build/outputs/apk/release/app-release-unsigned.apk` with embedded JS and the separate `io.devtonic.suite.mobile.preview` ID. Never distribute Expo's default debug-signed build. Bump `android.versionCode` for each new preview. Verify alignment with `zipalign -c -P 16 4`, sign the unsigned file with `apksigner sign` and a dedicated preview key outside the checkout, and check the signed APK with `apksigner verify --verbose --print-certs`. Keep the same key for updates. Test the signed file before attaching it and its checksum to a GitHub prerelease, leaving **Latest** for the desktop updater.
 - **Xcode on a Mac:** connect the iPhone, enable Developer Mode if prompted and sign in to Xcode. Run `npm run ios:device` and select your phone and signing team. If needed, open `ios/DevtonicSuite.xcworkspace` in Xcode and select the team under Signing & Capabilities. [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/) provisioning expires after seven days.
 - **Apple Developer Program members:** use a clean checkout. In `mobile/`, sign in through the official EAS CLI, run `eas init` for your Expo project, then `eas device:create` and register the phone. Run `eas build --platform ios --profile iphone`. Authorize signing in EAS. Open the resulting [internal build](https://docs.expo.dev/build/internal-distribution/) link on the registered phone. New phones need updated provisioning. The `testflight` profile instead creates a store build. Uploading it to App Store Connect and inviting testers are separate steps.
 - **CI:** the [iPhone device build](https://github.com/devtonic0/devtonic-suite/actions/workflows/iphone.yml) compiles an arm64 release without signing credentials. Its `iPhone-unsigned-not-installable` artifact verifies compilation only. It is **not** a TestFlight or device installer. Do not install unknown certificates or profiles to open it.
 
 ## Link your computer
 
-1. Set up an [owner-operated WebSocket relay](../relay/README.md) behind trusted TLS, without redirects. Open a workspace and configure chat in Suite on the computer. Keep it awake.
+1. Use your existing [WebSocket relay](../relay/README.md) or set one up behind trusted TLS, without redirects. Open a saved workspace and configure chat in Suite on the computer. Keep it awake.
 2. In Suite settings, under **Mobile companion**, choose **Link a phone** and enter the `wss://` relay origin. On the phone tap **Scan QR code** and grant camera access. Use a phone or emulator with a camera that can see the desktop code. No gallery import, clipboard pairing, microphone or photo storage.
 3. Check the complete relay host and port before tapping **Connect to relay**. Verify all six digits on both screens, then approve on the computer. The invitation lasts two minutes. Treat the QR like a password: someone who copied it and recorded the pairing exchange could recover the session. Cancel on both devices if anything differs.
 4. **Chat** displays recent messages as inert text, sends up to 8,000 characters when idle, and offers Stop when Suite permits it. **History** searches this workspace’s Suite chats, not separate Electron history. **Agents** shows the active conversation, queue count and confirmed checklist, not external workers. **Mission** shows saved progress, phases and upcoming work. Both views can be truncated by the desktop. **Settings** shows the linked workspace, model and provider; display choices reset on app restart. Model setup and approvals remain on the computer.

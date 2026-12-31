@@ -110,6 +110,29 @@ body:has(.phone-shell) { position: fixed; inset: 0 }
 .system { color: var(--dim); font-size: 13px; margin-inline: auto; text-align: center }
 .system > div { background: none; padding: 0 }
 .large .message:not(.system) { font-size: 19px }
+.markdown :where(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre, hr) { margin: 0 }
+.markdown > * + *, .markdown blockquote > * + * { margin-block-start: .65em }
+.markdown p { font: inherit; color: inherit }
+.markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1.1em; line-height: 1.3; font-weight: 700; letter-spacing: -.02em }
+.markdown h1 { font-size: 1.45em }
+.markdown h2 { font-size: 1.25em }
+.markdown blockquote { border-inline-start: 3px solid var(--accent); padding-inline-start: .65em }
+.markdown hr { border: 0; border-top: 1px solid var(--line) }
+.markdown :is(ul, ol) { padding-inline-start: 1.55em }
+.markdown li + li, .markdown li > :not(span) + * { margin-block-start: .3em }
+.markdown li::marker { color: var(--accent) }
+.markdown .task { position: relative; list-style: none }
+.markdown .task > span { position: absolute; inset-inline-start: -1.4em }
+.markdown code { font: .9em/1.5 ui-monospace, Menlo, monospace; color: var(--accent); background: var(--tint); padding: .08em .22em; border-radius: 4px }
+.markdown pre, .markdown .table-scroll { overflow-x: auto; overscroll-behavior-x: contain; background: var(--bg); border: 1px solid var(--line); border-radius: 9px }
+.markdown pre { padding: .65em; white-space: pre; tab-size: 4; font: inherit }
+.markdown pre code { color: inherit; background: none; padding: 0 }
+.markdown table { width: 100%; border-collapse: collapse; font-size: .92em }
+.markdown th, .markdown td { min-width: 6em; padding: .4em .55em; text-align: start; border: 1px solid var(--line) }
+.markdown th { background: var(--tint) }
+.markdown .right { text-align: right }
+.markdown .left { text-align: left }
+.markdown .center { text-align: center }
 .composer { margin: 8px 12px 12px; padding: 8px 9px; border-radius: 20px }
 .composer .row { align-items: flex-end }
 .composer textarea { padding: 10px 6px; max-height: 110px; min-height: 44px; resize: none; flex: 1; outline: 0 }

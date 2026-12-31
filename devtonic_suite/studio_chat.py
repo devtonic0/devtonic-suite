@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep, strftime
 
-from . import profile, review, workspace_state
+from . import git_runs, profile, review, workspace_state
 from .project import Project, ProjectError, check_private_text
 from .runtime import agent_missing, route_defaults
 from .workspace import Workspace, open_session
@@ -71,10 +71,11 @@ def _retire(workspace):
 
 
 class ChatController:
-    def __init__(self, factory=open_session, *, approve=None, launch_chain=None):
+    def __init__(self, factory=open_session, *, approve=None, launch_chain=None, check_editor=None):
         self._factory = factory
         self.approve = approve
         self.launch_chain = launch_chain
+        self.check_editor = check_editor
         self._missing = factory is open_session and agent_missing()
         self._closed = False
         self._version = 0
@@ -141,6 +142,7 @@ class ChatController:
              'workers': list(c.workers),
              'messages': workspace_state.messages_for_disk(c.messages)} for c in self._chats]
         workspace_state.check_workers(items)
+        git_runs.remember(self.project, items)
         return {'active': self.active, 'items': items}
 
     def restore(self, saved):
@@ -215,6 +217,7 @@ class ChatController:
         if self.project and self.approve:
             self._chat.workspace.project = self.project
             self._chat.workspace.approve = self._approve
+            self._chat.workspace.check_editor = self.check_editor
             self._chat.workspace.project_access = True
         self._chats.append(self._chat)
 
@@ -230,8 +233,19 @@ class ChatController:
                 self.check_connection(self.provider)
             return True
 
-        return current() and self.approve(self.project, chat.name, self.provider, ws.actual_model,
-                                          kind, summary, detail) is True and current()
+        if not current() or self.approve(self.project, chat.name, self.provider, ws.actual_model,
+                                         kind, summary, detail) is not True:
+            return False
+        needs_editor = kind in ('edit', 'terminal', 'shell', 'gate')
+        if needs_editor and not ws.phone_turn:
+            if ws.git_capture is None:
+                ws.git_capture = git_runs.Capture(ws.project, lambda: ws.stopping)
+            ws.git_capture.begin(kind, detail)
+        if not current():  # Revalidate after any baseline I/O, not just after the dialog.
+            return False
+        if needs_editor and ws.check_editor is not None:
+            ws.check_editor(ws.project)
+        return True
 
     def configure(self, options):
         self._require_idle()
@@ -550,6 +564,9 @@ class ChatController:
             self.review_result = (self.turn, value)
             value = f'Turn {self.turn} · See Review files. Nothing was applied automatically.'
         chat.append('hermes' if kind == 'answer' else 'system', value)
+        receipt, ws.git_review = ws.git_review, None
+        if kind == 'answer' and receipt and (run := git_runs.attach(self.project, receipt)):
+            chat.messages[-1]['gitRun'] = run
         if kind == 'answer' and self.options:
             from .project_env import requests
             chat.messages[-1].update(provider=self.provider, model=ws.actual_model, tier=ws.tier,

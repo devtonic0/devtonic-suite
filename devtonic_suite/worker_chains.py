@@ -130,7 +130,8 @@ class Chains:
         with phone_admission if phone_admission is not None else nullcontext():
             run = store.reserve(provider, model, steps or ['Read the project queue'], check=check)
             try:
-                self.spawn(store, run, provider, model, steps, revision=revision)
+                self.spawn(store, run, provider, model, steps, revision=revision,
+                           desktop_commands=phone_admission is None and steps is not None)
             except Exception:
                 store.fail(run, _START)
                 self.poll(studio, force=True)
@@ -145,7 +146,8 @@ class Chains:
                  '32 assignments, starting with the first ungated one, including a blocked assignment. '
                  'Only approve if you trust the selector. Suite asks separately before running the full gate '
                  '(scripts/gate.sh) and checks for exactly one new receipt. No legacy dispatcher.' if steps is None else
-                 '\n\n'.join(f'{i}. {step}' for i, step in enumerate(steps, 1)))
+                 'Custom workers can request arbitrary shell commands. Full access runs them without asking.\n\n'
+                 + '\n\n'.join(f'{i}. {step}' for i, step in enumerate(steps, 1)))
         description = (f'Folder: {store.project.root}\nProfile: {home.current_profile()}\n'
                        f'Model for all stages: {provider} · {model}\n\n'
                        'Start separate, billable Agent sessions in order. Each can read and share non-private '
@@ -158,7 +160,7 @@ class Chains:
         if self.confirm(description) is not True:
             raise ProjectError('Worker chain declined. Do not retry.')
 
-    def spawn(self, store, run, provider, model, steps, *, revision):
+    def spawn(self, store, run, provider, model, steps, *, revision, desktop_commands=False):
         # A replacement during reservation is not consent. The child checks
         # the original file identity before it can start any work.
         profile = home.current_profile()
@@ -168,6 +170,9 @@ class Chains:
         # an anonymous pipe, not in argv, the environment or a replay queue.
         job = dict(root=str(store.project.root), identity=store.identity, profile=profile,
                    revision=list(revision[1]), route=[provider, model], run=run, steps=steps)
+        allow_shell = desktop_commands is True and steps is not None
+        if allow_shell:
+            job['desktop_commands'] = True
         payload = json.dumps(job, ensure_ascii=False).encode() + b'\n'
         env = {key: value for key, value in os.environ.items()
                if key.upper() in home._KEEP or key.startswith(('LC_', 'XDG_'))
@@ -186,7 +191,7 @@ class Chains:
                         if not line.endswith(b'\n'):
                             break
                         kind, summary, detail = json.loads(line)
-                        if kind not in ('edit', 'terminal', 'output', 'gate') or not all(
+                        if not (kind in ('edit', 'terminal', 'output', 'gate') or kind == 'shell' and allow_shell) or not all(
                                 isinstance(item, str) for item in (kind, summary, detail)):
                             break
                         # Only the host knows this is a reviewed queue launch.

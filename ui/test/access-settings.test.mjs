@@ -40,6 +40,13 @@ test('Agent permissions shows the effective window override and the policy after
   assert.match(agent({}), /Project access lets the model/);
 });
 
+test('Full access spells out shell authority and the separate OS prompt', () => {
+  const { full } = cards();
+  assert.match(full, /shell commands.*without asking/);
+  assert.match(full, /outside the project/);
+  assert.match(full, /sudo.*password/);
+});
+
 test('both settings explain their own lock and offer the right way back, even far down Settings', () => {
   for (const [changes, reason, action] of [
     [{ project: '' }, /Open a project/, /Open folder/],

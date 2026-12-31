@@ -224,6 +224,20 @@ class WindowsPolicyTests(_Fixture):
             job._collect(21, 11, self.stopped)
         self.api.ReadFile.assert_not_called()
 
+    def test_workspace_job_discards_large_logs_but_requires_eof_and_the_real_status(self):
+        job = win.WindowsJob(self.tools.project)
+        self.addCleanup(job.close)
+        self.api.WAIT_OBJECT_0 = self.api.WaitForSingleObject.return_value = 0
+        self.api.GetExitCodeProcess.return_value = 16
+        self.api.ERROR_BROKEN_PIPE = 109
+        eof = BrokenPipeError()
+        eof.winerror = 109
+        cap = project_command._OUTPUT
+        self.api.PeekNamedPipe.side_effect = [(cap + 100, 0), (100, 0), eof]
+        self.api.ReadFile.side_effect = [(b'x' * cap, 0), (b'x' * 100, 0)]
+        self.assertEqual(job._collect(21, 11, self.stopped, drain=True), (16, None))
+        self.assertEqual(self.api.ReadFile.call_count, 2)
+
     def test_queue_flag_does_not_relax_git_install_or_selector_output(self):
         script = self.root / project_command.QUEUE_SCRIPT
         script.parent.mkdir(parents=True)

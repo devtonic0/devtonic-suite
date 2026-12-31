@@ -113,6 +113,8 @@ def messages_for_disk(messages):
             clean['activity'] = True
         if who == 'hermes' and profile.public_route(row.get('provider'), row.get('model')):
             clean.update(provider=row['provider'], model=row['model'])
+        if who == 'hermes' and run_id(row.get('gitRun')):
+            clean['gitRun'] = row['gitRun']
         rows.append(clean)
         remaining -= size
     return rows[::-1]

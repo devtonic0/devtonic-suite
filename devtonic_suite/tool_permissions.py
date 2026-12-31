@@ -13,7 +13,7 @@ from .profile import public_route
 from .project import Project, ProjectError
 
 
-_KINDS = ('read', 'edit', 'terminal', 'output', 'context')
+_KINDS = ('read', 'edit', 'terminal', 'shell', 'output', 'context')
 _BAD = 'Cannot verify tool permissions. Check the project, profile and permission files.'
 _LIMIT = 128 * 1024
 _HEX = re.compile('[0-9a-f]{64}')
@@ -44,6 +44,12 @@ def _grant(provider, model, kind, detail):
         if (not isinstance(argv, list) or not argv or not all(
                 isinstance(arg, str) and arg.isprintable() and arg != '*' for arg in argv)):
             return None
+    elif kind == 'shell':
+        # A shell text is never equivalent to a legacy argv grant or a pattern.
+        from .workspace_command import valid_script
+        if not valid_script(detail):
+            return None
+        argv = detail
     return _digest([provider, model, kind, argv])
 
 

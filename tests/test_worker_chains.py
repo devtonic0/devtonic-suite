@@ -558,7 +558,8 @@ class WorkerTests(unittest.TestCase):
                     events.append('reserve')
                     return reserve(*args, **kwargs)
 
-                def spawn(*args, revision):
+                def spawn(*args, revision, desktop_commands=False):
+                    self.assertFalse(desktop_commands)
                     events.append('spawn')
                     self.launches.append((args, revision))
 
@@ -593,6 +594,7 @@ class WorkerTests(unittest.TestCase):
         channel = PhoneActions(app, controls=True, work=True)
         args = self.phone_scope(channel.call('state', {}), steps=self.steps)
         view = channel.call('workerStart', args, admission=nullcontext())
+        self.assertEqual(self.command_scopes, [False])
         (_, run, provider, model, steps), _ = self.launches[0]
         session, started, cancelled = Mock(), Event(), Event()
         def answer(text):
@@ -895,7 +897,9 @@ class WorkerTests(unittest.TestCase):
         chat = ChatController(factory=Mock(), approve=Mock(return_value=True))
         chat.default_route = ('custom', 'demo')
         chains = Chains(self.user, Mock(return_value=allow), Mock(return_value=False))
-        def capture(*args, revision):
+        self.command_scopes = []
+        def capture(*args, revision, desktop_commands=False):
+            self.command_scopes.append(desktop_commands)
             self.launches.append((args, revision))
         self.enterContext(patch.object(chains, 'spawn', side_effect=capture))
         app = studio.Studio(chat, store=workspace_store.WorkspaceStore(), chains=chains)
@@ -930,6 +934,7 @@ class WorkerTests(unittest.TestCase):
         origin = app.chat.active
         run = self.start(app)
         self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.command_scopes, [True])
         self.assertEqual(self.launches[0][1], home.revision())
         self.assertEqual(app.state()['workers']['runs'][0]['status'], 'starting')
         self.assertEqual(app.chat.state()['messages'][-1]['who'], 'worker')

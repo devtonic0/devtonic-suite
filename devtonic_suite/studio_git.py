@@ -279,7 +279,7 @@ class _Reader(_GitView):
                 path = name.decode()
                 if not path or len(path) > 1024:
                     continue
-                relative = _relative(path)
+                relative = self.project.relative(path) if path == '.gitignore' else _relative(path)
                 if (relative.as_posix() != path or self.project._in_profile(self.project.root / relative)
                         or not self.reviewable(relative)):
                     continue
@@ -311,6 +311,8 @@ class _Reader(_GitView):
                     blocked.add(directory.as_posix())
                     continue
             ignore = _metadata(self.project, directory / '.gitignore', MAX_BYTES)
+            if not directory.parts and ignore is not None and self.project._allow_gitignore:
+                paths.add(self.project.relative('.gitignore').as_posix())
             if ignore:
                 size += len(ignore)
                 if size > _OUTPUT:
@@ -446,7 +448,7 @@ class _Reader(_GitView):
             if name != oid or kind != b'blob' or data[pos:pos + 1] != b'\n':
                 raise ProjectError(_UNAVAILABLE)
             try:
-                result[oid] = _decode(data[end + 1:pos])[0]
+                result[oid] = _decode(data[end + 1:pos], for_tools=self.project._for_tools)[0]
             except ProjectError:
                 self.skipped = True
             pos += 1
@@ -474,7 +476,7 @@ def _diff(path, before, after):
 
 class GitController:
     def __init__(self, project):
-        self.project = project
+        self.project = project.for_git() if project is not None else None
         self._draft_identity = self._draft_scope = None
         self.invalidate()
 

@@ -222,6 +222,19 @@ class OpenWindowTests(unittest.TestCase):
             self.forward(self.remote.id, 'send', dict(id=1, version=2, text='old project'))
         self.assertEqual(self.calls, [])
 
+    def test_worker_title_consent_is_per_link_and_per_read_not_a_cached_window_capability(self):
+        def receiving(permit, name, args):
+            with permit.admission(lambda: True):
+                return dict(workerTitles=permit.worker_titles, work=permit.work, args=args)
+
+        target = self.start('Another', receiving)
+        self.link.controls = True
+        for shared in (False, True, False):
+            self.link.set_worker_titles(shared)
+            self.assertEqual(self.forward(target.id), dict(workerTitles=shared, work=False, args={}))
+        with self.assertRaises(ValueError):
+            self.forward(target.id, args={'workerTitles': True})
+
     def test_current_binding_and_scope_required_at_source(self):
         for name, args in [('access.full', {}), ('unlink', {}), ('state', {'window': self.anchor.id}),
                            ('workerQueue', {'id': 1, 'version': 2})]:

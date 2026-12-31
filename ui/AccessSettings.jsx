@@ -113,7 +113,7 @@ export function AccessSettings({ saving }) {
       <h2><ShieldCheck size={16} /> Agent permissions</h2>
       {!project ? <p>Open a project to manage its permissions.</p>
         : unavailable ? <p role="status">Permissions unavailable. Saved rules and Full access cannot be verified.</p>
-          : <><p>{full ? `Full access is on for this window. ${review ? 'Ask first' : 'Project access'} resumes when you turn it off.`
+          : <><p>{full ? `Full access is on for this project tab. ${review ? 'Ask first' : 'Project access'} resumes when you turn it off.`
             : review ? 'Ask first is on. Review ordinary file and output requests unless a saved rule applies.'
             : 'Project access lets the model read and edit project files and receive checked output automatically. Commands that run code or discard work need permission.'}</p>
             <p>Change <strong>Review routine tools</strong> in Config → Agent. <strong>Always allow</strong> remembers a rule for this folder, profile and model. Command rules match exact arguments or shell text.</p></>}
@@ -138,7 +138,19 @@ export function AccessSettings({ saving }) {
       {linked && phone !== 'unavailable' && <>
         <p><strong>{access.work ? 'Project work enabled' : 'Chat only'} · {access.windows ? 'All open workspaces' : 'This window only'}</strong></p>
         <p>New links show Tasks and can pause, resume or stop worker chains. {access.work && 'Every phone message can use project tools. Messages and workers follow desktop permissions and may incur charges. '}The phone cannot approve tools.</p>
-        <p>{access.windows && 'Keep this window open to use the switcher. '}To change access, save your phone drafts, unlink and pair again.</p>
+        {typeof access.workerTitles === 'boolean' && <>
+          <div className="access-row">
+            <span role="status">Worker titles · {access.workerTitles ? 'Shared' : 'Hidden'}</span>
+            {access.workerTitles
+              ? <button className="tb-btn" disabled={pending} onClick={() => run('phone.hideWorkerTitles')}>Hide worker titles</button>
+              : <button className="tb-btn" disabled={pending || !!reason} aria-describedby={reason ? phoneHint : undefined}
+                onClick={() => run('phone.shareWorkerTitles')}>Share worker titles</button>}
+          </div>
+          {!access.workerTitles && <AccessHint id={phoneHint} reason={reason} />}
+          <p>Share short titles from stage first lines and the current checklist item for recent and new runs.
+            {' '}These can reveal a short prompt. Applies to {access.windows ? 'all shared windows and tabs, including later ones' : 'this project tab only'} until you hide titles, change this folder or close the linked tab.</p>
+        </>}
+        <p>{access.windows && 'Keep this window open to use the switcher. '}To change project work or workspace access, save your phone drafts, unlink and pair again.</p>
       </>}
       {phone === 'unavailable' ? <p role="alert">Check profile permissions and reopen Suite, or unlink to remove the saved pairing.</p>
         : <p>Your phone reconnects when you reopen this workspace window. Unlink to stop access. Full access is not required.</p>}
@@ -148,16 +160,16 @@ export function AccessSettings({ saving }) {
       <div className="update-controls">
         <button role="switch" type="button" aria-label="Full access" aria-checked={full}
           disabled={!!fullReason || pending} aria-describedby={fullReason ? fullHint : undefined}
-          title={fullReason?.text || (full ? 'Turn off Full access' : 'Review Full access for this window')}
+          title={fullReason?.text || (full ? 'Turn off Full access' : 'Review Full access for this project tab')}
           onClick={() => run('access.full', { enabled: !full })}>Full access
-          <strong aria-hidden>{unavailable ? 'Unavailable' : full ? 'On · this window' : 'Off'}</strong>
+          <strong aria-hidden>{unavailable ? 'Unavailable' : full ? 'On · this tab' : 'Off'}</strong>
         </button>
       </div>
       <AccessHint id={fullHint} reason={fullReason} />
       {failure?.name === 'access.full' && <p role="alert">{failure.message}</p>}
       <p>Desktop chats and custom workers started here can run shell commands without asking. They run as you and can change files outside the project. Only enter a sudo password in the system prompt, never in Chat.</p>
-      <p>Also approves file edits, checked output and saved context. Phone project work and saved queues can run builds including Make, but cannot request a general shell. Full gates still require approval.</p>
-      <p>Switching workspaces or closing the window turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
+      <p>Also approves file edits, checked output and saved context. Phone project work and saved queues can run builds including Make, but cannot request a general shell. Full gates and native Git setup still require approval.</p>
+      <p>Full access stays with this tab, even in the background. Changing its folder or closing it turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
     </section>
   </>;
 }

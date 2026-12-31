@@ -524,6 +524,37 @@ test('Settings only reveals unavailable drafts on request and discards exactly t
   expect(link.request.mock.calls.every(([name]) => name === 'state')).toBe(true);
 });
 
+test('Workers shows purpose and live stage progress, drops the current task and retires titles on revoke', async () => {
+  const run = { id: 'a'.repeat(32), status: 'running', done: 1, count: 4, phase: 'Read a file…',
+    revision: 5, canStop: true, canPause: true, canResume: false };
+  const titles = { title: 'Prepare release', stageTitle: 'Check packaging' };
+  const counts = { done: 2, total: 5, live: true };
+  const data = { ...workspace, workerTitles: true,
+    workers: [{ ...run, ...titles, checklist: { ...counts, current: 'Inspect assets' } }] };
+  const { phone, link } = await mount(data);
+  const show = async (workerTitles, changes) => {
+    link.request.mockResolvedValueOnce({ ...data, workerTitles, workers: [{ ...run, ...changes }] });
+    await act(async () => phone.poll());
+  };
+  await visit('Workers');
+  for (const label of ['Prepare release', 'Check packaging', 'Stage 2 of 4', '1 of 4 complete',
+    'Checklist · 2 of 5', 'Inspect assets', run.phase]) expect(screen.getByText(label)).toBeOnTheScreen();
+  await show(true, { ...titles, status: 'gate', phase: '', checklist: { ...counts, done: 5, live: false } });
+  expect(screen.getByText('Waiting for gate')).toBeOnTheScreen();
+  expect(screen.getByText('Last checklist · 5 of 5')).toBeOnTheScreen();
+  expect(screen.getByText('1 of 4 complete')).toBeOnTheScreen();
+  expect(screen.queryByText('Inspect assets')).toBeNull();
+  await show(false, { status: 'paused', phase: '' });
+  expect(screen.getByText('Next · Stage 2 of 4')).toBeOnTheScreen();
+  expect(screen.getByText(/Share worker titles/)).toBeOnTheScreen();
+  for (const label of Object.values(titles)) expect(screen.queryByText(label, { includeHiddenElements: true })).toBeNull();
+  await show(undefined, { status: 'failed', phase: '' });
+  expect(screen.getByText('Failed')).toBeOnTheScreen();
+  expect(screen.getByText(/Check Workers on your computer/)).toBeOnTheScreen();
+  expect(screen.queryByText(/Checklist ·/)).toBeNull();
+  expect(link.request.mock.calls.every(([name]) => name === 'state')).toBe(true);
+});
+
 test('Workers only controls the chosen run and resets confirmation on a changed revision', async () => {
   const run = { id: 'a'.repeat(32), status: 'running', done: 1, count: 4, phase: 'Checking the build',
     revision: 5, canStop: true, canPause: true, canResume: false };

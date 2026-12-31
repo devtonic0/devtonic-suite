@@ -25,6 +25,25 @@ const worker = r => progress(r) && r.count > 0 && r.count <= 32 && runId(r.id) &
   ['starting', 'running', 'pausing', 'paused', 'gate', 'stopping', 'stopped', 'interrupted', 'failed', 'done'].includes(r.status) &&
   string(r.phase) && [r.canStop, r.canPause, r.canResume].every(value => typeof value === 'boolean');
 
+// v1 snapshots can predate worker titles entirely. A title is display-only,
+// valid only on the same snapshot that declares desktop consent.
+const workerTitle = value => string(value) && value.length <= 128 && value.trim().length > 0 &&
+  !/[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/u.test(value) && [...value].length <= 64;
+
+function workerProgress(row, shared) {
+  if (!worker(row)) return false;
+  for (const key of ['title', 'stageTitle']) {
+    if (row[key] !== undefined && (!shared || !workerTitle(row[key]))) return false;
+  }
+  const list = row.checklist;
+  if (list === undefined) return true;
+  const hasCurrent = list?.current !== undefined;
+  return exact(list, hasCurrent ? ['done', 'total', 'live', 'current'] : ['done', 'total', 'live']) &&
+    count(list.done) && count(list.total) && list.total > 0 && list.done <= list.total &&
+    typeof list.live === 'boolean' && (!list.live || ['running', 'pausing'].includes(row.status)) &&
+    (!hasCurrent || (shared && list.live && list.done < list.total && workerTitle(list.current)));
+}
+
 function validWindows({ window, windows, draftScope }) {
   if (window === undefined && windows === undefined) return draftScope === undefined || runId(draftScope);
   if (draftScope !== undefined) return false;
@@ -46,7 +65,9 @@ function isSnapshot(data) {
       (exact(data.work, ['canPrompt', 'canStart', 'promptReason', 'startReason']) &&
        typeof data.work.canPrompt === 'boolean' && typeof data.work.canStart === 'boolean' &&
        string(data.work.promptReason) && string(data.work.startReason))) &&
-    (data.workers == null || (rows(data.workers, worker) && data.workers.length <= 12)) &&
+    (data.workerTitles === undefined || (typeof data.workerTitles === 'boolean' && data.workers !== undefined)) &&
+    (data.workers == null || (Array.isArray(data.workers) && data.workers.length <= 12 &&
+      data.workers.every(row => workerProgress(row, data.workerTitles === true)))) &&
     (data.tasks == null || (progress(data.tasks) && rows(data.tasks.items, task) &&
       data.tasks.items.length <= Math.min(100, data.tasks.count))) &&
     (m === null || (integer(m?.count) && integer(m.done) && m.done >= 0 && m.count >= m.done &&

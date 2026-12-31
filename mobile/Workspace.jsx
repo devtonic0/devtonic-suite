@@ -24,7 +24,7 @@ import CircleDashed from 'lucide-react-native/icons/circle-dashed';
 import Square from 'lucide-react-native/icons/square';
 import { Button, Card, Choice, Detail, Heading, Label, Notice, UnlinkButton, common as c, mono, useColors } from './ui';
 import { Chat } from './Chat';
-import { messageAction, validSteps, windowTitle } from './session.mjs';
+import { messageAction, validSteps, windowTitle, workerNotice, workerView } from './session.mjs';
 
 const sections = { Chat: MessageSquare, History: HistoryIcon, Agents: Bot, Workers: Workflow, Tasks: ListChecks, Mission: Flag, Settings: SettingsIcon };
 const drawerWidth = 316;
@@ -286,24 +286,44 @@ function Tasks({ chat, tasks }) {
   </ScrollView>;
 }
 
-const workerStatus = { starting: 'Starting', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
-  gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
-
-function Worker({ row, chat, phone, disabled }) {
+function Worker({ row, chat, phone, disabled, shared }) {
   const p = useColors();
   const [confirm, setConfirm] = useState(false);
   const gate = row.status === 'gate';
+  const view = workerView(row, shared);
+  const color = p[view.tone];
   async function control(name) {
     setConfirm(false);
     await phone.act(name, chat, row);
   }
-  return <Card>
-    <View style={c.row}>
-      <Workflow color={p.accent} size={21}/>
-      <View style={c.flex}><Heading>{workerStatus[row.status]}</Heading><Detail>Run {row.id.slice(0, 8)}</Detail></View>
+  return <Card style={{ gap: 12 }}>
+    <View style={{ gap: 6 }}>
+      <View style={c.row}>
+        <Workflow color={color} size={17}/>
+        <Detail style={{ color, flex: 1, fontWeight: '600' }}>{view.status}</Detail>
+        <Detail style={{ fontFamily: mono, fontSize: 12 }}>Run {row.id.slice(0, 8)}</Detail>
+      </View>
+      <Heading>{view.title}</Heading>
     </View>
-    <Progress count={row.count} done={row.done}/>
-    {!!row.phase && <Detail>{row.phase}</Detail>}
+    <View style={{ gap: 6 }}>
+      <View style={[c.row, { justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 0 }]}>
+        <Detail style={{ color: p.fg, fontWeight: '600' }}>{view.stage}</Detail>
+        <Detail>{row.done} of {row.count} complete</Detail>
+      </View>
+      <View accessibilityRole="progressbar" accessibilityLabel="Stages completed"
+        accessibilityValue={{ min: 0, max: row.count, now: row.done }} style={[s.track, { backgroundColor: p.edge }]}>
+        <View style={{ height: '100%', width: `${100 * row.done / row.count}%`, backgroundColor: row.done === row.count ? p.green : p.accent }}/>
+      </View>
+      {!!view.stageTitle && <Text style={[c.body, { color: p.fg }]}>{view.stageTitle}</Text>}
+      {!!view.note && <Detail>{view.note}</Detail>}
+    </View>
+    {!!view.checklist && <View style={row.checklist && { gap: 4, padding: 10, borderRadius: 10, backgroundColor: p.tint }}>
+      <View style={c.row}>
+        {!!row.checklist && <ListChecks color={p.ink} size={16}/>}
+        <Detail style={[c.flex, row.checklist && { color: p.ink, fontWeight: '600' }]}>{view.checklist}</Detail>
+      </View>
+      {!!view.current && <Text style={[c.body, { color: p.fg }]}>{view.current}</Text>}
+    </View>}
     {row.canResume && !confirm && <Detail>Continuing this chain may incur model charges.</Detail>}
     {confirm && row.canStop ? <>
       <View>
@@ -385,15 +405,16 @@ function Launch({ state, currentWindow, phone, disabled, list }) {
 }
 function Workers({ state, currentWindow, phone, disabled }) {
   const list = useRef(null);
-  const { chat, work, workers } = state.data;
+  const { chat, work, workers, workerTitles: shared } = state.data;
+  const notice = workerNotice(shared);
   return <ScrollView ref={list} contentContainerStyle={c.page} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-    {work ? <Launch key={chat.id} {...{ state, currentWindow, phone, disabled, list }}/> :
-      <Detail>To start workers, save drafts, update Suite, unlink and pair again with Allow project work on your computer.</Detail>}
+    {work && <Launch key={chat.id} {...{ state, currentWindow, phone, disabled, list }}/>}
     {workers?.length ? <>
-      <Detail>Stopping a chain does not stop the chat.</Detail>
-      {workers.map(row => <Worker key={`${row.id}:${row.revision}`} {...{ row, chat, phone, disabled }}/>)}
+      {!!notice && <Detail>{notice}</Detail>}
+      {workers.map(row => <Worker key={`${row.id}:${row.revision}`} {...{ row, chat, phone, disabled, shared }}/>)}
     </> : <Card><Detail>{workers === undefined ? olderLink
       : workers === null ? 'Worker status is unavailable. Check Workers on your computer.' : 'No worker runs yet.'}</Detail></Card>}
+    {!work && Array.isArray(workers) && <Detail>Starting workers requires Allow project work. To change this, save drafts and pair again on your computer.</Detail>}
   </ScrollView>;
 }
 function Mission({ mission }) {

@@ -297,6 +297,34 @@ test('worker controls bind to the displayed chain only and malformed task or wor
   link.close();
 });
 
+test('worker progress is response-only, checked and optional even on a shared window', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const window = hex(16), windows = [{ id: window, project: snapshot.project, slot: snapshot.slot }];
+  const row = { id: hex(16), revision: 5, count: 3, done: 1, status: 'running', phase: 'Working…',
+    canStop: true, canPause: true, canResume: false };
+  const counts = { done: 2, total: 3, live: true };
+  const details = { title: '🦉'.repeat(64), stageTitle: 'Review', checklist: { ...counts, current: 'Check layout' } };
+  const state = (workerTitles, fields) => ({ ...snapshot, window, windows, workers: [{ ...row, ...fields }],
+    ...(workerTitles === undefined ? {} : { workerTitles }) });
+  await assert.rejects(link.request('state', { window, workerTitles: true }), /Invalid/);
+  await assert.rejects(link.request('phone.shareWorkerTitles', {}), /Invalid/);
+  for (const valid of [state(undefined, {}), state(false, { checklist: counts }), state(true, details)]) {
+    const pending = link.request('state', { window });
+    const { id } = s.read();
+    for (const bad of [state(1, {}), state(undefined, details), state(false, details),
+      state(true, { title: 'a'.repeat(65) }), state(true, { title: 'a\nb' }), state(true, { stageTitle: 'bad\u202e' }),
+      state(true, { checklist: { ...counts, total: 1 } }), state(true, { checklist: { ...counts, rows: [] } }),
+      state(true, { checklist: { ...counts, current: 'stale', live: false } }),
+      state(true, { status: 'gate', checklist: counts }), state(true, { checklist: { ...counts, current: 'x\r' } })]) {
+      s.reply(id, bad);
+    }
+    s.reply(id, valid);
+    assert.deepEqual(await pending, valid);
+  }
+  link.close();
+});
+
 test('window and work extensions are independently optional, complete and bounded', async () => {
   const { link, resume } = harness();
   const s = await resume();

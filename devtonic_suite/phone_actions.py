@@ -2,9 +2,11 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import secrets
+import unicodedata
 
-from . import home
+from . import home, worker_tasks
 from .phone_link import WORKER_CONTROLS, _valid_action
 from .profile import public_route
 from .project import ProjectError, check_private_text
@@ -25,10 +27,10 @@ def _text(value, limit):
     return value if len(value) <= limit else value[:limit] + '…'
 
 
-def _messages(rows):
+def _messages(rows, budget=125000):
     # Budget even for emitters using JSON ASCII escapes. Never include file reviews,
     # drafts, raw tool traffic, usage records or the model's request history.
-    remaining = 125000
+    remaining = min(125000, budget)
     messages = []
     for row in reversed(rows[-100:]):
         if row.get('who') not in ('user', 'hermes', 'system'):
@@ -71,19 +73,88 @@ def _tasks(project):
     return {'count': len(rows), 'done': sum(row['done'] for row in rows), 'items': items}
 
 
-def _workers(chains):
+def _worker_title(value):
+    # These are existing journal labels, not prompts. Check *before* clipping:
+    # a credential or private suffix can extend beyond the visible first line.
+    if not isinstance(value, str) or not 0 < len(value) <= 512:
+        return ''
+    try:
+        from agent.redact import redact_sensitive_text
+        check_private_text(value, for_tools=True)
+        if redact_sensitive_text(value, force=True, redact_url_credentials=True) != value:
+            return ''
+        line = value.partition('\n')[0].replace('\t', ' ')
+        if not line.isprintable() or re.search(r'[<>/\\`]|DEVTONIC_(?:ENV|SECRET)_REQUEST:',
+                                               unicodedata.normalize('NFKC', line), re.I):
+            return ''
+        title = ' '.join(line.split())
+        check_private_text(title, for_tools=True)
+        return title if len(title) <= 64 else title[:63].rstrip() + '…'
+    except Exception:
+        return ''  # No redactor, no disclosure. Status and controls still work.
+
+
+def _worker_phase(row):
+    # Never expose arbitrary journal text, command output or error details.
+    from .turn_plan import _LABELS
+    if row['status'] not in ('running', 'pausing'):
+        return ''
+    phase = row['phase']
+    if phase in ('Working…', 'Waiting for approval…', 'Checking the project handoff…',
+                 'Waiting for full gate approval on the computer…', 'Preparing a disposable checkout…',
+                 'Preparing full gate…', 'Running full verification…'):
+        return phase
+    label, _, result = phase.partition(' · ')
+    if label.removesuffix('…') in _LABELS.values() and (
+            label.endswith('…') and not result or result in ('Done', 'Unavailable', 'Not completed', 'Unsupported command')):
+        return phase
+    return ''
+
+
+def _worker_checklist(row, index, share):
+    stages = row.get('tasks')
+    if not isinstance(stages, list) or len(stages) != len(row['labels']) or not stages[index]:
+        return None
+    # Revalidate just this stage with the journal's strict schema and redactor.
+    # Don't rescan an entire history on every phone poll or reuse a prior turn.
+    stage = stages[index]
+    selected = [None] * len(stages)
+    selected[index] = stage
+    try:
+        if not worker_tasks.valid(dict(row, tasks=selected)):
+            return None
+    except Exception:
+        return None
+    summary = dict(done=stage['done'], total=stage['total'], live=stage['live'])
+    if share and stage['live']:
+        current = next((item['content'] for item in stage['rows'] if item['status'] == 'in_progress'), '')
+        if title := _worker_title(current):
+            summary['current'] = title
+    return summary
+
+
+def _workers(chains, *, worker_titles=False):
     if not chains or chains.state['error']:
         return None
     workers = []
-    for row in chains.state['runs']:
-        # Only counters and host progress. Stage names can contain the entire
-        # prompt. Keep reports, file lists, errors and model inputs on desktop.
+    for row in chains.state['runs'][:12]:
         status = row['status']
         count, done = len(row['labels']), len(row['results'])
-        workers.append(dict(id=row['id'], revision=row['revision'], status=status, done=done, count=count,
-                            phase=_text(row['phase'], 120), canStop=status in ACTIVE and status != 'stopping',
-                            canPause=status == 'running' and done + 1 < count,
-                            canResume=status in ('pausing', 'paused', 'gate')))
+        # Only committed results advance a stage. A gate can still be waiting
+        # after a complete checklist; a pause points at the next stage.
+        index = min(done, count - 1)
+        worker = dict(id=row['id'], revision=row['revision'], status=status, done=done, count=count,
+                      phase=_worker_phase(row), canStop=status in ACTIVE and status != 'stopping',
+                      canPause=status == 'running' and done + 1 < count,
+                      canResume=status in ('pausing', 'paused', 'gate'))
+        if worker_titles is True:
+            if title := _worker_title(row['labels'][0]):
+                worker['title'] = title
+            if index and (title := _worker_title(row['labels'][index])):
+                worker['stageTitle'] = title
+        if checklist := _worker_checklist(row, index, worker_titles is True):
+            worker['checklist'] = checklist
+        workers.append(worker)
     return workers
 
 
@@ -159,7 +230,7 @@ class PhoneActions:
             self.studio.chat.check_scope(*scope)
             yield
 
-    def _state(self):
+    def _state(self, worker_titles):
         studio = self.studio
         chat = studio.chat.state()
         view = {k: chat[k] for k in ('id', 'version', 'busy', 'canStop')}
@@ -175,16 +246,20 @@ class PhoneActions:
                     status=_text(chat['status'], 120), queue=len(chat['pending']), canSend=not reason,
                     sendReason=_text(reason, 160),
                     chats=[{'id': c['id'], 'name': _text(c['name'], 80)} for c in chat['chats']],
-                    messages=_messages(chat['messages']),
                     plan=[{'text': _text(row['content'], 160), 'status': row['status']} for row in chat['plan'][:100]])
         data = {'project': _text(self.project.root.name, 128), 'slot': studio.store.slot if studio.saving else 0,
                 'chat': view, 'mission': _mission(studio)}
-        if self.controls:
-            workers = _workers(studio.chains)
-            self._worker = workers[0].copy() if workers else None
-            data.update(workers=workers, tasks=_tasks(self.project))
+        if self.controls is True:
+            workers = _workers(studio.chains, worker_titles=worker_titles)
+            # Keep only the control ticket. No title or checklist cache.
+            self._worker = {k: workers[0][k] for k in ('id', 'revision', 'canPause', 'canResume', 'canStop')} if workers else None
+            data.update(workers=workers, tasks=_tasks(self.project), workerTitles=worker_titles is True)
             if self._work_enabled:
                 data['work'] = self._work_state(chat, reason)
+        # Reserve space for up to 32 window labels, routing and framing. Give
+        # up older messages first, never an active worker or a control ticket.
+        used = len(json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode())
+        view['messages'] = _messages(chat['messages'], 238000 - used)
         return data
 
     @staticmethod
@@ -208,7 +283,7 @@ class PhoneActions:
         with admission:
             self.studio.chains.control(self.studio, row['id'], action, args.get('revision'))
 
-    def call(self, name, args, *, admission=None):
+    def call(self, name, args, *, admission=None, worker_titles=False):
         if (not _valid_action(name, args) or 'window' in args or name == 'unlink'
                 or (name != 'state' and admission is None) or (name in _WORK and not self._work_enabled)):
             raise ValueError('Unsupported phone request.')
@@ -230,7 +305,7 @@ class PhoneActions:
                         if reason:
                             raise ValueError(_CHANGED)
                     self.studio.phone_action(name, dict(args, version=self._scope[1]), admission)
-            value = self._state()
+            value = self._state(worker_titles)
             self._check()
             return value
         except (OSError, ProjectError, UnicodeError):

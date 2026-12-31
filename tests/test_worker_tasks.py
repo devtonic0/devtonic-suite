@@ -130,6 +130,71 @@ class WorkerTaskTests(unittest.TestCase):
         self.assertIn('First handoff', self.prompts[1][0])
         self.assertNotIn('Inspect the fixture', self.prompts[1][0])
 
+    def test_phone_follows_existing_run_without_replaying_the_previous_stage_or_a_gate_task(self):
+        run = self.store.reserve('custom', 'demo', ['Release notes\nPrivate instructions', 'Check the build'])
+
+        def on_phone(share=True):
+            self.view()
+            row, = _workers(self.chains, worker_titles=share)
+            self.assertNotRegex(str(row), 'Private instructions|future item|previous task|report body|private-file|task-id')
+            return row
+
+        with self.store.claim(run):
+            self.store.record_tasks(run, 0, [task('previous task', 'completed')], live=False)
+            self.store.complete_step(run, 'report body')
+            self.assertNotIn('checklist', on_phone())
+            self.store.progress(run, 'Read a file…', ['private-file'])
+            self.store.record_tasks(run, 1, [task('previous task', 'completed'), task('Run unit tests', key='task-id'),
+                                            task('future item', 'pending', 'c')], live=True)
+            limited = on_phone(False)
+            self.assertEqual(limited['checklist'], dict(done=1, total=3, live=True))
+            self.assertNotRegex(str(limited), 'Release notes|Check the build|Run unit tests')
+            shared = on_phone()
+            self.assertEqual((shared['title'], shared['stageTitle']), ('Release notes', 'Check the build'))
+            self.assertEqual(shared['phase'], 'Read a file…')
+            self.assertEqual(shared['checklist'], dict(done=1, total=3, live=True, current='Run unit tests'))
+            self.assertEqual((shared['done'], shared['count']), (1, 2))
+            self.store.wait_for_gate(run)
+            gate = on_phone()
+            self.assertEqual((gate['status'], gate['done']), ('gate', 1))
+            self.assertEqual(gate['checklist'], dict(done=1, total=3, live=False))
+            self.store.control(run, 'resume', gate['revision'])
+            self.store.complete_step(run, 'report body')
+        done = on_phone()
+        self.assertEqual((done['done'], done['stageTitle'], done['checklist']), (2, 'Check the build', gate['checklist']))
+
+    def test_phone_filters_entire_label_and_revalidates_selected_checklist_before_projection(self):
+        run = self.store.reserve('custom', 'demo', ['Release notes'])
+        with self.store.claim(run):
+            self.store.progress(run, 'untrusted phase or output', [])
+            self.store.record_tasks(run, 0, [task('Run checks')], live=True)
+            self.view()
+            raw, = self.chains.state['runs']
+            original = raw['tasks'][0]
+            for title in ('password=bad', 'Check ' + 'x' * 67 + ' token=fixture', 'masked-marker',
+                          'npm_' + 'q' * 20, '<think>raw', '/home/test/file.txt', 'bad\u202econtrol',
+                          'DEVTONIC_SECRET_REQUEST: NAME', 'secret\\x3dfixture', 'x\ud800'):
+                with self.subTest(title=ascii(title)):
+                    raw['labels'] = [title]
+                    raw['tasks'][0] = dict(original, rows=[task(title)])
+                    phone, = _workers(self.chains, worker_titles=True)
+                    self.assertNotIn('title', phone)
+                    self.assertNotIn('stageTitle', phone)
+                    self.assertNotIn('current', phone.get('checklist', {}))
+                    self.assertNotIn('untrusted', str(phone))
+            raw['labels'] = ['Review\t  changes\nPrivate instructions']
+            for malformed in (dict(original, done=True), dict(original, total=4, live=1),
+                              dict(original, done=1), dict(original, output='raw'),
+                              dict(original, rows=[task('Run checks', key='masked-marker')])):
+                raw['tasks'][0] = malformed
+                phone, = _workers(self.chains, worker_titles=True)
+                self.assertNotIn('checklist', phone)
+                self.assertEqual(phone['title'], 'Review changes')
+            raw['tasks'][0] = original
+            with patch.dict(sys.modules, {'agent.redact': None}):
+                phone, = _workers(self.chains, worker_titles=True)
+                self.assertNotRegex(str(phone), 'Review|Run checks|Private instructions')
+
     def test_short_stages_request_fresh_checklists_but_respect_disabled_planning(self):
         def brief(plan):
             yield 'answer', 'STATUS: DONE\n- [ ] Not a tool call'

@@ -245,7 +245,8 @@ def probe(payload):
             expected = ['Update the greeting.'] + (['Read again.'] if followup else [])
             if (users != expected or body['model'] != helpers['MODEL'] or index > 9 or set(tools) != {
                     'list_files', 'search_files', 'read_file', 'edit_file', 'write_file', 'terminal',
-                    'start_worker_chain', 'read_progress', 'update_progress'}):
+                    'start_worker_chain', 'read_progress', 'update_progress', 'git_status', 'git_init',
+                    'git_stage', 'git_commit', 'github_status', 'github_publish_private'}):
                 return self.send_error(400, 'Wrong project tools, conversation or model')
             results = [json.loads(m['content']) for m in body['messages'] if m['role'] == 'tool']
             if (len(results) != (index - 8 if followup else index)

@@ -14,6 +14,7 @@ from .desktop_actions import valid_action
 from .local_models import valid_request as local_request
 from .profile import _unique
 from .project import Project, ProjectError
+from .project_tabs import valid_request as tab_request
 from .setup import valid_request
 from .studio_chat import ChatController
 from .studio_files import FilesController
@@ -74,6 +75,7 @@ def decode(raw, token):
                         or access_request(data['name'], data['args'])
                         or worker_store.valid_request(data['name'], data['args'])
                         or workspace_state.valid_request(data['name'], data['args'])
+                        or tab_request(data['name'], data['args'])
                         or preferences.valid_request(data['name'], data['args'])
                         or browser.valid_request(data['name'], data['args'])
                         or electron_history.valid_request(data['name'], data['args'])

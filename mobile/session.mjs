@@ -72,6 +72,43 @@ export function messageAction({ chat, work }) {
   return { name: work ? 'work' : 'send', label: work ? 'Send project prompt' : 'Send message', reason };
 }
 
+const workerStatus = { starting: 'Starting', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
+  gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
+
+export function workerNotice(shared) {
+  if (shared === true) return '';
+  return shared === false ? 'For titles, open Settings → Mobile companion → Share worker titles in the linked window on your computer.'
+    : 'This desktop shares basic status only. Update Suite on your computer for worker details.';
+}
+
+// Both companions display the current poll, never the last nonempty title or
+// checklist. Only completed stages count toward chain progress, even at a gate.
+export function workerView(row, shared) {
+  const { status, count, done, checklist } = row;
+  const live = status === 'running' || status === 'pausing';
+  const stage = `Stage ${Math.min(done + 1, count)} of ${count}`;
+  const title = shared === true && row.title;
+  const active = live && checklist?.live;
+  const current = active && shared === true && checklist.current;
+  const note = {
+    gate: 'Verify on your computer, then recheck the gate. This stage hasn’t passed yet.',
+    failed: 'Check Workers on your computer for the failure details.',
+    interrupted: 'Check Workers on your computer before restarting.',
+    stopping: 'Waiting for the worker to stop.',
+  }[status];
+  return {
+    status: workerStatus[status],
+    tone: status === 'done' ? 'green' : status === 'failed' ? 'red' : live || status === 'starting' ? 'accent' : 'amber',
+    title: title || (shared === true ? 'Title unavailable' : count === 1 ? 'Single worker' : `${count}-stage chain`),
+    stage: status === 'paused' ? `Next · ${stage}` : stage,
+    stageTitle: shared === true && row.stageTitle !== title && row.stageTitle,
+    note: note || (live && !(current && row.phase === 'Working…') && row.phase),
+    checklist: checklist ? `${active ? 'Checklist' : 'Last checklist'} · ${checklist.done} of ${checklist.total}`
+      : live && shared !== undefined ? 'No checklist reported for this stage.' : '',
+    current,
+  };
+}
+
 // Distinguish namesakes without sending full project paths to the phone.
 export function windowTitle({ windows = [] }, row) {
   const title = `${row.project} · Window ${row.slot}`;
@@ -178,7 +215,13 @@ export function createSession(link) {
   }
   function refused(message) {
     // Keep the delivery warning, not a history of previous refusals.
-    show({ ...state, action: null, notice: warning(state.data, message) });
+    let { data } = state;
+    if (data.workerTitles === true && data.workers) {
+      // A native dialog can defer a refresh during revocation. Keep the
+      // control tickets, but don't leave old titles or tasks on screen.
+      data = { ...data, workers: data.workers.map(({ title, stageTitle, checklist, ...row }) => row) };
+    }
+    show({ ...state, data, action: null, notice: warning(data, message) });
     return false;
   }
   function disconnected(error) {

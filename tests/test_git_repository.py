@@ -45,13 +45,12 @@ class RepositoryTests(unittest.TestCase):
             self.git('add', self.file.name)
             self.git('commit', '-qm', 'First')
 
-    def repo(self, *, partial=False):
+    def repo(self):
         from devtonic_suite.git_repository import Repository
 
         with tempfile.TemporaryDirectory(dir=self.home) as work:
             reader = studio_git._Reader(self.project, self.git_bin, Path(work))
             changes = {(g, p): (a, b) for g, p, _, a, b in reader.changes(reader.commit)}
-            reader.limited |= partial
             repo = Repository(reader, changes)
             reader.check()
         self.assertFalse(Path(work).exists())
@@ -417,7 +416,12 @@ class RepositoryTests(unittest.TestCase):
         self.file.write_bytes(b'public\n')
         self.git('add', self.file.name)
         self.assertTrue(self.repo().info['stagedSafe'])
-        self.assertFalse(self.repo(partial=True).info['stagedSafe'])
+        # Limit the actual staged preview, not just the working-tree inventory.
+        (self.root / 'second.txt').write_bytes(b'also staged\n')
+        self.git('add', 'second.txt')
+        with patch.object(studio_git, '_MAX_CHANGES', 1):
+            self.assertFalse(self.repo().info['stagedSafe'])
+        self.assertTrue(self.repo().info['stagedSafe'])
         for name, data in (('.env', b'private'), ('other', b'password=withheld'), ('binary', b'\0'),
                            ('too-long', b'line\n' * 3100)):
             with self.subTest(name=name):

@@ -1,10 +1,16 @@
 ## Devtonic Suite developer preview
 
+**Project tabs:** Choose **+ New tab** above Chat to open another folder without closing your editor or interrupting a conversation. Switch with Ctrl+Tab or Ctrl+Shift+Tab. Return to a tab marked **Review** to answer its prompt. You can still open a separate window.
+
+**Workers on your phone:** The Android and browser apps show the current stage and checklist counts when available. On the linked computer, choose **Settings → Mobile companion → Share worker titles** to also see a short description and the current task. Sharing is off by default. Existing links with Workers don’t need a new pairing for this option.
+
+**Git setup from Chat:** Ask Suite to initialize Git, write a root `.gitignore`, stage named files or create the first commit. For a new private GitHub repository, specify the owner and name. Confirm each change on the computer, even with Full access. GitHub publication needs GitHub CLI sign-in and a separately reviewed initial commit on `main`.
+
 **New project** creates a folder with `devtonic.config.json` and opens it. For an existing folder, choose **Scan project** to preview Mission phases and Progress tasks locally before saving. Scan again in Mission to add suggestions without replacing existing work. Desktop Chat with **Project access** can now read and update saved tasks and phase status. Use **Chat only** to disable tools.
 
 **Make from your phone:** Update Suite on the computer. Project-enabled phone Chat, phone-started workers and saved queues now support `make`, `make -k check` and `make -j2 test` in the project root. Make runs project code on the computer. Review it there unless an exact rule or Full access applies. A failed build shows the exit code instead of a generic failure. The phone cannot approve commands or request a general shell.
 
-Desktop Chat and custom workers started on the computer can run your own shell commands, including `blood build` and `make`. Review the exact script before it runs. **Settings → Danger zone → Full access** runs commands as your user without further Suite prompts for this workspace window. Only enable it for trusted projects and models. Enter a sudo password only in the system dialog, never in chat.
+Desktop Chat and custom workers started on the computer can run your own shell commands, including `blood build` and `make`. Review the exact script before it runs. **Settings → Danger zone → Full access** runs commands as your user without further Suite prompts in this project tab, including while it’s in the background. Only enable it for trusted projects and models. Enter a sudo password only in the system dialog, never in chat.
 
 **Android:** See the [phone installation guide](https://github.com/devtonic0/devtonic-suite/blob/main/mobile/README.md#install-the-android-preview). The desktop assets below are not Android installers.
 
@@ -12,7 +18,7 @@ Desktop Chat and custom workers started on the computer can run your own shell c
 
 **Already linked?** With **Allow project work**, every phone message now uses project mode without a switch. Links without it stay chat-only. To add permissions, copy unsent drafts, unlink and pair again. Choose **Allow project work** for project tools and worker launches or **Share open workspaces** to switch between open saved windows. Both are optional. Keep the linked window open. Project work follows desktop permissions, including Full access, and can incur charges. Approve tools only on the computer.
 
-In the phone menu, open **Workers → New worker**. Enter one prompt, add stages for a chain or choose a trusted project queue. Review and confirm on the phone. **Workers** also lists recent runs and lets you pause, resume or stop a chain. **Stop turn** in Chat cancels just the reply. **Tasks** shows the current checklist and saved project progress.
+In the phone menu, open **Workers → New worker**. Enter one prompt, add stages for a chain or choose a trusted project queue. Review and confirm on the phone. **Stop turn** in Chat also cancels a model’s pending request to start workers, even in a background tab. Once a chain starts, use **Workers** to pause, resume or stop it. **Tasks** shows the current checklist and saved project progress.
 
 Desktop Chat shows just the selected reasoning level beside the model. Hover for **Effort**. The sidebar starts with **Workspace** expanded and **Google** and **Project** collapsed. Toggle any heading to remember a different layout.
 
@@ -20,7 +26,7 @@ Desktop Chat shows just the selected reasoning level beside the model. Hover for
 
 **Workers → Review saved queue** starts with the first unverified assignment, including a blocked one. On Linux and macOS, Suite can request a full diagnostic or repair gate on the computer. Only approve trusted scripts. A ready handoff skips a duplicate worker turn. Each full gate needs a local decision, and the next stage still requires a verified receipt.
 
-Long stages keep their project tools when Suite shortens the conversation. For stages with an assigned report, reading files no longer uses up the calls reserved for checks and edits. **Config → Max turns per message** still limits each stage. If a stage stops, choose **Open report** and check saved changes before restarting. Suite won’t retry a billable stage automatically.
+Custom workers and saved stages with an assigned report now have separate budgets for reading files, saving changes and running commands. A long inventory won’t take away the final edit or build. Workers get warnings near each limit and can correct a checklist format error. **Config → Max turns per message** still limits each stage. Failed checks and privacy refusals still block completion. If a stage stops, choose **Open report** and check saved changes before restarting. Suite won’t retry a billable stage automatically.
 
 **Workspaces** can remember your chats, drafts, panes, file and cursor locally. Use **New window** for a parallel session. Review saved context before including it in a new prompt. Queued work and approvals never restart. **Gmail** and **Google Calendar** share a separate sign-in; see [Google setup](https://github.com/devtonic0/devtonic-suite/blob/main/docs/google-workspace.md).
 

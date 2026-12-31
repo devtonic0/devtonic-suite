@@ -35,6 +35,10 @@ class Setup:
         _, provider, model, _ = self._settings
         return provider, model
 
+    def use_defaults(self, settings):
+        """Adopt a sibling tab's saved model choice, never an endpoint or login."""
+        self._settings = True, settings['provider'], settings['model'], self._settings[3]
+
     def state(self):
         complete, provider, model, endpoint = self._settings
         return {'firstRun': not complete, 'profile': home.current_profile(), 'profiles': self._profiles,

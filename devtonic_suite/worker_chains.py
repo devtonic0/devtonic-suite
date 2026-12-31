@@ -8,9 +8,10 @@ from threading import Thread
 from time import monotonic
 
 from . import home
+from .access_controls import approve_for
 from .profile import public_route
 from .project import ProjectError
-from .worker_store import ACTIVE, FINAL, WorkerStore, steps_for
+from .worker_store import ACTIVE, FINAL, WorkerStore, journal_head, steps_for
 
 
 _UNAVAILABLE = 'Worker chains unavailable. Check the saved profile and project folder.'
@@ -84,35 +85,57 @@ class Chains:
         finally:
             self.poll(studio, force=True)
 
-    def start(self, studio, steps, *, plan=None, phone_admission=None):
-        if phone_admission is not None and plan is not None:
+    def start(self, studio, steps, *, plan=None, phone_admission=None, on_owner=None, check_editor=None):
+        if (phone_admission is not None and plan is not None) or (on_owner is not None and plan is None):
             raise ProjectError(_STALE)  # A model can never use a phone's launch decision.
+
+        def prepare():
+            return self._prepare(studio, steps, plan, phone_admission, check_editor)
+
+        # Only model requests arrive on a separate turn thread. Keep both
+        # journal reconciliation and final admission on the serialized owner.
+        confirm, admit = on_owner(prepare) if on_owner else prepare()
+        if phone_admission is None:
+            confirm()
+        return on_owner(admit) if on_owner else admit()
+
+    def _prepare(self, studio, steps, plan, phone_admission, check_editor):
         chat = studio.chat
         ws = chat.workspace
         store = self.store
+        project, epoch = studio.project, studio.epoch
+        active, turn, selected = chat.active, chat.turn, chat.model
         if steps is not None:
             steps = steps_for(steps)
-        provider, model = chat.provider, ws.actual_model if plan else chat.model
+        provider, model = chat.provider, ws.actual_model if plan is not None else selected
         revision = home.revision()
 
+        def live():
+            # Also called while wx is parked or pumping the decision. Never
+            # poll the journal or touch review.state() outside the owner queue.
+            if (not store or self.store is not store or store.project is not project or studio.project is not project
+                    or ws.project is not project or ws.project_access is not True or not ws.approve
+                    or ws is not chat.workspace or (chat.provider, chat.model) != (provider, selected)):
+                return False
+            if plan is None:
+                return not chat.blocked
+            if check_editor:
+                check_editor(project)
+            return (studio.chains is self and studio.epoch == epoch and studio.chat is chat and chat.project is project
+                    and (chat.active, chat.turn) == (active, turn) and ws.plan is plan and ws.actual_model == model
+                    and ws.busy and not ws.stopping and not ws.reviewing and not ws.phone_turn and not ws.phone_work)
+
         def check():
-            if (not store or self.store is not store or store.project is not studio.project
-                    or ws.project is not studio.project or ws.project_access is not True
-                    or not ws.approve or ws is not chat.workspace
-                    or not public_route(provider, model) or 'auto' in (provider.casefold(), model.casefold())
+            if (not live() or not public_route(provider, model) or 'auto' in (provider.casefold(), model.casefold())
                     or studio.review.state(chat)['locked']):
-                raise ProjectError(_STALE)
-            if plan is not None:
-                if (ws.plan is not plan or not ws.busy or ws.stopping or ws.reviewing or ws.phone_turn
-                        or (chat.provider, ws.actual_model) != (provider, model)):
-                    raise ProjectError(_STALE)
-            elif chat.blocked or (chat.provider, chat.model) != (provider, model):
                 raise ProjectError(_STALE)
             if chat.check_connection:
                 chat.check_connection(provider)
             home.check_runtime()
             if revision[1] is None or home.revision() != revision:
                 raise ProjectError('Profile changed. Check the connection before starting workers.')
+            if plan is not None and not live():
+                raise ProjectError(_STALE)
 
         check()
         # Reconcile old receipts before adding one, even if the post-launch
@@ -123,23 +146,39 @@ class Chains:
         rows = self.state['runs']
         if rows and rows[0]['status'] in ACTIVE:
             raise ProjectError('A worker chain is already active in this project. Open Workers.')
-        # The opted-in phone reviews and confirms this launch itself. Only the
-        # launch decision changes: the normal project and tool guards still run.
-        if phone_admission is None:
-            self._confirm_start(store, provider, model, steps)
-        with phone_admission if phone_admission is not None else nullcontext():
-            run = store.reserve(provider, model, steps or ['Read the project queue'], check=check)
-            try:
-                self.spawn(store, run, provider, model, steps, revision=revision,
-                           desktop_commands=phone_admission is None and steps is not None)
-            except Exception:
-                store.fail(run, _START)
-                self.poll(studio, force=True)
-                raise ProjectError(_START) from None
-        chat.worker_started(run, len(steps) if steps else None)
-        studio._save()
-        self.poll(studio, force=True)
-        return run
+
+        previous = journal_head(rows) if plan is not None else None
+
+        def current():
+            return (not self.state['error'] and journal_head(self.state['runs']) == previous
+                    and home.revision() == revision and live())
+
+        def confirm():
+            approve_for(current if plan is not None else None, self._confirm_start, store, provider, model, steps)
+
+        def admit():
+            if plan is not None and not current():
+                raise ProjectError(_STALE)
+            # Compare under the journal lock: even a finished run in another
+            # window invalidates the model's pending launch decision.
+            snapshot = {'expected_head': previous} if plan is not None else {}
+            with phone_admission if phone_admission is not None else nullcontext():
+                run = store.reserve(provider, model, steps or ['Read the project queue'], check=check, **snapshot)
+                try:
+                    if plan is not None and not current():
+                        raise ProjectError(_STALE)
+                    self.spawn(store, run, provider, model, steps, revision=revision,
+                               desktop_commands=phone_admission is None and steps is not None)
+                except Exception:
+                    store.fail(run, _START)
+                    self.poll(studio, force=True)
+                    raise ProjectError(_START) from None
+            chat.worker_started(run, len(steps) if steps else None)
+            studio._save()
+            self.poll(studio, force=True)
+            return run
+
+        return confirm, admit
 
     def _confirm_start(self, store, provider, model, steps):
         scope = ('Run this project’s scripts/chain/queue.mjs (--list, --next and --ready). Its output supplies up to '
@@ -182,6 +221,16 @@ class Chains:
                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
+        def current():
+            # A different window can stop the run. Neither the rendered snapshot
+            # nor the short display ID is authority for an outstanding decision.
+            if self.store is not store or home.revision() != revision:
+                return False
+            rows = store.rows()
+            return (self.store is store and bool(rows) and rows[0]['id'] == run
+                    and rows[0]['status'] in ('running', 'pausing')
+                    and (rows[0]['provider'], rows[0]['model']) == (provider, model))
+
         def serve():
             try:
                 with child.stdin, child.stdout:
@@ -198,8 +247,9 @@ class Chains:
                         # The child also pins its selector throughout the run.
                         options = {'queue': True} if steps is None and kind == 'terminal' else {}
                         try:
-                            allowed = self.store is store and self.approve(
-                                store.project, 'Worker ' + run[:8], provider, model, kind, summary, detail, **options)
+                            allowed = self.store is store and approve_for(
+                                current, self.approve, store.project, 'Worker ' + run[:8], provider, model,
+                                kind, summary, detail, **options)
                         except Exception:
                             # An unavailable sheet or dirty editor denies this
                             # request, not the next independent decision. Broken

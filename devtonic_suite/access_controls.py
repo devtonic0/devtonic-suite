@@ -1,5 +1,6 @@
 """Desktop-only controls. The renderer may ask for a native decision, never supply one."""
 from concurrent.futures import Future, TimeoutError
+from contextvars import ContextVar
 from functools import cached_property
 from threading import Event
 
@@ -14,9 +15,21 @@ _RULES = {
     'output': 'share checked output from all supported commands',
     'context': 'share saved conversations when you select the context action',
 }
-_ACTIONS = ('access.status', 'access.clear', 'phone.pair', 'phone.unlink')
+_ACTIONS = ('access.status', 'access.clear', 'phone.pair', 'phone.unlink',
+            'phone.shareWorkerTitles', 'phone.hideWorkerTitles')
 _BUSY = 'Finish the current action before granting access.'
 _STALE = 'The desktop is unavailable or this link has ended.'
+approval_origin = ContextVar('approval_origin', default=None)
+
+
+def approve_for(current, approve, *args, **options):
+    # Keep the callback contract (including non-desktop clients) positional.
+    # Concurrent chat and worker requests must not share a mutable owner slot.
+    token = approval_origin.set(current)
+    try:
+        return approve(*args, **options)
+    finally:
+        approval_origin.reset(token)
 
 
 def valid_request(name, args):
@@ -38,13 +51,15 @@ class AccessControls:
 
         if project_access is not True and kind != 'context':
             return False
+        origin = approval_origin.get()  # Capture on the requesting thread, not wx's.
         # Validate one-shot requests without granting or consulting a saved rule.
-        envelope = {'gate': 'terminal', 'remove_progress': 'edit'}.get(kind, kind)
+        envelope = {'gate': 'terminal', 'remove_progress': 'edit', 'git_setup': 'edit'}.get(kind, kind)
         require_grant(provider, model, envelope, detail)
         title, label = {
             'read': ('Share project files with this model?', 'Allow reads this turn'),
             'edit': ('Apply this change to disk?', 'Apply this change'),
             'remove_progress': ('Remove this saved project entry?', 'Remove entry'),
+            'git_setup': ('Review this Git action', 'Confirm once'),
             'terminal': ('Run this command on your computer?', 'Run once'),
             'shell': ('Run this shell command on your computer?', 'Run once'),
             'gate': ('Run full project verification?', 'Run full gate once'),
@@ -53,6 +68,8 @@ class AccessControls:
         }[kind]
 
         def current():
+            if origin is not None and not origin():
+                return False
             if self.writing or envelope in ('edit', 'terminal', 'shell') and getattr(self, 'code_dirty', False):
                 raise ProjectError('Save your open edits before running a command or making a change.')
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
@@ -64,7 +81,7 @@ class AccessControls:
                 return False
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
             scope = project, provider, model, kind, detail
-            once = project_access is not True or kind in ('gate', 'remove_progress')
+            once = project_access is not True or kind in ('gate', 'remove_progress', 'git_setup')
             if once:
                 self.permissions.check_once(project)
             else:
@@ -86,7 +103,9 @@ class AccessControls:
             if not once:
                 text += (f'Always allow: {_RULES[kind]} in this folder '
                          'for this profile and model, including future sessions. Revoke in Settings.\n\n')
-            self._project_decision = True
+            if not current():  # Permission and configuration checks may have blocked.
+                return False
+            self._project_decision = origin or True
             try:
                 choice = self.decision(title, text + f'{summary}\n\n{detail}', label,
                                        always=None if once else 'Always allow')
@@ -103,7 +122,9 @@ class AccessControls:
                 return False
             self.permissions.check_once(project)
             return True
-        return self._exclusive(show)
+        # A hidden tab can keep using its own existing grants. Only decision()
+        # waits for the user to return, then rechecks the entire request.
+        return self._exclusive(show, background=True)
 
     def end_phone(self):
         phone, self.phone = getattr(self, 'phone', None), None
@@ -174,6 +195,37 @@ class AccessControls:
                 and not self.state['chat']['busy'] and not self.state['chat']['pending']
                 and not self.state['review']['locked'])
 
+    def _review_worker_titles(self, request, studio, project):
+        link = self.phone
+        if not link or link.controls is not True or link.status() not in ('linked', 'reconnecting'):
+            raise ProjectError('A phone link with Workers is required.')
+        if request.name == 'phone.hideWorkerTitles':
+            link.set_worker_titles(False)
+            return
+        if not self._idle():
+            raise ProjectError(_BUSY)
+        shared = link.windows is True and self._phone_windows is not None
+        scope = ('All shared windows in this profile, including windows opened later.' if shared
+                 else 'Only this workspace window.')
+        self.modal = True
+        try:
+            answer = self.decision('Share worker titles with the linked phone?',
+                f'Linked window: {project.root}\n{scope}\n\n'
+                'For recent and future runs, send short titles from the first line of the first and current '
+                'stage and one current checklist item. A title can reveal a whole short prompt or private '
+                'project details. Only share with a phone you trust.\n\n'
+                'No additional controls, files or reports. Hide titles in Settings to stop future sharing. '
+                'Changing this folder or closing the linked tab also ends sharing. Already received text cannot be recalled.',
+                'Share worker titles')
+            if answer is True:
+                if (self.phone is not link or self.worker.studio is not studio or studio.project is not project
+                        or studio.epoch != request.epoch or not self._idle() or self.closed or self.restarting
+                        or self.switching is not None or shared != (link.windows is True and self._phone_windows is not None)):
+                    raise ProjectError(_STALE)
+                link.set_worker_titles(True)
+        finally:
+            self.modal = False
+
     def access_request(self, request):
         from .studio import public_error
         name = request.name
@@ -184,6 +236,8 @@ class AccessControls:
             project = studio.project
             if name == 'phone.unlink':
                 self.unlink_phone()
+            elif name in ('phone.shareWorkerTitles', 'phone.hideWorkerTitles'):
+                self._review_worker_titles(request, studio, project)
             elif name == 'access.clear':
                 self.permissions.clear(project)
             elif name == 'access.full' and not request.args['enabled']:
@@ -201,9 +255,10 @@ class AccessControls:
                         'and saved context without asking. Desktop chats and locally started custom workers can '
                         'run arbitrary shell commands as your OS user without asking. '
                         'Only enter a sudo password in the system prompt, never in chat. '
-                        'Full gates still require a separate decision. '
+                        'Full gates and native Git setup still require a separate decision. '
                         'Code can delete data, use the network or access files outside this project. '
-                        'Only enable this in a trusted project.\n\nEnds on workspace switch or close. '
+                        'Only enable this in a trusted project.\n\nApplies only to this tab, even in the background. '
+                        'Ends when you change its folder or close it. '
                         'Phones with Allow project work and saved queues can run builds, including Make, '
                         'without asking. They cannot request a general shell. '
                         'Chat-only links stay chat only. This does not grant administrator rights.') is True:
@@ -228,6 +283,8 @@ class AccessControls:
             if self.phone and status in ('linked', 'reconnecting'):
                 data.update(work=self.phone.work is True,
                             windows=self.phone.windows is True and self._phone_windows is not None)
+                if self.phone.controls is True:
+                    data['workerTitles'] = self.phone.worker_titles is True
             self.reply(id=request.id, data=data)
         except Exception as exc:
             self.reply(id=request.id, error=public_error(exc))
@@ -260,7 +317,8 @@ class AccessControls:
                     return
                 if not valid():
                     raise ValueError(_STALE)
-                data = actions.call(name, args, admission=owner.admission(valid))
+                data = actions.call(name, args, admission=owner.admission(valid),
+                                    worker_titles=owner.worker_titles is True)
                 # Work may have opened its own approval or the editor may now be
                 # dirty. Check snapshot visibility, not permission to start again.
                 if not valid('state'):

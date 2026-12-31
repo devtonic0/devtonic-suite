@@ -347,6 +347,99 @@ class PhoneActionTests(unittest.TestCase):
         link.work = self.channel.work
         return host
 
+    def test_worker_titles_require_a_native_decision_for_the_same_link_and_workspace(self):
+        from devtonic_suite.studio import decode
+        host = self.linked_host()
+        host.permissions = Mock()
+        host.permissions.full_access.return_value = False
+        host.permissions.count.return_value = 0
+        link = host.phone
+        host.decision = Mock(return_value=True)
+        self.studio.chains = Mock(state={'error': '', 'runs': [dict(
+            id='ac' * 16, revision=7, status='running', labels=['Build a roadmap', 'Review it'], results=[], phase='')]})
+        self.enterContext(patch.dict(sys.modules, {'agent.redact': SimpleNamespace(redact_sensitive_text=lambda s, **kw: s)}))
+
+        def request(name, **args):
+            return decode(json.dumps(dict(name=name, args=args, token='local', id=42, epoch=self.studio.epoch)), 'local')
+
+        def settings(name='access.status'):
+            host.access_request(request(name))
+            return host.reply.call_args.kwargs
+
+        def read():
+            result = Future()
+            host.queue_phone(link, self.channel, 'state', {}, result)
+            host.worker.jobs.get_nowait()()
+            return result.result(timeout=1)
+
+        share, hide = 'phone.shareWorkerTitles', 'phone.hideWorkerTitles'
+        self.assertIsNotNone(request(share))
+        for name in (share, hide):
+            self.assertIsNone(request(name, enabled=True))
+            with self.assertRaises(ValueError):
+                self.channel.call(name, {})
+        with self.assertRaises(ValueError):
+            self.channel.call('state', {'workerTitles': True})
+        self.assertNotIn('workerTitles', settings()['data'])  # legacy link without Workers
+        self.assertIn('error', settings(share))
+        host.decision.assert_not_called()
+        link.controls = True
+        before = read()
+        self.assertIs(before['workerTitles'], False)
+        self.assertNotIn('roadmap', str(before))
+        for choice in (False, None, 'always', 1):
+            host.decision.return_value = choice
+            self.assertIs(settings(share)['data']['workerTitles'], False)
+        host.decision.return_value = True
+        with patch.object(host, '_phone_windows', object()), patch.object(link, 'windows', True):
+            self.assertIs(settings(share)['data']['workerTitles'], True)
+        warning = host.decision.call_args.args[1]
+        self.assertIn(str(self.project), warning)
+        self.assertIn('shared windows', warning)
+        self.assertIn('prompt', warning)
+        self.assertIn('checklist', warning)
+        after = read()
+        self.assertIs(after['workerTitles'], True)
+        self.assertEqual(after['workers'][0]['title'], 'Build a roadmap')
+        self.assertNotIn('Review it', str(after))
+        self.assertNotIn('work', after)
+        self.assertEqual(before['chat'], after['chat'])
+        self.assertNotIn('roadmap', str(self.channel._worker))
+        host.state['chat']['busy'] = True
+        self.assertIs(settings(hide)['data']['workerTitles'], False)
+        self.assertEqual(read(), before)
+        host.state['chat']['busy'] = False
+        for obj, field, value in ((host, 'phone', None), (host, 'closed', True), (self.studio, 'epoch', 88)):
+            prior = getattr(obj, field)
+            try:
+                host.decision.side_effect = lambda *_: setattr(obj, field, value) or True
+                self.assertIn('error', settings(share))
+                self.assertIs(link.worker_titles, False)
+                self.assertFalse(host.modal)
+            finally:
+                setattr(obj, field, prior)
+
+    def test_worker_progress_fits_the_wire_with_full_unicode_history_and_window_list(self):
+        from devtonic_suite.phone_link import _json
+        rows = [dict(id=f'{i:032x}', revision=7, status='done', labels=['😀' * 100] * 32,
+                     results=['private report'] * 32, phase='') for i in range(12)]
+        self.studio.chains = Mock(state={'error': '', 'runs': rows})
+        self.chat._chat.messages = [{'who': 'user', 'text': 'a' * 8000}] * 120
+        self.chat._chat.plan = [{'content': '🧭' * 160, 'status': 'completed'}] * 100
+        todos = [{'text': '💡' * 160, 'done': False}] * 100
+        (self.project / 'devtonic.config.json').write_text(json.dumps(dict(todos=todos)), encoding='utf-8')
+        with patch.dict(sys.modules, {'agent.redact': SimpleNamespace(redact_sensitive_text=lambda s, **kw: s)}):
+            data = self.channel.call('state', {}, worker_titles=True)
+            self.assertNotIn('workers', PhoneActions(self.studio).call('state', {}, worker_titles=True))
+        self.assertEqual(len(data['workers']), 12)
+        self.assertNotIn('private', str(data['workers']))
+        self.assertLess(len(json.dumps(data['workers'])), 24000)
+        self.assertEqual(data['workers'][0]['title'], '😀' * 63 + '…')
+        self.assertTrue(data['chat']['messages'])
+        windows = [dict(id=f'{i:032x}', slot=i + 1, project='😀' * 128) for i in range(32)]
+        payload = _json(dict(data=dict(data, window=windows[0]['id'], windows=windows)))
+        self.assertLess(len(payload.encode()), 261000)
+
     def test_project_decision_restricts_phone_polls_and_pause_reply_until_closed(self):
         self.channel.work = True
         host = self.linked_host()

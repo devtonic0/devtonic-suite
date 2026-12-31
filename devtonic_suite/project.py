@@ -362,6 +362,8 @@ class _Folder:
 class Project:
     _queue_path = None
     _for_tools = False
+    _git_setup = False
+    _git_panel = False
 
     def __init__(self, root):
         self.root = Path(root)
@@ -439,13 +441,25 @@ class Project:
                         entries.append((item.name, stat.S_ISDIR(info.st_mode)))
         return sorted(entries, key=lambda e: (not e[1], e[0].casefold())), limited
 
-    def for_tools(self, stage=None):
+    def for_git(self):
+        # Keep F8's path exception off the editor's shared Project. Tool views
+        # still need their own turn-scoped setup grant, even through this panel.
+        view = copy(self)
+        view._git_panel = True
+        return view
+
+    @property
+    def _allow_gitignore(self):
+        return self._git_setup if self._for_tools else self._git_panel
+
+    def for_tools(self, stage=None, *, git_setup=False):
         # Apply the extra filter during decoding, including command inputs.
         # The normal editor shares the identity and write lock, not this policy.
         view = self.for_handoff(stage, optional=True) if stage else copy(self)
         if not stage or _PACKAGE_TOKEN.search(stage):
             view._queue_path = None
         view._for_tools = True
+        view._git_setup = git_setup is True and stage is None
         return view
 
     def for_handoff(self, stage, *, optional=False):
@@ -468,6 +482,12 @@ class Project:
         return view
 
     def relative(self, name):
+        # Only Git and foreground setup can use this exact root file. Never
+        # make dotfiles valid components, directory roots or search targets.
+        if self._allow_gitignore and os.fspath(name) == '.gitignore':
+            if self._in_profile(self.root / '.gitignore'):
+                raise ProjectError(_UNSAFE)
+            return Path('.gitignore')
         path = self._queue_path
         if path is not None and (name == path.as_posix() or name == path):
             if self._in_profile(self.root / path):

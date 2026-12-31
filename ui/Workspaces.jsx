@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppWindow, FolderOpen, FolderPlus, History, RefreshCw, ScanSearch, X } from 'lucide-react';
+import { AppWindow, FolderOpen, FolderPlus, Folders, History, RefreshCw, ScanSearch, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import './workspaces.css';
 
@@ -37,11 +37,12 @@ export default function Workspaces() {
           <button className="tb-btn" disabled={locked} onClick={newProject}><FolderPlus size={14} />New project</button>
           <button className="tb-btn" disabled={locked} onClick={pick}><FolderOpen size={14} />Open folder</button>
           {project && <button className="tb-btn" disabled={!!scanBlocked} title={scanBlocked} onClick={scanProject}><ScanSearch size={14} />Scan project</button>}
+          <button className="tb-btn" onClick={() => act('tabs.new')}><Folders size={14} />New project tab</button>
           <button className="tb-btn" disabled={opening} onClick={newWindow}><AppWindow size={14} />{opening ? 'Opening…' : 'New window'}</button>
           {project && <button className="tb-btn" disabled={locked} onClick={() => act('workspace.close')}>Close folder</button>}
         </div>
       </div>
-      <p>Run another chat in parallel in a new window. Windows have separate chats and drafts, but edits affect the same files on disk. Queued prompts and approvals never restart.</p>
+      <p>Open a new tab or window to keep this project running. Each has its own chats, drafts and editor. Opening the same folder shares the files on disk.</p>
       {locked && <p role="status">Finish the current turn, queue, review or save before switching folders.</p>}
       {(workspace.warning || error) && <p role="alert">{workspace.warning || error}</p>}
       <h3><History size={15}/>Recent workspaces</h3>
@@ -60,7 +61,7 @@ export default function Workspaces() {
         <button className="icon-action" aria-label={`Forget ${item.name}`} title="Forget saved workspace (close it in all windows first)"
           onClick={() => forget(item.id)}><X/></button>
       </div>)}
-      <p>Close a folder in all windows before forgetting it. Forget removes saved workspace data, not your project files.</p>
+      <p>Close a folder in all tabs and windows before forgetting it. Forget removes saved workspace data, not your project files.</p>
     </div>
   </section>;
 }

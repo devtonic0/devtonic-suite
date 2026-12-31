@@ -105,6 +105,25 @@ test('pairing describes separate desktop-only grants and displays only the activ
   }
 });
 
+test('only eligible links offer a native worker title review and immediate revocation', () => {
+  const scope = { phone: 'linked', work: false, windows: true, full: false, count: 0 };
+  for (const workerTitles of [undefined, null, 'yes', 1]) {
+    const access = changeAccess({ ...scope, workerTitles });
+    assert.equal(access.workerTitles, undefined);
+    assert.doesNotMatch(cards({ access }).phone, /Share worker titles|Hide worker titles/);
+  }
+  const access = changeAccess({ ...scope, workerTitles: false });
+  assert.equal(access.workerTitles, false);
+  assert.match(cards({ access }).phone, /Share worker titles/);
+  assert.match(cards({ access }).phone, /first line.*current checklist item/i);
+  assert.match(cards({ access }).phone, /shared windows/i);
+  const active = changeAccess({ ...scope, phone: 'reconnecting', count: null, workerTitles: true });
+  const html = cards({ access: active, chat: { busy: true } }).phone;
+  assert.match(html, /Hide worker titles/);
+  assert.doesNotMatch(html, /disabled=""|<input|role="switch"/);
+  assert.doesNotMatch(cards({ access: { ...active, phone: 'closed' } }).phone, /Hide worker titles/);
+});
+
 test('relay setup is available before pairing, never asks for credentials and disappears when linked', () => {
   for (const phone of [cards().phone, cards({ project: '' }).phone]) {
     assert.match(phone, /Create your own relay/);

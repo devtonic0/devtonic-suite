@@ -77,10 +77,11 @@ class TrackerToolsTests(unittest.TestCase):
         session = Mock()
         self.enterContext(patch.dict(sys.modules, {'devtonic_suite.studio_agent': NS(StudioSession=session)}))
         self.enterContext(patch('devtonic_suite.workspace.connections.runtime_provider', return_value='local'))
-        cases = [({}, base | pair), ({'launch_chain': Mock()}, base | pair | {'start_worker_chain'}),
+        setup = {'git_status', 'git_init', 'git_stage', 'git_commit', 'github_status', 'github_publish_private'}
+        cases = [({}, base | pair | setup), ({'launch_chain': Mock()}, base | pair | setup | {'start_worker_chain'}),
                  ({'worker_check': Mock()}, base), ({'worker_preflight': Mock()}, base),
                  ({'gated_worker': True, 'worker_stage_id': '01-baseline'}, base),
-                 ({'phone_turn': True, 'phone_work': True}, base), ({'phone_turn': True}, set()),
+                 ({'phone_turn': True, 'phone_work': True}, base | setup), ({'phone_turn': True}, set()),
                  ({'project_access': False}, set())]
         for settings, expected in cases:
             with self.subTest(flags=list(settings)):

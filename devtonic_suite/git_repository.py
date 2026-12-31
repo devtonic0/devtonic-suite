@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 from time import monotonic
 
-from .project import (MAX_BYTES, ProjectError, _identity, _link, _relative, _safe, _version, _write_guard,
+from .project import (MAX_BYTES, ProjectError, _identity, _link, _local_stop, _relative, _safe, _version, _write_guard,
                       check_private_text)
 from .review import check_review_path
 from . import studio_git as panel
@@ -55,8 +55,8 @@ def valid_branch(value):
         return False
 
 
-def _public_path(name):
-    path = _relative(name)
+def _public_path(name, project=None):
+    path = project.relative(name) if project and name == '.gitignore' else _relative(name)
     _require(len(name) <= 1024 and path.as_posix() == name, _INVALID)
     check_review_path(path)
     check_private_text(name, for_tools=True)
@@ -322,7 +322,9 @@ class Repository:
             index = _entries(reader)
             before = _entries(reader, self.head) if self.head else {}
             staged = {p.encode() for group, p in changes if group == 'staged'}
-            self._can_commit = bool(staged and self.branch and not reader.limited and staged == _delta(before, index)
+            # The working-tree list can be capped. Require complete staged diffs
+            # for exactly the unfiltered HEAD-to-index delta, including deletions.
+            self._can_commit = bool(staged and self.branch and staged == _delta(before, index)
                                     and all(not panel._diff(p, *pair)['limited'] for (g, p), pair in changes.items()
                                             if g == 'staged'))
             self._targets = {p: reader.disk_versions[p] for group, p in changes if group != 'staged'}
@@ -424,7 +426,7 @@ def _write(root, git, env, *args, data=b''):
     return result.stdout
 
 
-def initialize(project, confirm, check):
+def initialize(project, confirm, check, *, stopped=None):
     try:
         git = shutil.which('git.exe' if os.name == 'nt' else 'git')
         executable = _binary(project, git)
@@ -443,6 +445,7 @@ def initialize(project, confirm, check):
             with project._folder(Path()) as root, _write_guard(root):
                 _require(_binary(project, git) == executable and panel._stat(root, '.git') is None)
                 # mkdir is exclusive: never reinitialize a concurrent arrival.
+                _local_stop(stopped)
                 os.mkdir(root.child('.git'), dir_fd=root.fd)
                 created = root.stat('.git')
                 _write(root, git, env, 'init', '-q', '--template=', '--initial-branch=main')
@@ -466,7 +469,7 @@ def _lock(project, path):
         with os.fdopen(fd, 'wb') as stream:
             created = os.fstat(fd)
 
-            def publish(data, *, undo=None, mtime=None, append=False):
+            def publish(data, *, undo=None, mtime=None, append=False, stopped=None):
                 old = panel._metadata(project, path, panel._OUTPUT, with_mtime=True)
                 if append:
                     previous = old[0] if old else b''
@@ -484,6 +487,7 @@ def _lock(project, path):
                              and os.path.samestat(created, current.stat(name))
                              and panel._metadata(project, path.with_name(name), len(data)) == data)
                 _require(panel._metadata(project, path, panel._OUTPUT, with_mtime=True) == old)
+                _local_stop(stopped)
                 os.replace(folder.child(name), folder.child(path.name), src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
                 if undo is not None:
                     undo.callback(_restore_metadata, project, path, created, data, old)
@@ -759,7 +763,7 @@ def _switch(repo, reader, branch, target, check, undo):
     _clean(reader)
 
 
-def _apply(repo, reader, action, args, author, check):
+def _apply(repo, reader, action, args, author, check, stopped):
     project, expected = repo.project, repo._state
     branch = args.get('branch', repo.branch)
     ref = 'refs/heads/' + branch
@@ -806,29 +810,35 @@ def _apply(repo, reader, action, args, author, check):
         if action in ('stage', 'unstage', 'switchBranch'):
             data = (reader.work / '.git/index').read_bytes()
             _require(0 < len(data) <= panel._OUTPUT)
-            index(data, undo=undo)
+            index(data, undo=undo, stopped=stopped)
             current = panel._metadata(project, _META / 'index', panel._OUTPUT, with_mtime=True)
             _require(current and current[0] == data, _FAILED)
             expected = replace(expected, index=current)
         if action not in ('stage', 'unstage'):
             if action != 'switchBranch':
-                update_ref(oid.encode() + b'\n', undo=undo)
+                update_ref(oid.encode() + b'\n', undo=undo, stopped=stopped)
                 expected = replace(expected, refs={**expected.refs, ref: oid})
             if action != 'commit':
                 head(b'ref: ' + ref.encode() + b'\n', undo=undo)
             expected = replace(expected, head=(branch, oid.encode()))
         _require(_state(project, repo.git)[0] == expected, _FAILED)
         undo.pop_all()
+        return oid if action == 'commit' else None
 
 
-def perform(repo, action, args, confirm, check):
+def perform(repo, action, args, confirm, check, *, selected=None, stopped=None):
     _require(isinstance(args, dict) and all(isinstance(v, str) for v in args.values()), _INVALID)
+    _require(selected is None or action == 'stage' and not args, _INVALID)
     args = args.copy()
     author = None
     with _view(repo) as reader:
         if action in ('stage', 'unstage', 'stageAll', 'unstageAll'):
             unstage = action in ('unstage', 'unstageAll')
-            if action.endswith('All'):
+            if selected is not None:
+                paths = list(selected)
+                eligible = {p for group, p in repo._visible if group in ('unstaged', 'untracked')}
+                _require(paths and len(paths) == len(set(paths)) and set(paths) <= eligible, _INVALID)
+            elif action.endswith('All'):
                 _require(not args, _INVALID)
                 paths = sorted({p for group, p in repo._visible if (group == 'staged') == unstage})
                 _require(paths, _INVALID)
@@ -837,7 +847,7 @@ def perform(repo, action, args, confirm, check):
                          and (args['group'] == 'staged') == unstage, _INVALID)
                 paths = [args['path']]
             for path in paths:
-                _public_path(path)
+                _public_path(path, repo.project)
                 if not unstage:
                     _approved_document(repo, reader, path)
             action = 'unstage' if unstage else 'stage'
@@ -858,6 +868,8 @@ def perform(repo, action, args, confirm, check):
             question = 'Commit only the staged changes?'
             details = (f'Branch: {repo.branch}\n{len(paths)} staged file(s), without hooks or signing:\n'
                        + '\n'.join(paths) + '\n\nMessage:\n' + message.strip())
+            if repo.project._git_setup:
+                details = f'Author and committer: {author[0]} <{author[1]}>\n' + details
             result = 'Committed the staged changes locally.'
         elif action in ('createBranch', 'switchBranch'):
             _require(args.keys() == {'branch'} and valid_branch(args['branch']) and repo.head, _INVALID)
@@ -895,5 +907,5 @@ def perform(repo, action, args, confirm, check):
         repo.check()
         if author:
             _require(author == _author(reader))
-        _apply(repo, reader, action, args, author, check)
-        return {'message': result}
+        head = _apply(repo, reader, action, args, author, check, stopped)
+        return {'message': result, **({'head': head} if head and repo.project._git_setup else {})}

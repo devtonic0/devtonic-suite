@@ -26,10 +26,16 @@ class ActivityTests(unittest.TestCase):
     def setUpClass(cls):
         cls.interpreter = interpreter()
 
+    def release_ui(self):
+        # unittest still owns the case during cleanup. Drop our references after
+        # destroy so Tk variables are collected here, not by a later worker.
+        self.panel = self.ui = None
+        gc.collect()
+
     def setUp(self):
         import tkinter as tk
         from devtonic_suite.app import App
-        self.addCleanup(gc.collect)
+        self.addCleanup(self.release_ui)
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.profile = home / '.devtonic'
         self.profile.mkdir()

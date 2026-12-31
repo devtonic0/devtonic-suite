@@ -163,7 +163,7 @@ class StudioGitTests(unittest.TestCase):
         self.assertFalse(data['initial'])
         self.assertCountEqual([(f['group'], f['path'], f['status']) for f in data['files']], [
             ('staged', file.name, 'M'), ('unstaged', file.name, 'M'), ('unstaged', 'gone', 'D'),
-            ('untracked', '--help', '?')])
+            ('untracked', '--help', '?'), ('untracked', '.gitignore', '?')])
         self.assertIn('-original\n+in index\n', self.diff(data, 'staged', file.name)['diff'])
         self.assertIn('-in index\n+on disk\n', self.diff(data, 'unstaged', file.name)['diff'])
         self.assertIn('-removed', self.diff(data, 'unstaged', 'gone')['diff'])

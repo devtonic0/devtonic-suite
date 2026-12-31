@@ -5,6 +5,7 @@ from threading import Thread
 from time import monotonic, sleep, strftime
 
 from . import git_runs, profile, review, workspace_state
+from .access_controls import approve_for
 from .project import Project, ProjectError, check_private_text
 from .runtime import agent_missing, route_defaults
 from .workspace import Workspace, open_session
@@ -223,21 +224,28 @@ class ChatController:
 
     def _approve(self, plan, kind, summary, detail):
         chat, ws = self._chat, self.workspace
+        project, provider, model = self.project, chat.provider, ws.actual_model
+
+        def live():
+            return (not self._closed and self._chat is chat and chat.workspace is ws and ws.project_access
+                    and ws.plan is plan and ws.busy and not ws.stopping and not ws.reviewing
+                    and ws.project is project is self.project and (chat.provider, ws.actual_model) == (provider, model))
 
         def current():
-            if (self._closed or self._chat is not chat or not ws.project_access or ws.plan is not plan
-                    or not ws.busy or ws.stopping or ws.project is not self.project or ws.reviewing):
+            if not live():
                 return False
             self._check_project()
             if self.check_connection:
-                self.check_connection(self.provider)
-            return True
+                self.check_connection(provider)
+            return live()
 
-        if not current() or self.approve(self.project, chat.name, self.provider, ws.actual_model,
-                                         kind, summary, detail) is not True:
+        if not current() or approve_for(current, self.approve, project, chat.name, provider, model,
+                                        kind, summary, detail) is not True:
             return False
-        needs_editor = kind in ('edit', 'terminal', 'shell', 'gate')
-        if needs_editor and not ws.phone_turn:
+        needs_editor = kind in ('edit', 'terminal', 'shell', 'gate', 'git_setup')
+        # Git setup changes repository metadata or the explicitly reviewed
+        # root ignore file, neither of which belongs in a source run capture.
+        if needs_editor and not ws.phone_turn and kind != 'git_setup':
             if ws.git_capture is None:
                 ws.git_capture = git_runs.Capture(ws.project, lambda: ws.stopping)
             ws.git_capture.begin(kind, detail)

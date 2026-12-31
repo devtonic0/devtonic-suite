@@ -10,18 +10,26 @@ _LIGHT = dict(panel='#ffffff', field='#f2f3f7', line='#e0e2ea', ink='#212332',
 
 def workspace(wx, frame, create_view, backdrop):
     """Clip the page at the sheet edge instead of reflowing or covering the WebView."""
-    frame._review_backdrop = backdrop
     clip = wx.Panel(frame, name='Workspace')
-    frame.SetSizer(wx.BoxSizer(wx.HORIZONTAL))
+    if frame.GetSizer() is None:
+        frame._review_backdrop = backdrop
+        frame.SetSizer(wx.BoxSizer(wx.HORIZONTAL))
+    else:
+        clip.Hide()
     frame.GetSizer().Add(clip, 1, wx.EXPAND)
-    view = create_view(clip)
+    try:
+        view = create_view(clip)
+    except Exception:
+        frame.GetSizer().Detach(clip)
+        clip.Destroy()
+        raise
 
     def resize(event):
         if view:
             view.SetSize(frame.GetClientSize())
         event.Skip()
 
-    frame.Bind(wx.EVT_SIZE, resize)
+    clip.Bind(wx.EVT_SIZE, resize)
     view.SetSize(frame.GetClientSize())
     return view
 
@@ -208,6 +216,12 @@ def sheet(wx, frame, section, title):
                 focus.SetFocus()
 
 
+def cancel_decision(frame):
+    finish = getattr(frame, '_cancel_decision', None)
+    if finish:
+        finish()
+
+
 def decision(wx, frame, title, description, allow, *, always=None, cancel='Decline', section='Agent permission'):
     if not description or '\x00' in description or getattr(frame, '_reviewing', False):
         return False
@@ -217,7 +231,11 @@ def decision(wx, frame, title, description, allow, *, always=None, cancel='Decli
         else:
             review.preview(description, stretch=True)
         review.actions(cancel, allow, always=always)
-        return review.run()
+        frame._cancel_decision = review.finish
+        try:
+            return review.run()
+        finally:
+            frame._cancel_decision = None
 
 
 def confirm(wx, frame, text):

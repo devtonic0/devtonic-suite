@@ -300,7 +300,8 @@ async function copyText(text, button) {
   }
 }
 
-const Message = React.memo(function Message({ who, remote, text, notify, model, tier, elapsed, stats, showStats, showCost }) {
+const Message = React.memo(function Message({ who, remote, text, notify, model, tier, elapsed, stats, showStats, showCost,
+  gitRun, openGitReview }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -324,6 +325,8 @@ const Message = React.memo(function Message({ who, remote, text, notify, model, 
       </button>
     </div>
     <Markdown className="bubble" text={text} />
+    {who === 'hermes' && gitRun && <button className="tb-btn" onClick={() => openGitReview({ id: gitRun, title: 'Chat changes' })}>
+      <FileDiff size={13} /> Review changes</button>}
     {details && <small className="turn-details">{details}</small>}
   </div>;
 });
@@ -366,7 +369,7 @@ function Activity({ chat }) {
 }
 
 function Transcript({ suggest }) {
-  const { state: { chat, review, config }, act, notify, open } = useStudio();
+  const { state: { chat, review, config }, act, notify, open, openGitReview } = useStudio();
   const ready = useChatReady();
   const scroll = useRef(null);
   const content = useRef(null);
@@ -426,7 +429,7 @@ function Transcript({ suggest }) {
       {!chat.messages.length && <Welcome suggest={suggest} />}
       {chat.messages.map((message, index) => message.who === 'worker'
         ? <WorkerMessage key={message.run + message.status} {...message} /> : <Message key={index} {...message} notify={notify}
-        showCost={config?.['display.show_cost']} showStats={config?.['suite.show_stats']} />)}
+        openGitReview={openGitReview} showCost={config?.['display.show_cost']} showStats={config?.['suite.show_stats']} />)}
       {!!chat.requests?.length && <button className="tb-btn env-hint" onClick={() => open('secrets')}>
         Open Secrets · {chat.requests.join(', ')} <ArrowUpRight size={13}/></button>}
       {chat.busy && <Activity key={chat.turn} chat={chat} />}

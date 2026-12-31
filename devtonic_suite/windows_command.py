@@ -1,4 +1,4 @@
-"""Win32 backend for the approved argv in project_command. Never invoke a shell."""
+"""Win32 job control for verified commands and explicitly authorized desktop shells."""
 from contextlib import ExitStack, contextmanager
 import ctypes as ct
 import os
@@ -190,7 +190,11 @@ class WindowsJob:
                 startup = subprocess.STARTUPINFO(dwFlags=api.STARTF_USESTDHANDLES, hStdInput=stdin,
                     hStdOutput=writer, hStdError=writer, lpAttributeList={'handle_list': [stdin, writer]})
                 self._check_launch(pins, stopped, recheck)
-                process, thread, _, _ = api.CreateProcess(argv[0], subprocess.list2cmdline(argv), None, None,
+                line = subprocess.list2cmdline(argv)
+                if argv[:4] == [str(self.comspec), '/d', '/s', '/c'] and len(argv) == 5:
+                    # /s strips exactly the outer quotes; keep embedded quotes literal.
+                    line = subprocess.list2cmdline(argv[:4]) + ' "' + argv[4] + '"'
+                process, thread, _, _ = api.CreateProcess(argv[0], line, None, None,
                     True, 0x08000004, env, str(cwd), startup)  # CREATE_NO_WINDOW | CREATE_SUSPENDED
                 resources.callback(api.CloseHandle, process)
                 resources.callback(api.CloseHandle, thread)
@@ -214,9 +218,9 @@ class WindowsJob:
                 self.close()  # Even on normal exit, kill any surviving descendants.
                 api.WaitForSingleObject(process, 2000)
 
-    def _collect(self, process, reader, stopped, *, limit=commands._OUTPUT):
+    def _collect(self, process, reader, stopped, *, limit=commands._OUTPUT, timeout=None, drain=False):
         api = self.api
-        deadline = monotonic() + commands.TIMEOUT
+        deadline = monotonic() + (commands.TIMEOUT if timeout is None else timeout)
         data = bytearray()
         eof = False
         while True:
@@ -231,9 +235,13 @@ class WindowsJob:
                     eof = True
                 else:
                     if available:
-                        if len(data) + available > limit:
-                            raise commands._overflow(limit)
-                        data.extend(api.ReadFile(reader, available)[0])
+                        if data is not None and len(data) + available > limit:
+                            if not drain:
+                                raise commands._overflow(limit)
+                            data = None
+                        chunk = api.ReadFile(reader, min(available, commands._OUTPUT) if drain else available)[0]
+                        if data is not None:
+                            data.extend(chunk)
                         continue
                     if done:  # A descendant still holds the pipe. Never share partial output.
                         raise ProjectError(commands._WITHHELD)

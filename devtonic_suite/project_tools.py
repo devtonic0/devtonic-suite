@@ -61,6 +61,15 @@ SCHEMAS = [
             ['command'], command=_STRING),
 ]
 _PARAMS = {s['name']: s['parameters'] for s in SCHEMAS}
+_DESKTOP_TERMINAL = _schema('terminal',
+    'Run a noninteractive command in the project root. Use installed tools, e.g. blood build --offline, '
+    'make test, custom scripts, arguments, pipes and redirects. '
+    + ('Use cmd.exe syntax on one line. ' if sys.platform == 'win32' else
+       'Use /bin/sh syntax. Start an authorized admin command with sudo; the OS handles its password. ')
+    + 'Request the command directly. The desktop handles permissions. Never supply or ask for credentials. '
+    'Do not retry a denial or use commands to bypass protected files, queue controls or approvals. '
+    'For a diagnostic gate request exactly bash scripts/gate.sh. Check exit_code; output may be withheld.',
+    ['command'], command=_STRING)
 
 
 def _validate(name, args):
@@ -190,13 +199,16 @@ class _Files:
 
 
 class ProjectTools:
-    def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None):
+    def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None,
+                 desktop_commands=False):
         project = project.for_tools(stage_id if gated else None)
         self.handoff = None
         if gated and stage_id and project._queue_path is not None:
             self.handoff = project._queue_path.as_posix()
         self.project = project
         self._gated = gated
+        self.desktop_commands = desktop_commands is True and not gated and stage_id is None
+        self.schemas = [_DESKTOP_TERMINAL if self.desktop_commands and s['name'] == 'terminal' else s for s in SCHEMAS]
         self._stage_id = stage_id
         self._files = _Files(project)
         self._approve = approve
@@ -370,6 +382,7 @@ class ProjectTools:
 
     def _terminal(self, command):
         from .project_command import QUEUE_READY, run
+        from . import workspace_command
 
         _plain(command)
         if self._gated and command.startswith(QUEUE_READY) and command[len(QUEUE_READY):] != self._stage_id:
@@ -385,6 +398,7 @@ class ProjectTools:
 
         diagnostic = command == 'bash scripts/gate.sh'
         focused = False
+        oversized = False
         try:
             if diagnostic:
                 from .worker_gate import run_gate
@@ -400,6 +414,13 @@ class ProjectTools:
                 focused = queue_check_supported(command)
                 code, output = run(self.project, command, authorize, self._stopped,
                                    consent_read=self._consent, queue_check=focused)
+            elif self.desktop_commands and workspace_command.use_shell(command):
+                if self._sharing is False:
+                    raise ProjectError(_DENIED)
+                if self._check_share:
+                    self._check_share(command)
+                code, output = workspace_command.run(self.project, command, authorize, self._stopped)
+                oversized = output is None
             else:
                 code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
         finally:
@@ -419,7 +440,7 @@ class ProjectTools:
         # Require the normal output decision even to share only the exit status.
         withheld = output is None
         if withheld:
-            if focused is not True:
+            if not oversized and focused is not True:
                 raise ProjectError('Command ran. Output withheld: not safe plain text.')
             output = 'Output withheld. Only the process exit status is available.'
         self._ask('output', f'{command} exited with status {code}. Share this exact output with the model? '

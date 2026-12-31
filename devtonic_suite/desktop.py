@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import secrets
 import subprocess
 import sys
@@ -29,7 +30,7 @@ from .window_chrome import WindowChrome, create_app
 _SWITCH = ('workspace.open', 'workspace.close', 'project.pick')
 # Explicit allowlist: never ignore an unknown request, project mutation,
 # foreground turn, worker launch or linked-phone action during a native grant.
-_PASSIVE_VIEWS = ('workspace.view', 'workspace.recent', 'files.list', 'files.search', 'git.status', 'git.diff',
+_PASSIVE_VIEWS = ('workspace.view', 'workspace.recent', 'files.list', 'files.search', 'git.status', 'git.diff', 'git.review',
                   'mission.load', 'progress.load', 'history.list', 'setup.catalog', 'config.schema', 'config.read')
 _MODEL_BUSY = 'Finish or stop the local model operation before restarting.'
 
@@ -142,7 +143,7 @@ class Worker:
                 except Exception as error:
                     reply['error'] = public_error(error)
                 if (request.name.startswith(('chat.', 'review.', 'project.', 'setup.', 'workers.'))
-                        or request.name in ('config.save', 'workspace.open', 'workspace.close')
+                        or request.name in ('config.save', 'workspace.open', 'workspace.close', 'git.action')
                         or warning is not None and studio.warning != warning):
                     reply['state'] = studio.state()
                 self.deliver(**reply)
@@ -182,10 +183,11 @@ class Desktop(AccessControls):
         self.permissions = ToolPermissions()
         self.phone = None
         self.setup = Setup(self.ask_key, self.open_browser, self.launch_profile)
-        studio = Studio(ChatController(approve=self.approve_project, launch_chain=self.launch_chain),
+        studio = Studio(ChatController(approve=self.approve_project, launch_chain=self.launch_chain,
+                                       check_editor=self.check_editor),
                         chains=Chains(root, self.confirm_chain, self.approve_project),
                         agent=agent_revision(root / 'launch.py') or '', setup=self.setup,
-                        confirm_history=self.confirm_model, store=WorkspaceStore())
+                        confirm_history=self.confirm_model, store=WorkspaceStore(), git_host=self)
         resume = os.environ.pop('DEVTONIC_SUITE_WORKSPACE', '')
         if project is not None:
             studio.choose(project)
@@ -268,6 +270,8 @@ class Desktop(AccessControls):
                     self.modal = False
             return
         self.pending.discard(reply.get('id'))
+        if 'id' in reply and reply['id'] == getattr(self, '_git_pending', None):
+            self._git_pending = None
         self._pending_views.discard(reply.get('id'))
         if reply.get('id') == self.signing_in:
             self.signing_in = None
@@ -322,6 +326,40 @@ class Desktop(AccessControls):
 
     def confirm_model(self, text):
         return self._exclusive(lambda: self.confirm(text))
+
+    def check_editor(self, project):
+        # Only read host state here. At launch the GUI can be waiting for
+        # command cleanup on close, so never wait on wx or ask for consent.
+        if (self.closed or self.switching is not None or self.restarting
+                or self.worker.studio.project is not project):
+            raise ProjectError('The workspace changed. Please try again.')
+        if self.writing or self.code_dirty:
+            raise ProjectError('Save your open edits before running a command or making a change.')
+
+    def git_guard(self, project):
+        def valid():
+            return (not self.closed and not self.modal and self.switching is None and not self.restarting
+                    and not self.code_dirty and self.signing_in is None and self.worker.studio.project is project
+                    and getattr(self, '_git_pending', None) in self.pending)
+        if self._native(valid) is not True:
+            raise ProjectError('Save the editor and review Git in the current workspace again.')
+
+    def confirm_git(self, message):
+        title, _, details = message.partition('\n\n')
+        return self._exclusive(lambda: sheets.decision(self.wx, self.frame, title, details or message,
+                                                        'Confirm', section='Git')) is True
+
+    def github_device(self, code):
+        # No login URL, code or response supplied by the renderer.
+        if not isinstance(code, str) or not re.fullmatch('[A-Z0-9]{4}-[A-Z0-9]{4}', code):
+            return False
+
+        def connect():
+            if not self.wx.LaunchDefaultBrowser('https://github.com/login/device'):
+                return False
+            return self.decision('Sign in to GitHub', 'Enter this one-time code only at github.com/login/device:'
+                                 f'\n\n{code}\n\nReturn here after authorizing GitHub CLI.', 'Continue')
+        return self._exclusive(connect) is True
 
     def confirm_chain(self, description):
         def prompt():
@@ -456,6 +494,11 @@ class Desktop(AccessControls):
             return
         name, args = request.name, request.args
         locked = self.modal or getattr(self, 'switching', None) is not None
+        if (getattr(self, '_git_pending', None) is not None
+                and name not in ('ui.guard', 'ui.theme', 'workspace.view', 'browser.place', 'browser.close',
+                                 'access.status', 'app.updates', 'chat.stop', 'workers.stop')):
+            self.reply(id=request.id, error='Wait for the Git action to finish.')
+            return
         if (request.epoch != self.state['epoch'] or getattr(self, 'restarting', False)
                 or locked and name not in ('ui.guard', 'workspace.view', 'ui.theme', 'browser.place', 'browser.close')):
             self.reply(id=request.id, error='The workspace changed. Please try again.')
@@ -521,6 +564,11 @@ class Desktop(AccessControls):
             finally:
                 self.modal = False
             return
+        if name == 'git.action':
+            if not self._idle() or self.code_dirty:
+                self.reply(id=request.id, error='Save your edits and finish the current action before using Git.')
+                return
+            self._git_pending = request.id
         if name == 'setup.codex':
             self.setup.cancel.clear()
             self.signing_in = request.id

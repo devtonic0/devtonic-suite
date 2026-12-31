@@ -7,6 +7,12 @@ import './workers.css';
 export const activeWorker = run => !!run && !run.ended;
 const stageLabel = run => `Stage ${Math.min(run.labels.length, run.results.length + 1)} of ${run.labels.length}`;
 
+function ReviewRun({ run }) {
+  const { openGitReview } = useStudio();
+  return <button className="worker-link" onClick={() => openGitReview({ id: run, title: `Worker changes · ${run.slice(0, 8)}` })}>
+    Review changes <ArrowUpRight size={13} /></button>;
+}
+
 export function WorkerMessage({ run, status, text }) {
   const { openWorker } = useStudio();
   return <div className={`msg worker-message ${status}`}>
@@ -14,6 +20,7 @@ export function WorkerMessage({ run, status, text }) {
       <button className="worker-link" onClick={() => openWorker(run)}>Open report <ArrowUpRight size={13} /></button>
     </div>
     <div className="worker-text">{text}</div>
+    {run && ['done', 'failed', 'interrupted', 'stopped'].includes(status) && <ReviewRun run={run} />}
   </div>;
 }
 
@@ -125,7 +132,7 @@ function Controls({ run }) {
 }
 
 function Report({ run }) {
-  const { open } = useStudio();
+  const { openGitReview } = useStudio();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (run.ended) return;
@@ -146,10 +153,11 @@ function Report({ run }) {
       {run.results[i] ? <details><summary><Check size={13} /> {label}</summary><div className="worker-text">{run.results[i]}</div></details> : label}
       {run.results[i] && <WorkerChecklist run={run} index={i} showLabel={false} />}
     </li>)}</ol>
+    {run.ended > 0 && <ReviewRun run={run.id} />}
     {run.files.length > 0 && <details><summary>Files edited by Suite tools ({run.files.length})</summary>
       {run.files.map(path => <div key={path}><code>{path}</code></div>)}
       <p>Excludes command changes. Git shows the whole working tree.</p>
-      <button className="tb-btn" onClick={() => open('git')}>Open Git <ArrowUpRight size={13} /></button>
+      <button className="tb-btn" onClick={() => openGitReview(null)}>Open Git <ArrowUpRight size={13} /></button>
     </details>}
   </article>;
 }

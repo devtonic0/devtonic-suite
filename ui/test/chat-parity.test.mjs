@@ -12,6 +12,7 @@ const directory = fileURLToPath(new URL('../', import.meta.url));
 const bundle = buildSync({ stdin: { resolveDir: directory, contents: `
   export { StudioContext } from './bridge.js';
   export { default as Config } from './Config.jsx';
+  export { GitRunView } from './GitRunView.jsx';
   export { default as Workers } from './Workers.jsx';
   export { default as Setup } from './Setup.jsx';
   export { default as Chat, Agents } from './Chat.jsx';` },
@@ -65,6 +66,22 @@ test('Chat shows the actual tier, task and checked counters, never a guessed dol
   assert.match(finished, /reason/);
   assert.match(finished, /SERVICE_URL/);
   assert.doesNotMatch(finished, /\$0\.00/);
+});
+
+test('only attributed replies and finished workers offer review, not the current working tree', () => {
+  const id = 'ba'.repeat(16);
+  const body = show(Chat, { busy: false, pending: [], messages: [
+    { who: 'hermes', text: 'Without a saved review' },
+    { who: 'user', text: 'Go', gitRun: id },
+    { who: 'hermes', text: 'Updated', gitRun: id },
+    { who: 'worker', text: 'In progress', run: id, status: 'starting' },
+    { who: 'worker', text: 'Working', run: id, status: 'running' },
+    { who: 'worker', text: 'Waiting', run: id, status: 'paused' },
+    { who: 'worker', text: 'Done', run: id, status: 'done' },
+  ] });
+  assert.equal(body.match(/Review changes/g)?.length, 2);
+  assert.doesNotMatch(body, /git\.status/);
+  assert.ok(!body.includes(id));
 });
 
 test('restored messages keep the model without inventing elapsed time; zero is a real duration', () => {
@@ -275,7 +292,7 @@ async function mountChat(t, setup = {}, runs, profile) {
       observe(node) { node.resized = this.resize; }
       disconnect() {}
     });
-  const { StudioContext, Chat, Setup, Workers, Config } = mounted.exports;
+  const { StudioContext, Chat, Setup, Workers, Config, GitRunView } = mounted.exports;
   const drafts = { 1: 'other draft', 2: 'my draft' };
   const call = async (...args) => {
     if (args[0] === 'config.schema') return profile.schema;
@@ -284,6 +301,7 @@ async function mountChat(t, setup = {}, runs, profile) {
     if (args[0] === 'setup.catalog') return [{ id: 'custom', kind: 'local', models: ['demo'] },
       { id: 'example', kind: 'key', models: ['alpha'] }, { id: 'openai-codex', kind: 'codex', models: ['beta'] }];
     app.calls.push(args);
+    if (args[0] === 'git.review') return app.lookup(args[1].run);
     if (args[0] === 'config.save') return profile.save(args[1]);
     return app.allow;
   };
@@ -295,10 +313,11 @@ async function mountChat(t, setup = {}, runs, profile) {
       chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1, ...app.chat } };
     const value = { state, draft, setDraft, call, act: call, markDirty(id, dirty) { app.dirty[id] = dirty; },
       writing: app.writing, dirty: app.dirty, configPage: 'chat', markWriting(id, value) { app.writing[id] = value; },
-      openWorker() {}, access: app.access, open: panel => app.panels.push(panel),
+      openWorker() {}, openGitReview: next => { app.review = next; }, access: app.access, open: panel => app.panels.push(panel),
       notify: text => app.notices.push(text), confirm: app.confirm };
     return createElement(StudioContext.Provider, { value }, createElement(Chat), createElement(Setup),
-      runs && createElement(Workers), profile?.open && createElement(Config));
+      runs && createElement(Workers), profile?.open && createElement(Config),
+      app.review && createElement(GitRunView, { review: app.review, close: () => { app.review = null; } }));
   }
   app.openSetup = detail => act(() => { window.dispatchEvent(new CustomEvent('studio:setup', { detail })); });
   app.click = name => {
@@ -314,6 +333,35 @@ async function mountChat(t, setup = {}, runs, profile) {
   await app.show(2, 4);
   return app;
 }
+
+test('late or missing run comparisons never replace the requested review with a live diff', async t => {
+  const app = await mountChat(t);
+  const first = 'ab'.repeat(16), second = 'bc'.repeat(16), third = 'cd'.repeat(16);
+  let finish;
+  const file = path => ({ path, status: 'M', diff: '--- old\n+++ new\n+fruit' });
+  app.lookup = run => {
+    if (run === first) return new Promise(resolve => { finish = resolve; });
+    if (run === second) return { files: [file('current.md')] };
+    throw Error('missing');
+  };
+  app.chat.messages = [{ who: 'worker', text: 'Ready', run: first, status: 'done' }];
+  await app.show(2, 5);
+  act(() => app.controls['worker-link'].props.onClick());
+  assert.equal(app.review.id, first);
+  await app.show(2, 5);
+  app.review = { id: second, title: 'Chat changes' };
+  await app.show(2, 5);
+  assert.ok(app['Changes to current.md']);
+  await act(async () => finish({ files: [file('stale.md')] }));
+  assert.ok(!app['Changes to stale.md']);
+  assert.ok(app.controls['run-columns']);
+  app.review = { id: third, title: 'Worker changes' };
+  await app.show(2, 5);
+  assert.ok(!app.controls['run-columns']);
+  assert.deepEqual(app.calls, [first, second, third].map(run => ['git.review', { run }]));
+  act(() => app['Return to working tree'].props.onClick());
+  assert.equal(app.review, null);
+});
 
 const effort = 'agent.reasoning_effort';
 function profileFixture() {

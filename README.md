@@ -5,7 +5,7 @@
 
 Open a trusted project, edit files and chat with Devtonic Agent in one desktop window. The editor works offline without an account. For chat, choose a provider and model. The editor and Agent run in the same process, without a separate CLI, browser server or Electron shell.
 
-This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite opens a system terminal rather than an embedded shell. Git inspection is read-only. Agents shows the foreground turn and Suite’s background workers, not unrelated processes.
+This **developer preview** uses the [Devtonic Desktop](https://github.com/devtonic0/devtonic-electron) workspace design in your system webview. The installers include the offline UI, Python, Agent and a Classic Tk fallback. They do not include credentials or model weights. Suite opens a system terminal rather than an embedded shell. Open **Workspace → Git** to review, commit and sync changes. Agents shows the foreground turn and Suite’s background workers, not unrelated processes.
 
 ![Chat and Code side by side in a sample Python project, with a test for the trail distance limit](docs/images/chat.png)
 
@@ -60,17 +60,27 @@ Commands that execute project code, show source lines (including `git diff --che
 
 Switching to **Chat only** cancels any saved context selected for your next message. To include it, choose **Review saved context** again and approve the preview. This does not remove the visible transcript.
 
-**Settings → Danger zone → Full access** skips these agent prompts for every model in project-enabled chats in this window. It is off by default, requires confirmation on the computer and ends on workspace change or close. Turn it off to restore normal prompting and any saved rules. Chat only, protected files, version checks, command restrictions, output checks, Google actions and OS authorization remain separate. A permitted command runs as you, not in a sandbox: it can access the network or damage files outside the project.
+**Settings → Danger zone → Full access** skips agent prompts for every model in project-enabled chats in this window, including shell commands in desktop Chat and custom workers started on the computer. It is off by default, requires local confirmation and ends on workspace change or close. Turn it off to restore normal prompting and saved rules. Chat only, protected file tools, version checks, output checks, worker launches, full gates, Google actions and OS authorization remain separate. A command runs as you, not in a sandbox: it can access the network or damage files outside the project.
 
-Supported commands include `python -m unittest`, `pytest`, `node --test`, `npm test`, `npm run build`, `git status` and `git diff`. Automatic status and diff summaries use an isolated view of a standalone local SHA-1 checkout. They ignore repository configuration and filters. Linked worktrees and unsupported repositories are refused rather than falling back to that configuration.
+### Run a build from desktop Chat
+
+Ask for the command you normally use, for example `blood build --offline`, `make verify` or `cd client && npm run build`. Review the **entire** command on the computer. Choose **Run once**, **Always allow** for that exact text, or **Decline**. Full access skips this review. A saved command can run different code if a script, tool or environment changes.
+
+Each command starts at the project root with your home directory and an executable search path that includes `~/.blood/bin`, `~/.local/bin` and `~/.cargo/bin`. Use `/bin/sh` syntax on Linux and macOS, or one `cmd.exe` command line on Windows. Shell startup files are not sourced. If an installed compiler isn't found, use its absolute path or add its directory to the desktop launch environment and reopen Suite. A missing tool or failed build is different from declining permission.
+
+For administrator work on Linux or macOS, start a separate command with `sudo`. Suite uses `sudo -A` so the OS decides whether to ask for a password. Enter it only in the system dialog, never in Chat. Without a graphical askpass helper, use a system terminal for interactive authorization. Suite never starts as root on your behalf.
+
+### Special commands and remote work
+
+Automatic Git status and diff summaries use an isolated view of a standalone local SHA-1 checkout. They ignore repository configuration and filters. Linked worktrees and unsupported repositories are refused rather than falling back to that configuration.
 
 Two higher-impact commands have specific warnings: `npm ci` replaces dependencies and can run install scripts; `git restore -- path` discards unstaged changes to one existing file. Restore requires read and command consent. The path must also match a single regular file in the Git index, not a directory, link or unresolved conflict.
 
-Node accepts a single literal test or syntax target, e.g. `node --test scripts/chain/queue.test.mjs` or `node --check scripts/chain/queue.mjs`. Test files must have a test/spec name or live under `test` or `tests`. Suite also supports `node gui/test.js` and `node scripts/chain/queue.mjs` with `--list`, `--next` or `--ready 01-baseline` (substitute the actual stage ID). A saved-queue worker can check readiness only for its assigned stage. A successful readiness check does not advance the queue.
+Phone work, phone-started workers and saved project queues retain a narrower command set, including `python -m unittest`, `pytest`, `node --test`, `npm test` and `npm run build`. Node accepts a single literal test or syntax target, e.g. `node --test scripts/chain/queue.test.mjs` or `node --check scripts/chain/queue.mjs`. Test files must have a test/spec name or live under `test` or `tests`. Suite also supports `node gui/test.js` and `node scripts/chain/queue.mjs` with `--list`, `--next` or `--ready 01-baseline` (substitute the actual stage ID). A saved-queue worker can check readiness only for its assigned stage. A successful readiness check does not advance the queue.
 
-For Rust projects, request `cargo check`, `cargo build` or `cargo test`. A complete read of a workspace `Cargo.toml` also checks for literal member manifests, including package names hidden by the token filter. This reports presence, not file contents. For trusted projects on Linux and macOS, the only model-requestable Bash commands are `bash scripts/setup-vendor.sh --check` and the diagnostic `bash scripts/gate.sh`. The latter does not promote a stage.
+For Rust projects, request `cargo check`, `cargo build` or `cargo test`. A complete read of a workspace `Cargo.toml` also checks for literal member manifests, including package names hidden by the token filter. This reports presence, not file contents. For trusted projects on Linux and macOS, saved queues can request `bash scripts/setup-vendor.sh --check` and the diagnostic `bash scripts/gate.sh`. The latter does not promote a stage.
 
-Even with identical arguments, scripts and data can change. Commands use a temporary home, not your shell startup files, aliases or Suite's embedded Python. Suite limits ordinary commands to two minutes and withholds incomplete, sensitive or oversized output (32 KiB). For approved build and test commands in a saved queue, Suite can report just the exit status when the output is filtered or exceeds 32 KiB. Output above 1 MiB stops the check. A timeout or nonzero exit is still a failure. Full gates may run for up to two hours. Use a separate terminal for interactive commands and custom arguments.
+Desktop shell commands have 30 minutes. Verbose builds keep running past 32 KiB of output, but only the exit status is returned. Restricted commands use a temporary home and a two-minute timeout. For approved focused checks in a saved queue, Suite can report just the exit status when the output is filtered or exceeds 32 KiB. Output above 1 MiB stops that check. A timeout or nonzero exit is still a failure. Full gates may run for up to two hours. Use a separate terminal for interactive commands.
 
 [See the in-app permission review](docs/images/access.png)
 
@@ -140,7 +150,22 @@ Open the top-left menu to switch views. **Workers** lists recent chains for the 
 
 **Browser** (F10) opens HTTP(S) sites and running local servers inside its dock pane. Enter an address or choose a local port. Switching tabs hides the page without reloading it. **End preview** clears its site data and returns to the address shortcuts. Closing Browser or changing projects also ends the session. Pages have no workspace bridge. Browser doesn't start servers. Use the external arrow for sign-in or downloads in the system browser. If the system cannot create an isolated view, the page stays closed.
 
-**Git** compares HEAD, the index and saved files in a local checkout. Select a staged, unstaged or untracked file to review a snapshot. Use **Refresh Git** after editing. This is not a record of which agent made each change. It requires Git on your system path and a standalone SHA-1 checkout. Large, private, linked and unsupported files may be omitted. Keep using Git itself for commits, pushes, worktrees and full status.
+### Git and pull requests
+
+Open the repository root and choose **Workspace → Git** or press **F8**. Install Git on your system path and configure your commit name and email. Suite supports standalone SHA-1 checkouts. You can also initialize Git in a folder without a repository. Configure an `origin` with Git before syncing.
+
+1. Select a staged, unstaged or untracked path to see the saved diff. Refresh after editing outside Suite. Large, private, linked and unsupported items may be omitted; check full status in Git when a comparison is incomplete.
+2. Use **+** or **−** on a file, or stage and unstage visible files together. Review the staged list, type a commit message and confirm on the computer. A commit includes **only the index**, not all your edits. Finish active work and save the editor before making changes in Git. Local commits do not run hooks or sign commits; use your normal Git client if your project requires either.
+3. Inspect recent commits or create and switch local branches. Switching requires a clean checkout. If you have detached commits that aren't on a local branch, use **Create from HEAD** first. **Fetch** updates local knowledge of `origin` without changing your files. **Push** publishes the current branch. **Pull** fast-forwards a clean checkout. **Sync** pulls, then pushes. Resolve divergence in a terminal; Suite doesn't automatically rebase, force push or delete a branch.
+4. For a GitHub repository, install [GitHub CLI](https://cli.github.com/) (`gh`). Sign in through the browser, switch accounts or sign out from Git. Git's transport credentials are separate. Push your branch before opening a pull request. Choose a base, review the title and description, then create a draft or open PR. Review the exact PR and head commit before confirming a squash merge.
+
+Staging respects repository line-ending rules, including `-text` in `.gitattributes`. Use your normal Git client for custom filters such as Git LFS, encoding conversions, `ident`, external attribute files, large branch changes, or switching between a file and a directory at the same path. Suite doesn't load your global Git configuration for local file conversions.
+
+If a refresh fails or the repository, branch, origin or GitHub account changes, check **Unsent drafts**. Copy the text you need or discard each draft separately. These drafts stay in memory in this workspace, not on disk. A replacement checkout cannot submit a previous checkout's drafts, even if the branch and host look identical.
+
+AI drafting is optional. Choose a specific connected model in a project-enabled chat. Suite shows the destination, branch names, commit subjects and file statistics before sending the summary. Drafting doesn't publish anything; review the result and add your actual test results.
+
+**Review changes** on a chat reply or worker report opens a saved comparison for that run. Other edits made during the same interval may appear. A missing comparison never falls back to the current checkout. Choose **Working tree** or press **F8** for current changes. Use **F6** for individual verified file saves. Temporary chats retain up to 16 comparisons in memory. Saved chats and worker runs share a limit of 64 recent comparisons in the local profile.
 
 **Terminal** opens a separate system window in the selected folder after you confirm the path. It does not send a command. **Ctrl+K → Reveal project in file manager** opens the same folder. Use only projects you trust; your own shell may have startup hooks.
 
@@ -189,7 +214,7 @@ On macOS use **⌘** in place of **Ctrl**. The panel finder lists actions availa
 | Ctrl+Shift+F | Search the saved text of project files for a literal, case-sensitive phrase. |
 | F4 / F5 / F6 | Profile usage, project progress, file review. |
 | F7 | Agent activity: bundled revision, current turn, elapsed time, Stop, queue and Resume. |
-| F8 | Open the read-only Git panel (desktop). |
+| F8 | Open the Git working tree (desktop). |
 | F9 / F10 | Current tasks / Browser (desktop). |
 | Ctrl+, | Agent Config (desktop). |
 | Ctrl+backtick | Open the project in the system terminal (desktop). |

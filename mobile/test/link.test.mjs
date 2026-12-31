@@ -437,11 +437,13 @@ test('unauthenticated, oversized, stale, wrong direction, unknown and finished r
   const { link, resume } = harness();
   const s = await resume();
   const p = link.request('state');
-  const { id } = s.read();
+  // Use the request's fixture clock. A wall-clock rollover here would make
+  // the stale case exactly 60 seconds old, inside the accepted window.
+  const { id, at } = s.read();
   const obj = { type: 'reply', id, data: { ...snapshot, project: 'Ignored' } };
   const valid = s.frame(obj);
   for (const frame of [null, 'ff', valid.toUpperCase(), '00'.repeat(262145), valid.slice(0, -1) + (valid.endsWith('0') ? '1' : '0'),
-    s.frame(obj, 'phone'), s.frame({ ...obj, id: hex(16) }), s.frame({ ...obj, at: Math.floor(Date.now()/1000) - 61 }),
+    s.frame(obj, 'phone'), s.frame({ ...obj, id: hex(16) }), s.frame({ ...obj, at: at - 61 }),
     s.frame({ ...obj, data: { chat: null } })]) s.receive(frame);
   s.reply(id);
   assert.deepEqual(await p, snapshot);

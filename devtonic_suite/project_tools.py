@@ -8,7 +8,9 @@ import sys
 from threading import Event, Lock
 import tomllib
 
-from .project import (MAX_BYTES, FilteredField, Project, ProjectError, _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
+from . import mission, tracker_tools
+from .progress import MAX_ITEMS
+from .project import (MAX_BYTES, MISSION_FILE, FilteredField, Project, ProjectError, _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
                       _UNSAFE, _allowed, _check_tool_write, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
 from .search import search
@@ -27,8 +29,8 @@ MAX_ACTIONS = 100
 MAX_DISCOVERY = 256
 
 
-def _schema(name, description, required, **fields):
-    return {'name': name, 'description': description, 'parameters': {
+def _schema(tool, description, required, **fields):
+    return {'name': tool, 'description': description, 'parameters': {
         'type': 'object', 'properties': fields, 'required': required, 'additionalProperties': False}}
 
 
@@ -60,7 +62,19 @@ SCHEMAS = [
             'when explicitly asked. No shell strings, chaining or redirects. Output is checked before sharing.',
             ['command'], command=_STRING),
 ]
-_PARAMS = {s['name']: s['parameters'] for s in SCHEMAS}
+_INDEX = {'type': 'integer', 'minimum': 0, 'maximum': MAX_ITEMS - 1}
+_TITLE = {'type': 'string', 'minLength': 1, 'maxLength': 240}
+_PROGRESS = [
+    _schema('read_progress', 'Read saved Progress tasks and Mission phases with zero-based indices. '
+            'Returns configured=false when there is no shared tracker.', []),
+    _schema('update_progress', 'After seeing the read_progress result, save one change in a later tool round. '
+            'Add: {text, done} task or {name, status} phase. '
+            'Edit: task_index with text OR done; phase_index with name OR status. To remove superseded work, '
+            'pass its index and remove=true; requires local confirmation and a fresh read after removal. '
+            'Use the latest indices and omit unrelated fields.', [],
+            text=_TITLE, name=_TITLE, done={'type': 'boolean'}, remove={'type': 'boolean'},
+            task_index=_INDEX, phase_index=_INDEX, status={'type': 'string', 'enum': ['pending', 'active', 'done']}),
+]
 _DESKTOP_TERMINAL = _schema('terminal',
     'Run a noninteractive command in the project root. Use installed tools, e.g. blood build --offline, '
     'make test, custom scripts, arguments, pipes and redirects. '
@@ -72,8 +86,8 @@ _DESKTOP_TERMINAL = _schema('terminal',
     ['command'], command=_STRING)
 
 
-def _validate(name, args):
-    params = _PARAMS.get(name) if isinstance(name, str) else None
+def _validate(name, args, definitions):
+    params = definitions.get(name) if isinstance(name, str) else None
     if not params or not isinstance(args, dict) or not args.keys() >= set(params['required']):
         raise ProjectError(_INVALID)
     for key, value in args.items():
@@ -81,6 +95,8 @@ def _validate(name, args):
         if not field or type(value) is not {'string': str, 'boolean': bool, 'integer': int}[field['type']]:
             raise ProjectError(_INVALID)
         if type(value) is int and not field['minimum'] <= value <= field.get('maximum', MAX_BYTES):
+            raise ProjectError(_INVALID)
+        if 'enum' in field and value not in field['enum']:
             raise ProjectError(_INVALID)
 
 
@@ -200,15 +216,18 @@ class _Files:
 
 class ProjectTools:
     def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None,
-                 desktop_commands=False):
+                 desktop_commands=False, progress=False):
         project = project.for_tools(stage_id if gated else None)
+        self.desktop_commands = desktop_commands is True and not gated and stage_id is None
+        self.schemas = [_DESKTOP_TERMINAL if self.desktop_commands and s['name'] == 'terminal' else s for s in SCHEMAS]
+        if progress is True and not gated and stage_id is None and callable(check_share):
+            self.schemas.extend(_PROGRESS)
+        self._params = {s['name']: s['parameters'] for s in self.schemas}
         self.handoff = None
         if gated and stage_id and project._queue_path is not None:
             self.handoff = project._queue_path.as_posix()
         self.project = project
         self._gated = gated
-        self.desktop_commands = desktop_commands is True and not gated and stage_id is None
-        self.schemas = [_DESKTOP_TERMINAL if self.desktop_commands and s['name'] == 'terminal' else s for s in SCHEMAS]
         self._stage_id = stage_id
         self._files = _Files(project)
         self._approve = approve
@@ -219,6 +238,8 @@ class ProjectTools:
         self._command_idle.set()
         self._sharing = None
         self._documents = {}
+        self._progress_snapshot = None
+        self._progress_checked = False
 
     def _check(self):
         if self._stopped.is_set():
@@ -241,9 +262,11 @@ class ProjectTools:
     def _consent(self):
         if self._sharing is None:
             self._sharing = False  # Failure, including dialog failure, is sticky for this turn.
+            detail = 'Allow folder listings, searches and saved text from non-private project files. '
+            if 'read_progress' in self._params:
+                detail += 'Include saved Progress task text and completion, and Mission phase names and statuses. '
             self._ask('read', 'Share project files for this turn or remember this choice?',
-                      'Allow folder listings, searches and saved text from non-private project files. '
-                      'Checks cannot detect every secret. Edits and commands have separate permissions.')
+                      detail + 'Checks cannot detect every secret. Edits and commands have separate permissions.')
             self._sharing = True
         if not self._sharing:
             raise ProjectError(_DENIED)
@@ -252,7 +275,7 @@ class ProjectTools:
         # Parallel tool calls must not race an approval or replace an edit's snapshot.
         with self._lock:
             try:
-                _validate(name, args)
+                _validate(name, args, self._params)
                 self._check()
                 result = self._call(name, **args)
                 self._check()
@@ -262,7 +285,11 @@ class ProjectTools:
             except Exception:
                 return {'ok': False, 'error': 'Could not complete this project operation.'}
 
-    def _call(self, name, **args):
+    def _call(self, name, /, **args):
+        if name == 'read_progress':
+            return self._read_progress()
+        if name == 'update_progress':
+            return self._update_progress(args)
         if name == 'terminal':
             if self._gated and args['command'].startswith(('git restore ', 'npm ci')):
                 raise ProjectError('Destructive commands are unavailable in a saved queue.')
@@ -312,6 +339,40 @@ class ProjectTools:
             self._consent()
             return self._edit(path, **args)
         raise ProjectError(_INVALID)
+
+    def _read_progress(self):
+        self._progress_snapshot = None  # A failed refresh cannot leave edit authority behind.
+        self._progress_checked = True
+        self._consent()
+        document, data = mission._load(self.project)
+        if not document:
+            return {'configured': False, 'hint': 'Open Mission → Scan project or Create shared config to set up Progress.'}
+        result = tracker_tools.projection(self.project, data)
+        self._check_share(result)
+        self.project._unchanged(document)
+        self._progress_snapshot = _snapshot(document)
+        return result
+
+    def _update_progress(self, args):
+        if self._progress_snapshot is None:
+            raise ProjectError('Call read_progress successfully this turn before updating Progress.')
+        document, data = mission._load(self.project)
+        if not document or _snapshot(document) != self._progress_snapshot:
+            self._progress_snapshot = None
+            raise ProjectError('Project tracker changed. Call read_progress again before editing.')
+        receipt, preview = tracker_tools.change(data, args)
+        self._check_share(tracker_tools.projection(self.project, data))
+        text = mission._encode(data)
+        _plain(text)
+        self.project._unchanged(document)
+        removing = receipt.get('removed') is True
+        self._ask('remove_progress' if removing else 'edit', f'Update the saved project tracker in {MISSION_FILE}?', preview)
+        self._progress_snapshot = None
+        saved = self.project.save_mission(document, text, reviewed=sys.platform == 'linux', stopped=self._stopped)
+        # After deletion the same index could point to an unrelated row.
+        if not removing:
+            self._progress_snapshot = _snapshot(saved)
+        return receipt
 
     def _read(self, path, offset, limit):
         document = self._files.read(path)
@@ -373,7 +434,15 @@ class ProjectTools:
         else:
             saved = self.project.create(path, content, parent=parent, reviewed=reviewed, stopped=self._stopped)
         self._remember(saved)
-        return {'path': target, 'created': before is None}
+        result = {'path': target, 'created': before is None}
+        if 'update_progress' in self._params and self._sharing is not False:
+            # Reinforce the same-turn rule even on long builds. Don't prompt
+            # retries for missing or withheld trackers, or infer work from paths.
+            if not self._progress_checked:
+                result['tracker'] = 'Call read_progress to reconcile this milestone with the saved project plan.'
+            elif self._progress_snapshot is not None:
+                result['tracker'] = 'Use update_progress as scope changes or work is verified, before finishing this turn.'
+        return result
 
     def finish_commands(self):
         """On window exit, wait for local process cleanup, never provider I/O."""

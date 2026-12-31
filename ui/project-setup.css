@@ -1,0 +1,38 @@
+.project-offer { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 10px 8px 14px; margin-bottom:8px; background:var(--panel); border:1px solid var(--border); border-radius:10px }
+.project-offer div { flex:1 1 200px; min-width:0 }
+.project-offer strong { display:block; font-weight:560 }
+.project-offer span { font-size:12px; color:var(--dim) }
+.project-offer .tb-btn { display:inline-flex; gap:6px; align-items:center; min-height:31px }
+.project-dialog { padding:0; width:min(580px,92vw); max-height:90vh; color:var(--text); background:var(--panel); border:1px solid var(--border2); border-radius:13px; box-shadow:0 15px 56px #0005 }
+.project-dialog[data-mode=new] { width:min(430px,92vw) }
+.project-dialog[open], .project-dialog form { display:flex; flex-direction:column; min-height:0 }
+.project-dialog::backdrop { background:#0608119e }
+.project-dialog :is(header,footer) { display:flex; align-items:center; gap:9px; padding:14px 18px; flex:none }
+.project-dialog header { border-bottom:1px solid var(--border) }
+.project-dialog h2 { margin:0; font-size:15px; font-weight:580; text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.project-dialog h3 { margin:16px 0 7px; font-size:13px; font-weight:600 }
+.project-dialog p { color:var(--dim); font-size:12px; line-height:1.6; margin:5px 0 }
+.project-dialog p:first-child { margin-top:0 }
+.project-dialog :is(strong,code) { color:var(--text); font-weight:500 }
+.project-body { overflow:auto; overflow-wrap:anywhere; padding:16px 18px; user-select:text; min-height:0 }
+.project-dialog input { display:block; box-sizing:border-box; width:100%; color:inherit; background:var(--bg); font-size:14px; padding:9px 11px; border:1px solid var(--border2); border-radius:7px; margin:6px 0 12px }
+.project-dialog [role=alert] { margin-top:10px; color:var(--red) }
+.project-dialog footer { justify-content:flex-end; border-top:1px solid var(--border); background:var(--bg2) }
+.project-dialog footer button { padding:8px 14px; font-size:13px; font-weight:500 }
+.project-dialog ul, .mission-next { margin:4px 0 12px; padding-left:18px; font-size:12px; line-height:1.5 }
+.project-dialog ul { padding:0 }
+.project-dialog li { display:flex; gap:8px; padding:4px 0; font-size:13px }
+.project-dialog svg { color:var(--accent); flex:none }
+.project-dialog li svg { width:14px; height:14px; margin-top:3px; color:var(--dim) }
+.project-dialog li [aria-label=Completed] { color:var(--ok) }
+.project-dialog details { margin-top:16px; font-size:12px }
+.project-dialog summary { cursor:pointer }
+.scan-phases { display:flex; flex-wrap:wrap; gap:5px }
+.scan-phases span { background:var(--bg2); color:var(--dim); padding:3px 7px; font-size:11px; border-radius:5px }
+.scan-phases [data-status=active] { background:var(--selected); color:var(--ink) }
+.scan-notes { white-space:pre-wrap }
+@media (max-width:760px) {
+  .project-offer { padding:6px 8px }
+  .project-offer div { flex-basis:auto }
+  .project-offer span { display:none }
+}

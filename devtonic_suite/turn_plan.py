@@ -11,6 +11,7 @@ _COMPLEX = re.compile(r'\b(plan|steps|checklist|tasks|roadmap|implement|refactor
 _MAX_CALL_IDS = 1024  # Both project budgets plus room for checklist calls and refusals.
 _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files': 'Search files',
            'write_file': 'Write a file', 'edit_file': 'Edit a file', 'terminal': 'Run a command',
+           'read_progress': 'Read progress', 'update_progress': 'Update progress',
            'start_worker_chain': 'Request a background chain'}
 _CHAIN = {'name': 'start_worker_chain',
           'description': 'Request native approval for background workers in order, each with a fresh session. '
@@ -96,7 +97,8 @@ class TurnPlan:
         self.round_limit = None
         self.rounds_left = None
 
-    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None, desktop_commands=False):
+    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None,
+             desktop_commands=False, progress=False):
         from .project_tools import ProjectTools
 
         def ask(kind, summary, detail):
@@ -107,7 +109,8 @@ class TurnPlan:
                 self.phase = previous
 
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
-                                          check_share=_check_share, desktop_commands=desktop_commands)
+                                          check_share=_check_share, desktop_commands=desktop_commands,
+                                          progress=progress)
         self.launch_chain = launch_chain
         self.schemas = list(self.project_tools.schemas)
         if launch_chain:
@@ -200,7 +203,7 @@ class TurnPlan:
         self.phase = label + '…'
         status = 'Not completed'
         try:
-            if name in ('write_file', 'edit_file', 'terminal'):
+            if name in ('write_file', 'edit_file', 'update_progress', 'terminal'):
                 self.may_have_written = True
             if name == 'start_worker_chain':
                 from .worker_store import steps_for
@@ -249,6 +252,7 @@ class TurnPlan:
         if self.round_limit and api_call_count:
             self.rounds_left = max(0, self.round_limit - api_call_count)
         # Pair every result with its originating call, including invalid names.
+        refreshed_tracker = False
         for tool in message.tool_calls:
             # Even a call rejected before it produces activity is in Agent history.
             self.tool_attempted = True
@@ -257,6 +261,12 @@ class TurnPlan:
             name = getattr(function, 'name', None)
             try:
                 self._claim_id(call_id)
+                # One assistant response chooses all its arguments before it sees
+                # any result. A refresh must not reauthorize an old row index.
+                if name == 'read_progress':
+                    refreshed_tracker = True
+                elif name == 'update_progress' and refreshed_tracker:
+                    raise ProjectError('Review the read_progress result before updating in a separate response.')
                 if name == 'todo_list' and self.planning:
                     result = self._call(function)
                 else:

@@ -1,6 +1,6 @@
 """Bounded local files for an explicitly chosen project. No Tk or agent imports."""
 import codecs
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from copy import copy
 from dataclasses import dataclass
 import os
@@ -533,13 +533,13 @@ class Project:
             pass  # A missing, replaced or newly unsafe file is a conflict too.
         raise ProjectError(_CHANGED)
 
-    def save(self, document, text, *, reviewed=False, stopped=None):
+    def save(self, document, text, *, reviewed=False, stopped=None, check_source=None):
         """Replace only a previously loaded, still-matching regular file."""
         self.relative(document.path)
         if reviewed and not review_writes_supported():
             raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         with self._writes:
-            return self._save(document, text, reviewed=reviewed, stopped=stopped)
+            return self._save(document, text, reviewed=reviewed, stopped=stopped, check_source=check_source)
 
     def _check_publication(self, path, parent, tmp, staged, stopped, *, document=None):
         if document is not None:
@@ -561,7 +561,7 @@ class Project:
                 raise ProjectError(_CHANGED)
         _local_stop(stopped)
 
-    def _save(self, document, text, *, reviewed, stopped=None):
+    def _save(self, document, text, *, reviewed, stopped=None, check_source=None):
         if len(text) > MAX_BYTES:
             raise ProjectError(_LIMIT)
         if '\r' in text:
@@ -596,6 +596,8 @@ class Project:
             _check_stopped(stopped)
             with folder.stage(raw, info, reviewed=reviewed) as (tmp, written):
                 staged = folder.check_stage(tmp, written, raw, reviewed=reviewed, stopped=stopped)
+                if check_source:
+                    check_source()
                 self._check_publication(path, parent, tmp, staged, stopped, document=document)
                 os.replace(folder.child(tmp), folder.child(path.name),
                            src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
@@ -604,17 +606,19 @@ class Project:
                 raise ProjectError(_CHANGED)
             return saved
 
-    def save_mission(self, document, text):
+    def save_mission(self, document, text, *, reviewed=False, stopped=None, check_source=None):
+        if reviewed and not review_writes_supported():
+            raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         if document is None:
-            return self._create(MISSION_FILE, text)
+            return self._create(MISSION_FILE, text, reviewed=reviewed, stopped=stopped, check_source=check_source)
         if document.path != Path(MISSION_FILE):
             raise ProjectError(_UNSAFE)
         with self._writes:
-            return self._save(document, text, reviewed=False)
+            return self._save(document, text, reviewed=reviewed, stopped=stopped, check_source=check_source)
 
-    def create_progress(self, text):
+    def create_progress(self, text, *, check_source=None):
         """Publish a complete new backlog without ever replacing an existing path."""
-        return self._create(PROGRESS_FILE, text)
+        return self._create(PROGRESS_FILE, text, check_source=check_source)
 
     def create(self, name, text, *, parent, reviewed=False, stopped=None):
         """Create one file in an existing, previously checked directory. Never overwrite."""
@@ -625,20 +629,25 @@ class Project:
             raise ProjectError('Review writes unavailable: cannot verify file permissions here.')
         return self._create(path, text, parent=parent, reviewed=reviewed, stopped=stopped)
 
-    def _create(self, name, text, *, parent=None, reviewed=False, stopped=None):
+    def _create(self, name, text, *, parent=None, reviewed=False, stopped=None, check_source=None):
         path = Path(name)
         if self._in_profile(self.root / path):
             raise ProjectError(_UNSAFE)
         raw = text.encode('utf-8')
         if _decode(raw, for_tools=self._for_tools)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
-        with self._writes, self._folder(path.parent) as folder:
+        # Two different filenames can represent the same project backlog. Use
+        # the same directory lease as replacements, not just a no-clobber link.
+        tracker = path in (Path(MISSION_FILE), Path(PROGRESS_FILE))
+        with self._writes, self._folder(path.parent) as folder, (_write_guard(folder) if tracker else nullcontext()):
             pinned = folder.stat('.')
             if parent is not None and not os.path.samestat(parent, pinned):
                 raise ProjectError(_CHANGED)
             _check_stopped(stopped)
             with folder.stage(raw, None, reviewed=reviewed, private=reviewed) as (tmp, written):
                 staged = folder.check_stage(tmp, written, raw, reviewed=reviewed, stopped=stopped)
+                if check_source:
+                    check_source()
                 self._check_publication(path, pinned, tmp, staged, stopped)
                 try:
                     os.link(folder.child(tmp), folder.child(path.name),

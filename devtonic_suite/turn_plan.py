@@ -243,6 +243,12 @@ class TurnPlan:
                 self.unresolved_lookup = True
             else:
                 self._failure(name, data['error'])
+                if name == 'terminal':
+                    from .project_command import _INVALID
+                    if type(data.get('exit_code')) is int:
+                        status = f"Exit {data['exit_code']}"
+                    elif data['error'] == _INVALID:
+                        status = 'Unsupported command'
             return result
         finally:
             self.phase = ''

@@ -28,7 +28,7 @@ _WINDOWS = sys.platform == 'win32'
 _OUTPUT = 32 * 1024
 _QUEUE_CHECK_LIMIT = 1024 * 1024
 _PATH = ('/opt/homebrew/bin:' if sys.platform == 'darwin' else '') + '/usr/local/bin:/usr/bin:/bin'
-_INVALID = 'Choose a supported developer command. No shell, chaining or redirects.'
+_INVALID = 'Choose a supported developer command. Use desktop Chat for shell scripts, chaining or redirects.'
 _RESTORE = 'git restore -- '
 _INDEX_LIMIT = 4 * 1024 * 1024  # Same bounded local index as the Git panel.
 _INDEX_ERROR = 'Restore requires one unchanged regular file at the exact path in the Git index.'
@@ -150,6 +150,29 @@ def _darwin_kqueue():
             all(hasattr(select, field) for field in ('kevent', 'KQ_FILTER_PROC', 'KQ_EV_ADD', 'KQ_NOTE_EXIT')))
 
 
+def _make_args(command):
+    # Only literal goals and bounded build flags. In particular, never pass
+    # variable assignments, expressions, alternate files or directory changes.
+    args = command.split(' ')[1:]
+    if args == ['--version']:
+        return args
+    parts = iter(args)
+    jobs = keep_going = False
+    for arg in parts:
+        if arg == '-k' and not keep_going:
+            keep_going = True
+        elif arg.startswith('-j') and not jobs:
+            count = arg[2:] or next(parts, '')
+            if not re.fullmatch(r'[1-9]|[12][0-9]|3[0-2]', count):
+                raise ProjectError(_INVALID)
+            jobs = True
+        elif re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', arg):
+            _check_tool_write(_relative(arg))
+        else:
+            raise ProjectError(_INVALID)
+    return args
+
+
 def _arguments(command):
     # Reject unsupported forms before any read decision or project file lookup.
     if type(command) is not str or len(command) > 128:
@@ -163,6 +186,8 @@ def _arguments(command):
         name, args = 'python3', ['-m', *command.split()]
     elif name == 'npm' and tail in _NPM:
         args = ['--prefix', '.', *args]  # Don't search for a package in a parent directory.
+    elif name == 'make':
+        args = _make_args(command)
     elif command.startswith(_RESTORE):
         target = command[len(_RESTORE):]
         if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./-]*', target):
@@ -198,6 +223,7 @@ def queue_check_supported(command):
     except ProjectError:
         return False
     return (name in ('cargo', 'python3') or (name == 'npm' and command != 'npm ci')
+            or (name == 'make' and command != 'make --version')
             or (name == 'node' and args[0] in ('--test', '--check', 'gui/test.js'))
             or command == _VENDOR_CHECK)
 
@@ -209,6 +235,10 @@ def _argv(project, name, args, pin):
         raise ProjectError('Command execution needs process group and non-reaping wait support.')
     if name == 'cargo':
         return [_cargo(project, pin), *args]
+    if name == 'make' and args != ['--version']:
+        # Bind the actual filename in the reviewed argv. Another default
+        # makefile appearing during review must not redirect the build.
+        args = ['-f', pin.path.name, *args]
     if _WINDOWS:
         from .windows_command import resolve
         return [*resolve(project, name), *args]
@@ -473,6 +503,11 @@ def _run(project, command, argv, versions, stopped, job, *, probe=None, index=No
             env.update(view.env, GIT_WORK_TREE='.', GIT_OBJECT_DIRECTORY='.git/objects', GIT_REDIRECT_STDERR='off')
         if job:
             env.update(job.environment(home, argv[0], npm=command.startswith('npm ')))
+        elif name == 'make':
+            from .workspace_command import tool_path
+            # Make itself was resolved independently. Recipes can find user
+            # compilers, not the host's ambient PATH, HOME or Make overrides.
+            env['PATH'] = tool_path(project, env['PATH'], inherit=False)
         if name == 'cargo':
             _, rustc, rustdoc = _rust_tools(Path(argv[0]).parent)
             env.update(RUSTC=str(rustc), RUSTDOC=str(rustdoc), CARGO_HOME=str(Path(home) / '.cargo'))
@@ -516,6 +551,8 @@ def _run(project, command, argv, versions, stopped, job, *, probe=None, index=No
         # Allow a focused check to finish, not to share more bytes. Both
         # collectors still require EOF and a real exit within their bounds.
         limits = {'limit': _QUEUE_CHECK_LIMIT} if queue_check else {}
+        if name == 'make' and not queue_check:
+            limits['drain'] = True
         with _launch_folder(project, stopped, recheck) as folder:
             if job:
                 code, raw = job.run(launch, folder.path, env, stopped, recheck, **limits)
@@ -525,6 +562,8 @@ def _run(project, command, argv, versions, stopped, job, *, probe=None, index=No
             if code:
                 raise ProjectError('Git inspection failed. Output withheld.')
             view.check()
+    if name == 'make' and not queue_check and raw is None and type(code) is int:
+        return code, None  # Drained to EOF. Never return a partial build log.
     if queue_check:
         if type(code) is not int or not isinstance(raw, (bytes, bytearray)):
             raise ProjectError(_WITHHELD)
@@ -542,12 +581,22 @@ def _run(project, command, argv, versions, stopped, job, *, probe=None, index=No
 
 
 def run(project, command, ask, stopped, *, consent_read, queue_check=False):
-    """Return (exit status, text); only completed saved-queue checks may withhold text as None."""
+    """Return (exit status, text); a completed noisy Make or queue check may withhold text as None."""
     name, args, path = _arguments(command)
     options = {'queue_check': True} if queue_check is True and queue_check_supported(command) else {}
     target = index = source = pin = None
     warning = ''
-    if path:
+    if name == 'make' and args != ['--version']:
+        consent_read()
+        for filename in ('GNUmakefile', 'makefile', 'Makefile'):
+            source = project.read(filename, missing_ok=True)
+            if source is not None:
+                break
+        if source is None:
+            raise ProjectError('No GNUmakefile, makefile or Makefile in the project root.')
+        pin = source
+        warning = 'Make runs project code, including recipes and included files. '
+    elif path:
         consent_read()
         source = project.read(path)
         if name == 'cargo':

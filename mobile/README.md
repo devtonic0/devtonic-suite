@@ -4,10 +4,12 @@ The companion shares the selected window’s **active chat**. Switching chats on
 
 ## Install the Android preview
 
-Until a signed Android prerelease is available, open your relay's HTTPS homepage in Chrome and choose **Open phone app**. Desktop releases and unsigned build outputs are not Android installers.
+**Web app:** Open your trusted relay's HTTPS homepage in Chrome, tap **Open phone app**, then **⋮ → Add to Home screen**. Launch the icon before pairing. No APK is required.
 
-1. On a 64-bit Android phone, open [Suite releases on GitHub](https://github.com/devtonic0/devtonic-suite/releases). Look for **Devtonic Suite for Android** under prereleases, not the desktop updater. Download the `.apk` asset, not a source archive. The matching `.sha256` file is for checking the download.
-2. Open the APK. If Android asks, allow installation from this source only for the install, then turn that permission back off. The preview uses a separate app ID. It needs neither Expo Go nor a running development server.
+**Native testing APK:** Desktop releases do not contain an APK. Use the web app if you don't have a signed preview. Only install an APK obtained from the project maintainer or a published Android prerelease.
+
+1. On Android 7 or newer (ARM64 or x86-64), check the APK against its matching `.sha256` file. Do not install a source archive, unsigned build or debug package.
+2. Open the APK. If prompted, allow installation for that browser or file manager only, then turn the permission back off. Keep Play Protect enabled. The preview uses a separate app ID. It needs neither Expo Go nor a running development server.
 3. Open **Devtonic Suite**. On the computer use the **Copy relay address** button on your existing relay’s HTTPS homepage. [Link your computer](#link-your-computer) by scanning the private QR inside the app. No new relay or browser installation is needed. A browser pairing doesn't transfer to the APK.
 
 To update, install a newer preview over the old one without uninstalling or clearing storage. Android checks the signing identity. Don't uninstall to work around a signature mismatch.
@@ -28,7 +30,7 @@ Once linked, tap the **menu** at the top left to open Chat, History, Agents, Wor
 
 **Allow project work** adds two ways to work remotely. Both can incur provider charges. Desktop permissions, including saved rules and Full access, apply. Keep **Ask first** unless you trust the project, device and host. Additional permission prompts wait on the computer.
 
-- In **Chat**, type and send. There’s no mode switch. If the desktop blocks project tools, your draft stays on the phone until you can send it. Select a project-enabled chat on the computer first.
+- In **Chat**, type and send. There’s no mode switch. If the desktop blocks project tools, your draft stays on the phone until you can send it. Select a project-enabled chat on the computer first. For builds such as `make -k check`, update Suite on the computer. The computer runs Make, not the phone.
 - In **Workers → New worker**, write a single prompt or use **Add stage** to build a chain. Alternatively, **Project queue** runs the selected project’s `scripts/chain/queue.mjs`. Only run trusted queues. Choose **Review launch**, check the window, chat, model and request, then **Confirm start**. Workers need a specific model rather than Auto. They can read project files and continue after disconnection. The phone confirmation starts the chain without another launch prompt on the computer.
 
 **Workers** lists recent runs. Pause after a stage, resume, recheck an external gate or confirm **Stop chain** for that run. **Stop turn** in Chat does not stop a worker. Unlinking does not stop running work. **Tasks** shows the active turn’s checklist and saved project tasks separately, with unfinished work first. Large lists are bounded. The desktop does not send stage prompts, reports or file lists to the phone.

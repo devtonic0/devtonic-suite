@@ -44,11 +44,12 @@ def use_shell(text):
     return True
 
 
-def _path(project, system):
+def tool_path(project, system, *, inherit):
     # GUI launches often miss user toolchains. Don't run login scripts, use
     # relative/empty search entries, or implicitly search the workspace.
     user = Path.home()
-    paths = [*os.environ.get('PATH', '').split(os.pathsep), *system.split(os.pathsep),
+    inherited = os.environ.get('PATH', '').split(os.pathsep) if inherit else []
+    paths = [*inherited, *system.split(os.pathsep),
              *(str(user / entry) for entry in ('.blood/bin', '.local/bin', '.cargo/bin', 'bin'))]
     result = []
     for value in paths:
@@ -120,7 +121,7 @@ def run(project, text, ask, stopped):
                 for field in ('APPDATA', 'LOCALAPPDATA', 'SYSTEMDRIVE', 'USERNAME'):
                     if field in os.environ:
                         env[field] = os.environ[field]
-            env['PATH'] = _path(project, env.get('PATH', commands._PATH))
+            env['PATH'] = tool_path(project, env.get('PATH', commands._PATH), inherit=True)
             argv = _launch(text, job, env)
 
             def recheck():

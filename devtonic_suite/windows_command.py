@@ -59,6 +59,11 @@ def resolve(project, name):
         for path in (programs / 'Git/cmd/git.exe', programs / 'Git/bin/git.exe'):
             if _trusted(project, path):
                 return [str(path)]
+    elif name == 'make':
+        for base in (programs, _folder(0x2a)):  # Also check Program Files (x86).
+            for path in (base / 'GnuWin32/bin/make.exe', base / 'Git/usr/bin/make.exe'):
+                if _trusted(project, path):
+                    return [str(path)]
     elif name in ('node', 'npm', 'bash'):
         paths = [programs / ('Git/usr/bin/bash.exe' if name == 'bash' else 'nodejs/node.exe')]
         if name == 'npm':

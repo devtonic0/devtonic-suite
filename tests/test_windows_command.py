@@ -157,6 +157,24 @@ class WindowsPolicyTests(_Fixture):
             self.assertFalse(self.run_command('cargo test')['ok'])
         self.start.assert_not_called()
 
+    def test_restricted_make_uses_only_the_installed_executable_and_reviewed_makefile(self):
+        (self.root / 'make.exe').touch()
+        (self.root / 'Makefile').write_text('check:\n', encoding='utf-8')
+        self.folders[0x2a] = self.home / 'Program Files (x86)'
+        binary = self.folders[0x2a] / 'GnuWin32/bin/make.exe'
+        with patch.dict(os.environ, PATH=str(self.root)):
+            self.assertFalse(self.run_command('make -k check')['ok'])
+            self.start.assert_not_called()
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            result = self.run_command('make -k check')
+        self.assertTrue(result['ok'], result)
+        argv = self.start.call_args.args[0]
+        self.assertEqual(argv[:2], [str(binary), '-f'])
+        self.assertEqual(argv[2].lower(), 'makefile')
+        self.assertEqual(argv[3:], ['-k', 'check'])
+        self.assertEqual(self.requests[-2], ('terminal', json.dumps(argv)))
+
     def test_never_falls_back_to_aliases_batch_files_or_project_tools(self):
         self.node.unlink()
         for path in (self.node.with_suffix('.cmd'), self.node.parent / 'npm.cmd', self.root / 'node.exe'):

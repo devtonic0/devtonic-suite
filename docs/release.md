@@ -2,7 +2,11 @@
 
 **New project** creates a folder with `devtonic.config.json` and opens it. For an existing folder, choose **Scan project** to preview Mission phases and Progress tasks locally before saving. Scan again in Mission to add suggestions without replacing existing work. Desktop Chat with **Project access** can now read and update saved tasks and phase status. Use **Chat only** to disable tools.
 
-Desktop Chat and custom workers started on the computer can run your own shell commands, including `blood build` and `make`. Review the exact script before it runs. **Settings → Danger zone → Full access** runs commands as your user without further Suite prompts for this workspace window. Only enable it for trusted projects and models. Enter a sudo password only in the system dialog, never in chat. Phone and saved-queue command permissions have not expanded.
+**Make from your phone:** Update Suite on the computer. Project-enabled phone Chat, phone-started workers and saved queues now support `make`, `make -k check` and `make -j2 test` in the project root. Make runs project code on the computer. Review it there unless an exact rule or Full access applies. A failed build shows the exit code instead of a generic failure. The phone cannot approve commands or request a general shell.
+
+Desktop Chat and custom workers started on the computer can run your own shell commands, including `blood build` and `make`. Review the exact script before it runs. **Settings → Danger zone → Full access** runs commands as your user without further Suite prompts for this workspace window. Only enable it for trusted projects and models. Enter a sudo password only in the system dialog, never in chat.
+
+**Android:** See the [phone installation guide](https://github.com/devtonic0/devtonic-suite/blob/main/mobile/README.md#install-the-android-preview). The desktop assets below are not Android installers.
 
 **Mobile companion** remembers a phone across app and desktop restarts. Update both devices and pair once in a saved workspace. Reopen that window to reconnect; use **Settings → Mobile companion → Unlink phone** to revoke access. Keep the same relay address. If hosting the app, deploy the latest commit and compare **Phone build** on the relay page and in the companion’s Settings.
 

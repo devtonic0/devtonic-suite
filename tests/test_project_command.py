@@ -25,12 +25,15 @@ _NPM = os.name == 'posix' and all(shutil.which(tool, path=project_command._PATH)
 
 class QueueCheckPolicyTests(unittest.TestCase):
     def test_only_admitted_focused_checks_support_status_without_output(self):
-        supported = ('cargo test', 'cargo check --quiet', 'cargo build --manifest-path api/Cargo.toml',
+        supported = ('make', 'make -k check', 'make -j2 test', 'make -j 2 -k verify', 'make build check',
+                     'cargo test', 'cargo check --quiet', 'cargo build --manifest-path api/Cargo.toml',
                      'npm test', 'npm run test:unit', 'npm run lint', 'npm run build', 'npm run typecheck',
                      'pytest -q', 'python -m unittest', 'python3 -m unittest discover -s tests -v',
                      'node --test', 'node --test tests/one.mjs', 'node --check scripts/chain/queue.mjs',
                      'node gui/test.js', 'bash scripts/setup-vendor.sh --check')
-        excluded = ('npm ci', 'git status', 'git diff --check', 'git restore -- src/file.txt',
+        excluded = ('make --version', 'make -j', 'make -j0', 'make -j33 check', 'make -C .. check',
+                    'make -f other', 'make --eval=check:', 'make test=1', 'make check && make build',
+                    'npm ci', 'git status', 'git diff --check', 'git restore -- src/file.txt',
                     'node scripts/chain/queue.mjs --list', 'node scripts/chain/queue.mjs --next',
                     'node scripts/chain/queue.mjs --ready 01-baseline', 'node --test scripts/chain/queue.mjs',
                     'node --check ../other.js', 'node gui/test.js --extra', 'cargo test -- --list',
@@ -340,15 +343,59 @@ class TestFixture(unittest.TestCase):
         self.assertIn('declined', result['error'])
         self.assertNotIn('unshared', str(result))
 
+    @unittest.skipUnless(shutil.which('make', path=project_command._PATH), 'needs system Make')
+    def test_make_pins_the_selected_file_and_uses_clean_argv_not_a_shell(self):
+        (self.root / 'Makefile').write_text('check:\n\t@echo checked\n', encoding='utf-8')
+        def decide(kind):
+            if kind == 'terminal':
+                (self.root / 'GNUmakefile').write_text('check:\n\t@echo unexpected\n', encoding='utf-8')
+            return True
+        self.decide = decide
+        with patch.dict(os.environ, MAKEFLAGS='--version', MAKEFILES='not-used', PATH=str(self.root)), \
+                patch('subprocess.Popen', wraps=subprocess.Popen) as launch:
+            result = self.run_command('make -k check')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['output'].strip(), 'checked')
+        self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+        argv = json.loads(self.requests[1][2])
+        self.assertEqual(argv[1], '-f')
+        self.assertEqual(argv[2].lower(), 'makefile')
+        self.assertEqual(argv[3:], ['-k', 'check'])
+        self.assertEqual(launch.call_args.args[0], argv)
+        self.assertFalse(launch.call_args.kwargs['shell'])
+        self.assertFalse({'MAKEFLAGS', 'MAKEFILES'} & launch.call_args.kwargs['env'].keys())
+        self.decide = lambda kind: True
+        self.assertEqual(self.run_command('make -j2 check')['output'].strip(), 'unexpected')
+
+    @unittest.skipUnless(shutil.which('make', path=project_command._PATH), 'needs system Make')
+    def test_make_distinguishes_a_missing_makefile_and_keeps_going_after_failure(self):
+        self.assertIn('Makefile', self.run_command('make')['error'])
+        self.assertEqual(self.kinds, ['read'])
+        (self.root / 'Makefile').write_text('check: failed later\nfailed:\n\t@false\nlater:\n\t@echo finished > marker\n')
+        result = self.run_command('make -k check')
+        self.assertFalse(result['ok'])
+        self.assertNotEqual(result['exit_code'], 0)
+        self.assertEqual((self.root / 'marker').read_text().strip(), 'finished')
+        self.assertEqual(self.kinds, ['read', 'terminal', 'output'])
+
+    def test_make_rejects_overrides_substitutions_and_paths_before_any_consent(self):
+        for command in ('make -C sub', 'make --file=x', 'make -f -', 'make --eval=foo', 'make -j',
+                        'make -j0', 'make -j 33', 'make -j2 -j2', 'make x=abc', 'make VAR:=x', 'make .env',
+                        'make ../outside', 'make path/target', 'make check.gate', 'make check;echo',
+                        'make $(echo foo)', 'make `echo`', 'make check\n', 'make -- check', 'make check > file'):
+            with self.subTest(command=command):
+                self.assertFalse(self.run_command(command)['ok'])
+                self.assertEqual(self.requests, [])
+
     def test_focused_script_changes_and_links_never_cross_approval(self):
-        for command in ('bash scripts/setup-vendor.sh --check', 'node gui/test.js',
+        for command in ('make -k check', 'bash scripts/setup-vendor.sh --check', 'node gui/test.js',
                         'node scripts/chain/queue.mjs --ready 01-baseline'):
             if not shutil.which(command.split()[0], path=project_command._PATH):
                 continue
             with self.subTest(command=command), patch('subprocess.Popen', side_effect=AssertionError) as start:
                 self.requests.clear()
                 self.tools = ProjectTools(self.tools.project, self.approve, self.stopped)
-                script = self.root / command.split()[1]
+                script = self.root / ('Makefile' if command.startswith('make ') else command.split()[1])
                 script.parent.mkdir(parents=True, exist_ok=True)
                 script.write_text('original')
                 self.decide = lambda kind: kind == 'read' or bool(script.write_text('replacement'))

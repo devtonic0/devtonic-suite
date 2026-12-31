@@ -44,7 +44,7 @@ function GuardedLabel({ id, label }) {
 }
 
 const TABS = {};
-const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar', 'workers'];
+const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar', 'workers', 'git'];
 for (const [id, label, Component] of [
   ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
   ['plan', 'Tasks', Tasks], ['browser', 'Browser', Browser], ['config', 'Config', Config], ['secrets', 'Secrets', Secrets],
@@ -109,6 +109,7 @@ export default function App({ state, request }) {
   const [file, setFile] = useState(null);
   const [projectDialog, setProjectDialog] = useState(null);
   const [workerId, setWorkerId] = useState(null);
+  const [gitReview, setGitReview] = useState(null);
   const [configPage, setConfigPage] = useState('chat');
   useLayoutEffect(() => { document.documentElement.dataset.skin = state.config?.['display.skin'] || 'default'; },
     [state.config?.['display.skin']]);
@@ -179,6 +180,11 @@ export default function App({ state, request }) {
     openTab('workers');
   }, [openTab]);
 
+  const openGitReview = useCallback(review => {
+    setGitReview(review);
+    openTab('git');
+  }, [openTab]);
+
   const codeAction = useCallback(suffix => {
     openTab('code');
     requestAnimationFrame(() => window.dispatchEvent(new Event('studio:' + suffix)));
@@ -199,13 +205,14 @@ export default function App({ state, request }) {
         else if (key === 't' && !event.shiftKey) {
           if (!event.repeat) act('chat.new', { id: state.chat.id, version: state.chat.version }).then(ok => { if (ok) openTab('chat'); });
         } else return;
-      } else if (shortcuts[event.key]) openTab(shortcuts[event.key]);
+      } else if (shortcuts[event.key] === 'git') openGitReview(null);
+      else if (shortcuts[event.key]) openTab(shortcuts[event.key]);
       else return;
       event.preventDefault();
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [act, openTab, codeAction, newWindow, state.chat.id, state.chat.version]);
+  }, [act, openTab, openGitReview, codeAction, newWindow, state.chat.id, state.chat.version]);
 
 
   function dragModule(id, event) {
@@ -230,6 +237,7 @@ export default function App({ state, request }) {
   }
 
   function trackPanels(layout, id, direction) {
+    if (direction === 'remove' && id === 'git') setGitReview(null);
     if (direction === 'remove') window.dispatchEvent(new CustomEvent('studio:tab-closed', { detail: id }));
     if (!layout.maxbox?.children.length) {
       if (isDragging() && ['before-tab', 'after-tab', 'middle', 'left', 'right', 'top', 'bottom'].includes(direction)) {
@@ -268,7 +276,7 @@ export default function App({ state, request }) {
   return <StudioContext.Provider value={{ state, call, act, confirm, pick, access, notify: setNotice, open: openTab,
     newProject, scanProject, scanBlocked,
     draft, setDraft, saveView, mission, history, note: mission.note, setNote: mission.setNote,
-    file, setFile, workerId, openWorker, theme, toggleTheme, dirty, markDirty, writing, markWriting,
+    file, setFile, workerId, openWorker, gitReview, openGitReview, theme, toggleTheme, dirty, markDirty, writing, markWriting,
     closeGuarded, configPage, setConfigPage, resetLayout, visible: active }}>
     <UpdateProvider settingsOpen={active.includes('settings')}><div className="studio">
       <Navigation tabs={TABS} open={openTab} drag={dragModule} project={state.project} active={active} busy={busy}

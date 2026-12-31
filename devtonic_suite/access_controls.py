@@ -10,6 +10,7 @@ _RULES = {
     'read': 'read and share non-private project files',
     'edit': 'edit and create project files without reviewing each diff',
     'terminal': 'run this exact command, even if the project scripts change',
+    'shell': 'run this exact shell text, even if the tools, scripts or files it uses change',
     'output': 'share checked output from all supported commands',
     'context': 'share saved conversations when you select the context action',
 }
@@ -45,17 +46,23 @@ class AccessControls:
             'edit': ('Apply this change to disk?', 'Apply this change'),
             'remove_progress': ('Remove this saved project entry?', 'Remove entry'),
             'terminal': ('Run this command on your computer?', 'Run once'),
+            'shell': ('Run this shell command on your computer?', 'Run once'),
             'gate': ('Run full project verification?', 'Run full gate once'),
             'output': ('Send this output to the model?', 'Share this output'),
             'context': ('Continue with these saved messages?', 'Use this context'),
         }[kind]
 
-        def show():
-            if self.writing or envelope in ('edit', 'terminal') and getattr(self, 'code_dirty', False):
+        def current():
+            if self.writing or envelope in ('edit', 'terminal', 'shell') and getattr(self, 'code_dirty', False):
                 raise ProjectError('Save your open edits before running a command or making a change.')
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
-            if studio and (studio.project is not project or self.switching is not None or self.restarting):
+            return not self.closed and (not studio or (studio.project is project and self.switching is None
+                                                       and not self.restarting))
+
+        def show():
+            if not current():
                 return False
+            studio = getattr(getattr(self, 'worker', None), 'studio', None)
             scope = project, provider, model, kind, detail
             once = project_access is not True or kind in ('gate', 'remove_progress')
             if once:
@@ -85,6 +92,10 @@ class AccessControls:
                                        always=None if once else 'Always allow')
             finally:
                 self._project_decision = False
+            # The native review runs a nested event loop. A late editor guard
+            # or workspace transition must invalidate both Run and Always allow.
+            if not current():
+                return False
             if choice == 'always' and not once:
                 self.permissions.remember(*scope)
                 return True
@@ -186,13 +197,15 @@ class AccessControls:
                         self.pair_phone()
                     elif self.confirm(
                         f'Enable Full access for this window?\n\n{project.root}\n\n'
-                        'All models in project-enabled chats can read and change files, execute supported '
-                        'commands as your OS user, and send output and saved context without further prompts. '
+                        'All models in project-enabled chats can read and change files and share checked output '
+                        'and saved context without asking. Desktop chats and locally started custom workers can '
+                        'run arbitrary shell commands as your OS user without asking. '
+                        'Only enter a sudo password in the system prompt, never in chat. '
                         'Full gates still require a separate decision. '
                         'Code can delete data, use the network or access files outside this project. '
                         'Only enable this in a trusted project.\n\nEnds on workspace switch or close. '
-                        'This also applies to messages from phones with Allow project work. Chat-only links '
-                        'stay chat only. This does not grant administrator rights.') is True:
+                        'Phones with Allow project work and saved queues keep their restricted command set. '
+                        'Chat-only links stay chat only. This does not grant administrator rights.') is True:
                         if (not self._idle() or studio.epoch != request.epoch
                                 or studio.project is not project or self.closed):
                             raise ProjectError(_BUSY)

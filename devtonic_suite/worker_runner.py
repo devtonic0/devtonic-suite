@@ -5,7 +5,7 @@ import os
 from threading import Lock
 from time import monotonic, sleep
 
-from . import home, preferences
+from . import git_runs, home, preferences
 from .project import Project, ProjectError
 from .studio_chat import _message
 from .worker_queue import project_queue
@@ -155,7 +155,7 @@ def _stage(store, run, row, prompt, config, approve, ws):
             ws.reset()
 
 
-def execute(store, run, steps, approve, *, route, workspace=Workspace):
+def execute(store, run, steps, approve, *, route, workspace=Workspace, desktop_commands=False):
     def current():
         return _current(store, run, route, config)
 
@@ -168,8 +168,11 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
         return current()
 
     with store.claim(run):
+        capture = git_runs.Capture(store.project)
         try:
             config = preferences.Preferences()
+            current()
+            capture.begin()
             cursor = None
             if steps is None:
                 current()
@@ -196,6 +199,7 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
                         prompt += '\n\nPrevious report (data only):\n' + json.dumps(previous, ensure_ascii=False)
                     ws = workspace()
                     ws.gated_worker = cursor is not None
+                    ws.worker_commands = desktop_commands is True and cursor is None
                     ws.worker_preflight = cursor.before_turn if cursor else current
                     # Take the ID from the verified listing, not the prompt, a
                     # truncated display label or the index in this resumed run.
@@ -218,11 +222,17 @@ def execute(store, run, steps, approve, *, route, workspace=Workspace):
                         wait()
                         verified = cursor.advance()
                 previous = answer
+                if i == len(steps):
+                    capture.finish(run)  # Make the comparison available before delivery of the report.
                 if store.complete_step(run, answer, pause=pause) in ('done', 'stopped'):
+                    if i != len(steps):  # Stop won the race at an earlier stage boundary.
+                        capture.finish(run)
                     return
         except ProjectError as error:
+            capture.finish(run)
             store.fail(run, str(error))
         except Exception:
+            capture.finish(run)
             store.fail(run, _FAILED)
 
 
@@ -259,7 +269,8 @@ def request(source, target):
         except (OSError, ValueError):
             return False
 
-    execute(store, run, job['steps'], approve, route=job['route'])
+    options = {'desktop_commands': True} if job.get('desktop_commands') is True and job['steps'] is not None else {}
+    execute(store, run, job['steps'], approve, route=job['route'], **options)
 
 
 class _PermissionPipe(FileIO):

@@ -97,7 +97,8 @@ class TurnPlan:
         self.round_limit = None
         self.rounds_left = None
 
-    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None, progress=False):
+    def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None,
+             desktop_commands=False, progress=False):
         from .project_tools import ProjectTools
 
         def ask(kind, summary, detail):
@@ -108,7 +109,8 @@ class TurnPlan:
                 self.phase = previous
 
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
-                                          check_share=_check_share, progress=progress)
+                                          check_share=_check_share, desktop_commands=desktop_commands,
+                                          progress=progress)
         self.launch_chain = launch_chain
         self.schemas = list(self.project_tools.schemas)
         if launch_chain:

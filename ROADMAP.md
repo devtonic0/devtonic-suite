@@ -36,9 +36,12 @@ The first milestone is an installable developer preview. A working chat window a
 - [x] Add profile Config, opt-in model tiers, current-turn checklists, workspace preferences, isolated web preview and native project variable prompts on supported Linux systems.
 - [ ] Verify preview isolation and protected variable editing on other native backends before enabling unsupported paths.
 - [x] Verify usage counters and project progress in the installed desktop with a loopback provider and a disposable project.
-- [ ] Attribute Git changes to specific runs. F8 shows current staged, unstaged and untracked changes. F6 stores verified per-turn saves but does not attribute other edits.
+- [x] Add a Git workspace with staged and unstaged diffs, commits, history, local branches, and synchronization. Linux preview tested against a disposable local origin.
+- [x] Open recorded before/after comparisons from desktop chat and worker reports separately from the F8 working tree. These show a time interval, not authorship. F6 retains verified per-file saves.
+- [ ] Verify the GitHub account, pull request creation and squash-merge flows against an authorized sandbox repository. Account and service tests currently use offline fixtures.
 - [x] Add native approval, a Workers panel and stage-by-stage handoff controls for Suite chains. Linux installer checks cover declining launch without dispatch. Handoff, stop, gate and recovery tests use stand-ins, not a live project queue.
 - [ ] Verify a live worker run with an authorized test account and project, including recovery and platform installers. Managing unrelated external processes and a docked terminal remain separate work.
+- [ ] Close the remaining Desktop panel gaps: docked Terminal, Servers and Processes, Schedules, Database, Notion and Alerts, and Flow. Compare each workflow with Desktop, including how it handles project changes and permissions, before treating the apps as interchangeable.
 - [ ] Validate the integrated workspace from a clean installation on each supported OS. Document limitations and migration before recommending replacement of Desktop.
 
 Mark a milestone complete only when its tests and user-visible result are verified. Note anything requiring a separate decision, such as code-signing credentials, rather than weakening platform protections.

@@ -15,11 +15,10 @@ import stat
 import subprocess
 import sys
 import tempfile
-from threading import Event
 from time import monotonic
 import tomllib
 
-from .project import MAX_BYTES, ProjectError, _check_stopped, _check_tool_write, _relative, _safe, _version
+from .project import MAX_BYTES, ProjectError, _check_stopped, _check_tool_write, _local_stop, _relative, _safe, _version
 from .review import check_review_path
 from .studio_git import _GitView, _metadata, _objects, _scratch, _stat
 
@@ -293,7 +292,7 @@ def _overflow(limit):
     return ProjectError(f'Output withheld: the command exceeded the {size} capture limit.')
 
 
-def _collect(process, stopped, *, timeout=None, limit=_OUTPUT):
+def _collect(process, stopped, *, timeout=None, limit=_OUTPUT, drain=False):
     # Keep the leader waitable until group cleanup so its PID cannot be reused.
     deadline = monotonic() + (TIMEOUT if timeout is None else timeout)
     data = bytearray()
@@ -307,12 +306,16 @@ def _collect(process, stopped, *, timeout=None, limit=_OUTPUT):
                     return data
                 stopped.wait(delay)
             elif selector.select(0 if done else delay):
-                chunk = os.read(process.stdout.fileno(), limit + 1 - len(data))
+                chunk = os.read(process.stdout.fileno(), _OUTPUT if data is None else limit + 1 - len(data))
                 if not chunk:
                     selector.unregister(process.stdout)
+                if data is None:
+                    continue
                 data.extend(chunk)
                 if len(data) > limit:
-                    raise _overflow(limit)
+                    if not drain:
+                        raise _overflow(limit)
+                    data = None  # Let a verbose build finish; never return a partial log.
             elif done:
                 # A descendant still owns the pipe. Never offer a partial result.
                 raise ProjectError(_WITHHELD)
@@ -377,6 +380,7 @@ def _posix(argv, fd, env, stopped, **limits):
         with _posix_cwd(fd) as cwd:
             # Git for Windows honors this flag itself; POSIX needs a separate descriptor.
             stderr = subprocess.DEVNULL if env.get('GIT_REDIRECT_STDERR') == 'off' else subprocess.STDOUT
+            _local_stop(stopped)
             process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=stderr, shell=False, start_new_session=True, close_fds=True)
         raw = _collect(process, stopped, **limits)
@@ -425,13 +429,6 @@ def _check_restore(project, target, index):
         raise ProjectError('File changed while awaiting permission. Check the file again.')
     if not index or index != _index(project):
         raise ProjectError(_INDEX_ERROR)
-
-
-def _local_stop(stopped):
-    # The queue's is_set() can poll the journal again, invalidating the file
-    # checks we just made. Both worker stop tokens extend Event.
-    if isinstance(stopped, Event) and Event.is_set(stopped):
-        raise ProjectError('Turn stopped.')
 
 
 @contextmanager

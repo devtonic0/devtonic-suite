@@ -355,7 +355,7 @@ export default function Code() {
   const buffer = useRef({ dirty: false, operation: '', cursor }).current;
   // App is keyed by the project epoch, even for two folders with the same name.
   const initial = useRef(state.workspace.view.editor);
-  const revision = useRef(state.chat.filesVersion);
+  const revision = useRef(`${state.chat.filesVersion}:${state.gitVersion}`);
   const [recent, setRecent] = useState(() => initial.current?.recent || []);
   const { fontSize, tabSize, indentSize, wrap, lineNumbers } = useWorkspaceSettings();
   const toggleWrap = () => workspace.update({ wrap: !wrap });
@@ -461,11 +461,12 @@ export default function Code() {
   }, [load]);
 
   useEffect(() => {
-    if (revision.current === state.chat.filesVersion) return;
-    revision.current = state.chat.filesVersion;
+    const next = `${state.chat.filesVersion}:${state.gitVersion}`;
+    if (revision.current === next) return;
+    revision.current = next;
     explorer.current?.refresh();
     if (buffer.file && !buffer.dirty) setReload(buffer.file);
-  }, [buffer, state.chat.filesVersion]);
+  }, [buffer, state.chat.filesVersion, state.gitVersion]);
 
   async function save() {
     const { call, markWriting, notify, state } = buffer.studio;

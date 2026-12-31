@@ -69,6 +69,18 @@ def _check_stopped(stopped):
         raise ProjectError('Turn stopped.')
 
 
+def _local_stop(stopped):
+    # After validating inputs, never poll the worker journal again: even the
+    # queue's is_set() can block. Only the foreground has a local editor guard.
+    if not isinstance(stopped, Event):
+        return
+    check_editor = getattr(stopped, 'check_local_editor', None)
+    if check_editor is not None and not Event.is_set(stopped):
+        check_editor()
+    if Event.is_set(stopped):
+        raise ProjectError('Turn stopped.')
+
+
 def _check_tool_write(path):
     # Git restore is a write too, even in ordinary chat or a non-queue worker.
     key = unicodedata.normalize('NFKC', path.as_posix()).casefold()
@@ -547,9 +559,7 @@ class Project:
                 version = None
             if version != (document.version if document is not None else None):
                 raise ProjectError(_CHANGED)
-        # Only the local flag here: even is_set() can poll the queue journal.
-        if isinstance(stopped, Event) and Event.is_set(stopped):
-            raise ProjectError('Turn stopped.')
+        _local_stop(stopped)
 
     def _save(self, document, text, *, reviewed, stopped=None, check_source=None):
         if len(text) > MAX_BYTES:

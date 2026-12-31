@@ -27,6 +27,12 @@ class _WorkerStop(Event):
         return self.is_set()
 
 
+class _ForegroundStop(_WorkerStop):
+    """Only the foreground editor check is safe to repeat after final input validation."""
+    def check_local_editor(self):
+        self._check()
+
+
 class Workspace:
     def __init__(self, factory=open_session):
         self.factory = factory
@@ -42,9 +48,11 @@ class Workspace:
         self.project = self.approve = None
         self.launch_chain = None
         self.gated_worker = False
+        self.worker_commands = False
         self.worker_stage_id = None
         self.worker_check = None
         self.worker_preflight = None
+        self.check_editor = None
         self.project_access = False
         self.phone_turn = False
         self.phone_work = False
@@ -52,6 +60,7 @@ class Workspace:
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
         self.turn_stats = None
+        self.git_capture = self.git_review = None
         self.reviewing = False
         self._one_shot = None
         self._key = None
@@ -124,6 +133,7 @@ class Workspace:
         self.actual_model = self.tier = ''
         self.plan = TurnPlan()
         self.turn_stats = None
+        self.git_capture = self.git_review = None
         self._pending.clear()
         self.cancel_failed = False
         self.paused = False
@@ -181,6 +191,7 @@ class Workspace:
             self._retire_session()
         self.plan = TurnPlan()
         self.turn_stats = None
+        self.git_capture = self.git_review = None
         self.busy = True
         self.reviewing = request is not None
         self.cancel_failed = False
@@ -188,8 +199,12 @@ class Workspace:
         self._asking.clear()
         if self.worker_check is not None:
             self._stop = _WorkerStop(self.worker_check)
+        elif self.check_editor is not None:
+            # Foreground tools (including permitted phone work) recheck at
+            # publication, launch and Windows resume, not on ordinary Stop polls.
+            self._stop = _ForegroundStop(partial(self.check_editor, self.project))
         else:
-            self._stop.clear()
+            self._stop = Event()
         key = root, self.actual_model, provider
         Thread(target=self._ask, args=(key, prompt, request), name='devtonic-turn', daemon=True).start()
 
@@ -340,12 +355,14 @@ class Workspace:
                 if ((not self.phone_turn or self.phone_work) and self.project_access and self.approve and self.project
                         and self.project.root == root):
                     launch = partial(self.launch_chain, self.plan) if self.launch_chain and not self.phone_turn else None
-                    # Custom workers use the desktop adapter too, without a queue stage.
-                    foreground = (not self.phone_turn and not self.phone_work and not self.gated_worker
-                                  and self.worker_check is None and self.worker_preflight is None)
+                    # Only foreground desktop work gets tracker tools. A custom worker
+                    # can also request a shell if it was explicitly launched locally.
+                    local = not self.phone_turn and not self.phone_work and not self.gated_worker
+                    foreground = self.worker_check is None and self.worker_preflight is None
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
                                    launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id,
-                                   progress=foreground)
+                                   desktop_commands=local and (foreground or self.worker_commands is True),
+                                   progress=local and foreground)
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
                 session.configure(options, self.plan)
             # Recheck the worker after potentially slow route and session setup.
@@ -373,6 +390,10 @@ class Workspace:
                 session, self._one_shot = self._one_shot, None
                 with suppress(Exception):
                     session.close()
+            # Finish on this turn's thread, before a queued prompt can start.
+            capture, self.git_capture = self.git_capture, None
+            if capture is not None:
+                self.git_review = capture.finish(discard=result[0] != 'answer')
             self._results.put(result)
 
     def stop(self):
@@ -405,6 +426,7 @@ class Workspace:
         self.busy = False
         self.reviewing = False
         if self._stop.is_set():
+            self.git_review = None
             result = ('stopped', 'Turn finished. Reply discarded.' if self.cancel_failed else 'Turn stopped.')
         # Only the completed worker can free the slot. Session.ask preserves
         # successful history across cancellations; don't discard that session.

@@ -104,7 +104,7 @@
     const switchSidebar = () => q('.rail .identity button').click();
     const expanded = (name, open) => toggle(name)?.offsetWidth && toggle(name).getAttribute('aria-expanded') === String(open);
     await wait('default sidebar groups', () => expanded('Workspace', true) && expanded('Google', false) && expanded('Project', false)
-      && visible('[data-panel=workers]') && !visible('[data-panel=gmail]') && !visible('[data-panel=calendar]')
+      && visible('[data-panel=workers]') && visible('[data-panel=git]') && !visible('[data-panel=gmail]') && !visible('[data-panel=calendar]')
       && !visible('[data-panel=mission]') && !visible('[aria-label="Open system terminal"]'));
     toggle('Workspace').click();
     await wait('hide workspace links, not panels', () => expanded('Workspace', false) && !visible('[data-panel=workers]')
@@ -120,7 +120,7 @@
     toggle('Google').click();
     await wait('show Google only', () => visible('[data-panel=gmail]') && !visible('[data-panel=git]') && !visible('[data-panel=workers]'));
     toggle('Project').click();
-    await wait('show project tools', () => visible('[data-panel=git]') && !visible('[data-panel=workers]'));
+    await wait('show project tools', () => visible('[data-panel=mission]') && !visible('[data-panel=git]') && !visible('[data-panel=workers]'));
     toggle('Workspace').click();
     switchSidebar();
     await wait('expand sidebar groups', () => !!q('.rail.compact') === initialCompact && visible('[data-panel=git]')

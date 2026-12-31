@@ -2,6 +2,8 @@
 
 **New project** creates a folder with `devtonic.config.json` and opens it. For an existing folder, choose **Scan project** to preview Mission phases and Progress tasks locally before saving. Scan again in Mission to add suggestions without replacing existing work. Desktop Chat with **Project access** can now read and update saved tasks and phase status. Use **Chat only** to disable tools.
 
+Desktop Chat and custom workers started on the computer can run your own shell commands, including `blood build` and `make`. Review the exact script before it runs. **Settings → Danger zone → Full access** runs commands as your user without further Suite prompts for this workspace window. Only enable it for trusted projects and models. Enter a sudo password only in the system dialog, never in chat. Phone and saved-queue command permissions have not expanded.
+
 **Mobile companion** remembers a phone across app and desktop restarts. Update both devices and pair once in a saved workspace. Reopen that window to reconnect; use **Settings → Mobile companion → Unlink phone** to revoke access. Keep the same relay address. If hosting the app, deploy the latest commit and compare **Phone build** on the relay page and in the companion’s Settings.
 
 **Already linked?** With **Allow project work**, every phone message now uses project mode without a switch. Links without it stay chat-only. To add permissions, copy unsent drafts, unlink and pair again. Choose **Allow project work** for project tools and worker launches or **Share open workspaces** to switch between open saved windows. Both are optional. Keep the linked window open. Project work follows desktop permissions, including Full access, and can incur charges. Approve tools only on the computer.
@@ -22,7 +24,9 @@ Open the same project folder you use in Devtonic Desktop. **Mission** reads `dev
 
 Use **Config** for task planning, personalities and opt-in Auto model selection. **F9** shows the current checklist. **F10** opens Browser controls on supported systems. Enter requested project variables only in Suite’s masked field, not in chat. Protected variable writes are currently Linux-only.
 
-Inspect local Git changes with F8. Rename or find a chat, edit and reorder waiting prompts, and follow the active turn in Agents. Search and focus the project Map, write Markdown beside its preview in Notes, or open a system terminal at the project folder. Git is read-only and requires a local Git installation.
+**Workspace → Git** (F8) now supports local diffs, staging, commits, recent history, branch creation and switching, and synchronization with `origin`. Pulls are fast-forward only. GitHub accounts and pull requests use the optional GitHub CLI. Review a recorded chat or worker comparison separately from the live checkout. Git must be installed locally.
+
+Rename or find a chat, edit and reorder waiting prompts, and follow the active turn in Agents. Search and focus the project Map, write Markdown beside its preview in Notes, or open a system terminal at the project folder.
 
 Choose `amd64.deb` on Ubuntu 24.04+ or Debian 13 x64, `darwin-arm64.dmg` on Apple silicon, or `win32-x64-Setup.exe` on Windows x64 with WebView2. The installer includes the desktop, Python and Devtonic Agent. No separate Agent installation is needed.
 

@@ -7,7 +7,7 @@ import re
 import secrets
 from urllib.parse import unquote, urlsplit
 
-from . import (browser, electron_history, mission, preferences, project_create, project_env,
+from . import (browser, electron_history, git_actions, mission, preferences, project_create, project_env,
                worker_profile, worker_store, workspace_state)
 from .access_controls import valid_request as access_request
 from .desktop_actions import valid_action
@@ -81,7 +81,7 @@ def decode(raw, token):
                         or project_env.valid_request(data['name'], data['args'])
                         or local_request(data['name'], data['args'])
                         or valid_action(data['name'], data['args'])
-                        or data['name'] in ('git.status', 'git.diff')
+                        or git_actions.valid_request(data['name'], data['args'])
                         or (data['name'] == 'ui.theme' and data['args'].keys() == {'theme'}
                             and data['args']['theme'] in ('dark', 'light'))
                         or (data['name'] == 'app.restart' and data['args'].keys() == {'version'}
@@ -105,8 +105,10 @@ def public_error(exc):
 
 class Studio:
     """One owner, one queue. Project roots are only supplied by the native picker."""
-    def __init__(self, chat=None, *, agent='', setup=None, confirm_history=None, store=None, chains=None):
+    def __init__(self, chat=None, *, agent='', setup=None, confirm_history=None, store=None, chains=None, git_host=None):
         self.chat = chat or ChatController()
+        self.git_host = git_host
+        self.git_version = 0
         self.chains = chains
         self.store = store
         self.saving = False
@@ -137,7 +139,7 @@ class Studio:
 
     def state(self):
         return {'project': self.project.root.name if self.project else '', 'epoch': self.epoch,
-                'trackerVersion': self.insights.mission.version,
+                'gitVersion': self.git_version, 'trackerVersion': self.insights.mission.version,
                 'workspace': {'slot': self.store.slot if self.saving else 0, 'warning': self.warning,
                               'view': self.view.copy()},
                 'setup': self.setup.state() if self.setup else None,
@@ -455,6 +457,23 @@ class Studio:
             return self.files.handle(name, args)
         if name in ('git.status', 'git.diff'):
             return self.git.handle(name, args)
+        if name == 'git.review' and self.project and git_actions.valid_request(name, args):
+            from .git_runs import review
+            return review(self.project, args['run'])
+        if name == 'git.action':
+            updates_files = args.get('action') in ('pull', 'sync', 'switchBranch')
+            try:
+                result = git_actions.perform(self, args)
+            except Exception:
+                # A failed remote verification is not proof that nothing changed.
+                if updates_files:
+                    self.git_version += 1
+                raise
+            if result and args['action'] not in ('github', 'login', 'switchAccount', 'logout', 'draftPr', 'createPr', 'mergePr'):
+                self.git.invalidate()
+            if result and updates_files:
+                self.git_version += 1
+            return result
         if name.startswith(('usage.', 'progress.')):
             return self.insights.handle(name, args)
         if name.startswith('review.'):

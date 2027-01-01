@@ -714,6 +714,7 @@ class NativeWorkflowTests(Checkout):
     def test_file_only_origin_and_native_workflow_on_both_feature_heads(self):
         # Exercise the actual branch, push, pull and working-tree transactions.
         # Only the origin's GitHub display identity and the PR service are doubles.
+        (self.home / '.gitconfig').write_bytes(b'[core]\n\tautocrlf = true\n')
         image = self.tracked_binary()
         origin = self.home / 'bare.git'
         self.enterContext(patch.dict(os.environ, GIT_ALLOW_PROTOCOL='file'))
@@ -745,10 +746,14 @@ class NativeWorkflowTests(Checkout):
                 return {'createPullRequest': {'pullRequest': row}}
             self.assertEqual(query, git_github._MERGE)
             self.assertEqual(data, dict(pullRequestId='PR', mergeMethod='SQUASH', expectedHeadOid=remote(branch)))
-            tree = self.git('rev-parse', remote(branch) + '^{tree}')
-            self.remote = self.git('commit-tree', tree, '-p', self.base, '-m', 'Squash')
-            # The service changes only the bare ref, not our tracking branch.
-            self.git('push', str(origin), self.remote + ':refs/heads/main')
+            # A GitHub merge only changes the server. A push from the working
+            # copy can also advance origin/main even with a URL on Git 2.56+.
+            bare = ('--git-dir', str(origin))
+            tree = self.git(*bare, 'rev-parse', remote(branch) + '^{tree}')
+            self.remote = self.git(*bare, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                                   'commit-tree', tree, '-p', self.base, '-m', 'Squash')
+            self.git(*bare, 'update-ref', 'refs/heads/main', self.remote, self.base)
+            self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main'), self.base)
             row.update(merged=True, state='MERGED', mergeCommit=dict(oid=self.remote, tree=dict(oid=tree),
                        parents=connection(dict(oid=self.base))))
             return {'mergePullRequest': {'pullRequest': row}}

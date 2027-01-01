@@ -114,10 +114,16 @@ class _Remote:
         if target == self.head or self.call('merge-base', '--is-ancestor', target, self.head, accept=(0, 1))[0] == 0:
             return
         self.call('merge-base', '--is-ancestor', self.head, target, failure=_DIVERGED)
+        conversion = ()
         if check_update:
             check_update(self, target)
+            # Chat and managed stages recheck the result against an isolated
+            # index. Don't let a system-wide autocrlf create apparent edits
+            # on that pull. Keep repository settings and attributes in effect.
+            if 'autocrlf' not in self.repo._conversion:
+                conversion = ('-c', 'core.autocrlf=false')
         self.clean()
-        self.call('merge', '--ff-only', '--no-edit', '--no-stat', '--no-autostash', '--no-overwrite-ignore', target,
+        self.call(*conversion, 'merge', '--ff-only', '--no-edit', '--no-stat', '--no-autostash', '--no-overwrite-ignore', target,
                   failure='Fast-forward failed. Check your saved files and local branch before retrying.')
         self.head = target
         self.verify()
@@ -163,6 +169,8 @@ def synchronize(repo, action, confirm, check, guard, *, stopped=None, check_upda
         details += '\nThis can publish all outgoing commits to origin, including files not displayed in Suite.'
     if action in ('pull', 'sync'):
         details += '\nOnly fast-forward updates are applied. Saved files may change.'
+        if check_update:
+            details += '\nThis pull uses repository line endings, not a global autocrlf default.'
     if confirm(f'{_LABEL[action]}?\n\n{details}') is not True:
         return False
     check()

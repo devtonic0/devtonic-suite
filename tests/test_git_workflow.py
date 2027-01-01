@@ -67,6 +67,10 @@ class Checkout(unittest.TestCase):
 
 class BranchTests(Checkout):
     def test_real_feature_publication_and_next_stage_start(self):
+        # Match a Git for Windows transport default. The isolated checkout
+        # checks intentionally don't read machine or user conversion settings.
+        settings = self.home / '.gitconfig'
+        settings.write_bytes(b'[core]\n\tautocrlf = true\n')
         def action(name, branch, head, expected):
             result = self.tool(name, branch=branch, head=head)
             self.assertEqual(set(result), {'branch', 'head', 'message'})
@@ -95,7 +99,19 @@ class BranchTests(Checkout):
         self.git('push', 'origin', 'main', cwd=self.peer)
         action('git_pull', 'main', self.base, landed)
         action('git_create_branch', 'feat/next', landed, landed)
-        self.assertEqual((self.root / 'note.txt').read_text(), 'landed\n')
+        self.assertEqual((self.root / 'note.txt').read_bytes(), b'landed\n')
+        self.assertEqual(settings.read_bytes(), b'[core]\n\tautocrlf = true\n')
+        self.assertNotIn('autocrlf', self.git('config', '--local', '--list'))
+
+    def test_worker_pull_preserves_explicit_repository_autocrlf(self):
+        (self.home / '.gitconfig').write_bytes(b'[core]\n\tautocrlf = false\n')
+        self.git('config', '--local', 'core.autocrlf', 'true')
+        landed = self.commit('landed', cwd=self.peer)
+        self.git('push', 'origin', 'main', cwd=self.peer)
+        result = self.tool('git_pull', branch='main', head=self.base)
+        self.assertEqual(result['head'], landed)
+        self.assertEqual((self.root / 'note.txt').read_bytes(), b'landed\r\n')
+        self.assertEqual(self.git('status', '--porcelain'), '')
 
     def test_switch_restores_root_gitignore_only_under_setup_grant(self):
         self.feature()

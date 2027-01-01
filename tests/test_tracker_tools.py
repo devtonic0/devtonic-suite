@@ -78,8 +78,11 @@ class TrackerToolsTests(unittest.TestCase):
         self.enterContext(patch.dict(sys.modules, {'devtonic_suite.studio_agent': NS(StudioSession=session)}))
         self.enterContext(patch('devtonic_suite.workspace.connections.runtime_provider', return_value='local'))
         setup = {'git_status', 'git_init', 'git_stage', 'git_commit', 'github_status', 'github_publish_private'}
-        cases = [({}, base | pair | setup),
-                 ({'launch_chain': Mock()}, base | pair | setup | {'start_worker_chain', 'read_worker_status'}),
+        workflow = {'git_create_branch', 'git_switch_branch', 'git_pull', 'git_push', 'github_create_pr',
+                    'github_pr_status', 'github_review_pr', 'github_merge_pr'}
+        cases = [({}, base | pair | setup | workflow),
+                 ({'launch_chain': Mock()}, base | pair | setup | workflow |
+                  {'start_worker_chain', 'read_worker_status', 'steer_worker_chain'}),
                  ({'worker_check': Mock()}, base), ({'worker_preflight': Mock()}, base),
                  ({'gated_worker': True, 'worker_stage_id': '01-baseline'}, base),
                  ({'phone_turn': True, 'phone_work': True}, base | setup), ({'phone_turn': True}, set()),

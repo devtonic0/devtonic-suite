@@ -102,8 +102,7 @@ class Setup:
             if endpoint and endpoint != self._settings[3]:
                 chat.forget_connection('custom')
             self._settings = home.settings()
-            chat.default_route = self.default
-            chat.handle('chat.route', {k: v for k, v in args.items() if k != 'endpoint'})
+            chat.use_defaults(self.default)
         elif name in ('setup.key', 'setup.codex'):
             if name == 'setup.key':
                 provider = args['provider']

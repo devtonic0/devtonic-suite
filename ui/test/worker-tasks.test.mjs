@@ -233,22 +233,39 @@ function mount(t) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget() }));
   t.after(() => { act(() => root.unmount()); delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; });
-  const controls = new Map(), calls = [];
+  const controls = new Map(), nodes = new Set(), calls = [];
   const Control = react.forwardRef((props, ref) => {
     const key = props['data-action'] || props['aria-label'];
-    react.useLayoutEffect(() => { controls.set(key, props); return () => controls.delete(key); });
+    react.useLayoutEffect(() => {
+      controls.set(key, props);
+      nodes.add(props);
+      return () => { controls.delete(key); nodes.delete(props); };
+    });
     react.useImperativeHandle(ref, () => ({ focus() {} }), []);
     return react.Children.toArray(props.children).filter(react.isValidElement);
   });
-  const client = { ...react, createElement: (type, ...args) => createElement(typeof type === 'string' ? Control : type, ...args) };
+  const client = { ...react, createElement: (type, ...args) =>
+    createElement(typeof type === 'string' || type === react.Fragment ? Control : type, ...args) };
   const panel = {};
   compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(panel,
     id => id === 'react' ? client : id === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : require(id));
   const state = { epoch: 1, project: 'Fixture', review: {}, chat: { ...chat, ...destination, busy: false, pending: [] },
     workers: { runs: [failed], recovery: { run: failed.id, chat: 4 } } };
-  const app = { state, calls, reply: remaining, markDirty: (_, value) => { app.dirty = value; },
+  const app = { state, calls, reply: remaining, markDirty: (key, value) => { assert.equal(key, 'workers'); app.dirty = value; },
     call: async (...args) => { calls.push(args); return app.reply; }, openWorker() {}, notify() {},
     get: key => controls.get(key),
+    text: () => [...nodes].flatMap(props => react.Children.toArray(props.children))
+      .filter(value => typeof value === 'string' || typeof value === 'number').join(' '),
+    change: (key, value) => act(() => {
+      const field = controls.get(key);
+      assert.ok(field && !field.disabled && !field.readOnly, `${key} must be editable`);
+      field.onChange({ target: { value, checked: value } });
+    }),
+    click: key => act(async () => {
+      const button = controls.get(key);
+      assert.ok(button && !button.disabled, `${key} must be enabled`);
+      await button.onClick();
+    }),
     show: () => act(() => root.render(createElement(panel.exports.StudioContext.Provider, { value: { ...app } },
       createElement(panel.exports.Workers)))) };
   app.show();
@@ -334,4 +351,319 @@ test('a late recovery after a new head, chat switch or panel close never dirties
     assert.ok(!app.dirty);
   }
   assert.equal(app.calls.length, 3);
+});
+
+test('Branch & PR per stage is an explicit one-launch choice for custom, recovered and queued work', async t => {
+  const app = mount(t);
+  const checkbox = () => app.get('launch-workflow');
+  assert.equal(checkbox()?.checked, false, 'new chains must default to no publishing');
+  assert.equal(checkbox().type, 'checkbox');
+  assert.match(app.text(), /Branch & PR per stage/);
+  for (const term of [/clean main/i, /publish/i, /your approval/i, /diff review/i, /required checks/i, /approvals/i, /merge/i, /verif\w+ main/i, /no .*override/i]) {
+    assert.match(app.text(), term);
+  }
+  app.change('launch-workflow', true);
+  await app.click('recover-chain');
+  const source = { ...destination, run: failed.id, revision: 2, status: 'failed' };
+  assert.deepEqual(app.calls, [['workers.recover', source]], 'reading a recovery never opts into publishing');
+  app.reply = 'b'.repeat(32);
+  await app.click('review-chain');
+  assert.deepEqual(app.calls.at(-1), ['workers.startRecovered', { ...source, steps: remaining, workflow: true }]);
+  assert.equal(checkbox().checked, false);
+  await app.click('review-queue');
+  assert.deepEqual(app.calls.at(-1), ['workers.queue', destination]);
+  app.change('Stage 1', 'Separate draft');
+  app.change('launch-workflow', true);
+  await app.click('review-queue');
+  assert.deepEqual(app.calls.at(-1), ['workers.queue', { ...destination, workflow: true }]);
+  assert.equal(checkbox().checked, false);
+  assert.equal(app.get('Stage 1').value, 'Separate draft');
+  app.change('launch-workflow', true);
+  await app.click('review-chain');
+  assert.deepEqual(app.calls.at(-1), ['workers.start', { ...destination, steps: ['Separate draft'], workflow: true }]);
+  assert.equal(checkbox().checked, false);
+  app.change('launch-workflow', true);
+  app.state.chat.version++;
+  app.show();
+  assert.equal(checkbox().checked, false, 'a different destination needs a fresh choice');
+});
+
+const support = { queue: false, accepting: true, pending: 1, delivered: 3, workflow: false, workflowFrom: 0, phase: '', pr: '' };
+const editable = { ...run, steering: support };
+function livePanel(t) {
+  const app = mount(t);
+  app.update = (changes = {}, steering = {}) => {
+    app.state.workers = { runs: [{ ...editable, steering: { ...support, ...steering }, ...changes }] };
+    app.show();
+  };
+  app.update();
+  return app;
+}
+const receipt = (stage, mode, revision = 3) => ({ ok: true, stage, mode, revision, message: 'Accepted by the host.' });
+const steer = (stage, mode, text, revision = 2, enabled = false) => ['workers.steer', { run: run.id, revision, mode, stage, text, enabled }];
+
+test('a running selector can still be preparing the next unstarted stage', async t => {
+  const app = livePanel(t);
+  app.update({ status: 'running' }, { queue: true, nextStage: 2 });
+  app.reply = receipt(2, 'workflow');
+  await app.click('steer-workflow');
+  assert.deepEqual(app.calls, [steer(2, 'workflow', '', 2, true)]);
+});
+
+test('only the displayed live chain can be edited; counts and plain PR text stay beside the controls', () => {
+  const old = { ...failed, id: 'b'.repeat(32), steering: support };
+  const live = { ...editable, steering: { ...support, workflow: true, workflowFrom: 2, pr: 'https://fixture.invalid/<img>&test' } };
+  const html = render(Workers, [live, old]).split('</article>')[0];
+  assert.match(html, /1 pending.*3 delivered/);
+  assert.match(html, /Branch &amp; PR per stage.*from stage 2/i);
+  assert.match(html, /https:\/\/fixture.invalid\/&lt;img&gt;&amp;test/);
+  assert.doesNotMatch(html, /<a\b|<img\b|href=/);
+  for (const name of ['stop-chain', 'pause-chain']) {
+    const pos = html.indexOf(`data-action="${name}"`);
+    assert.ok(pos > 0 && pos < html.indexOf('steer-submit'));
+  }
+  const history = render(Workers, [live, old], {}, { workerId: old.id });
+  assert.match(history, /view-current/);
+  assert.doesNotMatch(history, /steer-submit|steer-workflow|fixture.invalid/);
+  for (const item of [run, old, { ...editable, status: 'stopping' }, { ...editable, labels: [], results: [], queueUnselected: true }]) {
+    assert.doesNotMatch(render(Workers, [item]), /steer-submit|steer-workflow/);
+  }
+});
+
+test('append targets the visible current stage once, reports acceptance and keeps the launch draft dirty', async t => {
+  const app = livePanel(t);
+  assert.equal(app.get('steer-stage')?.value, 2);
+  assert.match(app.text(), /safe checkpoint/i);
+  assert.match(app.text(), /next turn/i);
+  assert.match(app.text(), /not interrupt|won’t interrupt/i);
+  app.change('Stage 1', 'Other chain');
+  const text = 'Check the diff\nDo not merge yet';
+  app.change('steer-text', text);
+  const button = app.get('steer-submit');
+  assert.equal(button.disabled, false);
+  const held = Promise.withResolvers();
+  app.reply = held.promise;
+  try {
+    act(() => { button.onClick(); button.onClick(); });
+    assert.deepEqual(app.calls, [steer(2, 'append', text)]);
+    assert.ok(app.get('steer-submit').disabled && app.get('steer-workflow').disabled);
+    assert.equal(app.get('stop-chain').disabled, false);
+    app.update({ revision: 3 }, { pending: 2 });
+  } finally {
+    await act(async () => held.resolve(receipt(2, 'append')));
+  }
+  assert.match(app.text(), /Accepted by the host\./);
+  assert.equal(app.get('steer-text').value, '');
+  assert.equal(app.get('Stage 1').value, 'Other chain');
+  assert.equal(app.dirty, true);
+  app.change('Stage 1', '');
+  assert.equal(app.dirty, false);
+});
+
+test('a closed current stage still allows future instructions; replacements are typed only for unstarted custom stages', async t => {
+  const app = livePanel(t);
+  const options = key => react.Children.toArray(app.get(key).children).map(option => option.props);
+  const replace = () => options('steer-mode').find(option => option.value === 'replace');
+  assert.ok(app.get('steer-stage'), 'missing live stage picker');
+  assert.deepEqual(options('steer-stage').filter(o => !o.disabled).map(o => o.value), [2, 3]);
+  assert.ok(replace().disabled);
+  app.change('steer-stage', '3');
+  assert.equal(replace().disabled, false);
+  app.change('steer-mode', 'replace');
+  assert.equal(app.get('steer-text').value, '', 'the clipped title is not an instruction');
+  assert.match(app.text(), /complete replacement/i);
+  assert.ok(app.get('steer-submit').disabled);
+  app.change('steer-text', 'Rebuild from source');
+  app.reply = receipt(3, 'replace');
+  await app.click('steer-submit');
+  assert.deepEqual(app.calls, [steer(3, 'replace', 'Rebuild from source')]);
+  app.update({ revision: 3 }, { queue: true, accepting: false });
+  assert.deepEqual(options('steer-stage').filter(o => !o.disabled).map(o => o.value), [3]);
+  assert.ok(replace().disabled);
+  app.change('steer-mode', 'remaining');
+  assert.match(app.text(), /every.*stage|all remaining/i);
+  app.change('steer-text', 'Keep the existing checks');
+  app.reply = receipt(3, 'remaining', 4);
+  await app.click('steer-submit');
+  assert.deepEqual(app.calls.at(-1), steer(3, 'remaining', 'Keep the existing checks', 3));
+  app.update({ status: 'paused', revision: 4 });
+  assert.equal(app.get('steer-stage').value, 2);
+  assert.equal(replace().disabled, false);
+  app.change('steer-mode', 'replace');
+  app.change('steer-text', 'New stage two');
+  app.reply = receipt(2, 'replace', 5);
+  await app.click('steer-submit');
+  assert.deepEqual(app.calls.at(-1), steer(2, 'replace', 'New stage two', 4));
+});
+
+test('only plain, nonempty instructions up to 4,000 characters send; host refusal keeps the exact draft', async t => {
+  const app = livePanel(t);
+  for (const value of ['', '  \n', 'no\0control', 'x'.repeat(4001)]) {
+    app.change('steer-text', value);
+    const submit = app.get('steer-submit');
+    assert.ok(submit.disabled);
+    await act(async () => submit.onClick());
+  }
+  assert.deepEqual(app.calls, []);
+  const text = '🧪'.repeat(4000);
+  app.change('steer-text', text);
+  app.reply = Promise.reject(new Error('Worker status changed. Check Workers.'));
+  await app.click('steer-submit');
+  assert.match(app.text(), /Worker status changed/);
+  assert.equal(app.dirty, true);
+  assert.equal(app.get('steer-text').value, text);
+  app.reply = { ok: false, message: 'Cannot apply this instruction.' };
+  await app.click('steer-submit');
+  assert.match(app.text(), /Cannot apply this instruction/);
+  assert.equal(app.get('steer-text').value, text);
+  assert.equal(app.calls.length, 2);
+});
+
+test('a revision invalidates held writes and requires an explicit rebind, even when the stage did not change', async t => {
+  const app = livePanel(t);
+  app.change('steer-stage', '3');
+  app.change('steer-text', 'Check deployment');
+  const held = app.get('steer-submit');
+  const workflow = app.get('steer-workflow');
+  app.update({ revision: 3 }, { delivered: 4 });
+  assert.match(app.text(), /stale draft/i);
+  assert.equal(app.get('steer-text').value, 'Check deployment');
+  assert.ok(app.get('steer-text').readOnly);
+  assert.ok(!app.get('steer-submit') || app.get('steer-submit').disabled);
+  await act(async () => { await held.onClick(); await workflow.onClick(); });
+  assert.deepEqual(app.calls, []);
+  await app.click('steer-rebind');
+  assert.equal(app.get('steer-stage').value, 3);
+  assert.equal(app.get('steer-text').value, 'Check deployment');
+  assert.deepEqual(app.calls, [], 'rebind does not send');
+  app.reply = receipt(3, 'append', 4);
+  await app.click('steer-submit');
+  assert.deepEqual(app.calls, [steer(3, 'append', 'Check deployment', 3)]);
+  assert.equal(app.dirty, false);
+  assert.ok(app.get('steer-workflow').disabled, 'wait for the host snapshot, not the receipt alone');
+});
+
+test('a revision between choosing a replacement and typing cannot silently switch to appending on the current stage', async t => {
+  const app = livePanel(t);
+  app.change('steer-stage', '3');
+  app.change('steer-mode', 'replace');
+  app.update({ revision: 3 });
+  assert.match(app.text(), /stale draft/i);
+  await app.click('steer-rebind');
+  assert.equal(app.get('steer-stage').value, 3);
+  assert.equal(app.get('steer-mode').value, 'replace');
+  assert.equal(app.get('steer-text').value, '');
+  assert.ok(app.get('steer-submit').disabled);
+  assert.deepEqual(app.calls, []);
+});
+
+test('history and the launch form cannot drop, clear or redirect an edit to a completed stage or another run', async t => {
+  const app = livePanel(t);
+  app.change('steer-text', 'For stage two only');
+  app.change('Stage 1', 'New chain');
+  app.change('Stage 1', '');
+  assert.equal(app.dirty, true);
+  const old = { ...failed, id: 'c'.repeat(32) };
+  app.state.workers.runs.push(old);
+  app.workerId = old.id;
+  app.show();
+  assert.ok(!app.get('steer-submit') && !app.get('steer-text'));
+  assert.equal(app.dirty, true);
+  app.workerId = null;
+  app.show();
+  assert.equal(app.get('steer-text').value, 'For stage two only');
+  app.update({ revision: 3, results: ['A', 'B'] });
+  assert.ok(!app.get('steer-rebind') || app.get('steer-rebind').disabled);
+  for (const changes of [{ status: 'stopping' }, { status: 'stopped', ended: 3 }, { id: 'e'.repeat(32) }]) {
+    app.update(changes);
+    assert.ok(app.get('steer-text').readOnly);
+    assert.equal(app.get('steer-text').value, 'For stage two only');
+    assert.ok(!app.get('steer-rebind') || app.get('steer-rebind').disabled);
+    assert.equal(app.dirty, true);
+  }
+  app.state.workers.error = 'Status unavailable';
+  app.show();
+  assert.ok(app.get('steer-text').readOnly);
+  await app.click('steer-discard');
+  assert.equal(app.dirty, false);
+  assert.deepEqual(app.calls, []);
+});
+
+test('workflow goes to the next unstarted stage only, including paused chains, and never substitutes for verification', async t => {
+  const app = livePanel(t);
+  app.reply = receipt(3, 'workflow');
+  await app.click('steer-workflow');
+  assert.deepEqual(app.calls, [steer(3, 'workflow', '', 2, true)]);
+  assert.match(app.text(), /Accepted by the host/);
+  app.update({ revision: 3, status: 'paused' }, { workflow: true, workflowFrom: 2 });
+  app.reply = receipt(2, 'workflow', 4);
+  await app.click('steer-workflow');
+  assert.deepEqual(app.calls.at(-1), steer(2, 'workflow', '', 3, false));
+  app.update({ revision: 4, results: ['First', 'Second'] });
+  assert.ok(app.get('steer-workflow').disabled, 'already in final stage');
+  await act(async () => app.get('steer-workflow').onClick());
+  app.update({ revision: 5 }, { workflow: true, workflowFrom: 1, phase: 'publishing' });
+  assert.ok(app.get('steer-workflow').disabled);
+  await act(async () => app.get('steer-workflow').onClick());
+  const controls = [];
+  app.act = (...args) => controls.push(args);
+  app.update({ revision: 6, status: 'gate', phase: 'Review required on the PR.' },
+    { workflow: true, workflowFrom: 1, accepting: false, phase: 'waiting' });
+  assert.match(app.text(), /Review required on the PR\./);
+  assert.match(app.text(), /Recheck (PR|Git)/);
+  assert.ok(app.get('steer-workflow').disabled);
+  assert.notEqual(app.get('steer-stage')?.value, 2);
+  await app.click('recheck-chain');
+  assert.deepEqual(controls, [['workers.resume', { run: run.id, revision: 6 }]]);
+  assert.equal(app.calls.length, 2);
+  app.update({ revision: 7, status: 'gate', results: ['A', 'B'] }, { accepting: false });
+  assert.match(app.text(), /Recheck gate/);
+  assert.ok(!app.get('steer-submit') || app.get('steer-submit').disabled);
+});
+
+test('unconfirmed startup, sealed targets, review locks and closed tabs cannot dispatch held changes', async t => {
+  const app = livePanel(t);
+  app.update({ status: 'starting' });
+  assert.ok(!app.get('steer-submit') && !app.get('steer-workflow'));
+  app.update({ status: 'paused' }, { accepting: false });
+  assert.notEqual(app.get('steer-stage')?.value, 2);
+  assert.ok(!app.get('steer-workflow') || app.get('steer-workflow').disabled);
+  app.update({ status: 'pausing' });
+  app.change('steer-text', 'Run the checks');
+  const held = app.get('steer-submit');
+  app.state.review.locked = true;
+  app.show();
+  assert.ok(app.get('steer-submit').disabled && app.get('steer-workflow').disabled);
+  await act(async () => { await held.onClick(); await app.get('steer-submit').onClick(); });
+  app.state.review.locked = false;
+  app.state.chat.projectTools = false;
+  app.show();
+  assert.ok(app.get('steer-submit').disabled && app.get('steer-workflow').disabled);
+  app.state.chat.projectTools = true;
+  app.show();
+  const submit = app.get('steer-submit');
+  assert.ok(!submit.disabled);
+  act(() => window.dispatchEvent(new CustomEvent('studio:tab-closed', { detail: 'workers' })));
+  await act(async () => submit.onClick());
+  assert.deepEqual(app.calls, []);
+});
+
+test('a workflow receipt never clears an instruction, nor does a mismatched text receipt', async t => {
+  const app = livePanel(t);
+  app.change('steer-text', 'Supplemental instruction');
+  app.reply = receipt(3, 'workflow');
+  await app.click('steer-workflow');
+  app.update({ revision: 3 }, { workflow: true, workflowFrom: 3 });
+  assert.match(app.text(), /stale draft/i);
+  assert.equal(app.dirty, true);
+  await app.click('steer-rebind');
+  for (const bad of [receipt(3, 'append', 4), { ...receipt(2, 'append', 4), ok: 'no' }]) {
+    app.reply = bad;
+    await app.click('steer-submit');
+    assert.equal(app.get('steer-text').value, 'Supplemental instruction');
+    assert.equal(app.dirty, true);
+    assert.doesNotMatch(app.text(), /Accepted by the host/);
+  }
+  await app.click('steer-discard');
+  assert.equal(app.dirty, false);
 });

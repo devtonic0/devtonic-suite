@@ -709,7 +709,7 @@ def _switch(repo, reader, branch, target, check, undo):
     paths, originals = {}, {}
     size = 0
     for name in changes:
-        path = _public_path(name.decode())
+        path = _public_path(name.decode(), project if project._git_setup else None)
         _require(not project._in_profile(project.root / path))
         for entry in (before.get(name), after.get(name)):
             _require(not entry or entry[0] in (b'100644', b'100755'))

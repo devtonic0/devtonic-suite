@@ -15,6 +15,7 @@ import Secrets from './Secrets.jsx';
 import Config from './Config.jsx';
 import Tasks from './Tasks.jsx';
 import Workers, { activeWorker } from './Workers.jsx';
+import Learning from './Learning.jsx';
 import { useWorkspaceScale } from './WorkspaceSettings.jsx';
 import Chat, { Agents, ModelSettings } from './Chat.jsx';
 import Code from './Code.jsx';
@@ -45,11 +46,12 @@ function GuardedLabel({ id, label }) {
 }
 
 const TABS = {};
-const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar', 'workers', 'git'];
+const protectedTabs = ['progress', 'config', 'mission', 'gmail', 'calendar', 'workers', 'learning', 'git'];
 for (const [id, label, Component] of [
   ['chat', 'Chat', Chat], ['tasks', 'Agents', Agents], ['code', 'Code', Code], ['review', 'Review', Review],
   ['plan', 'Tasks', Tasks], ['browser', 'Browser', Browser], ['config', 'Config', Config], ['secrets', 'Secrets', Secrets],
   ['mission', 'Mission', Mission], ['history', 'History', History], ['workers', 'Workers', Workers],
+  ['learning', 'Skills & Tools', Learning],
   ['workspaces', 'Workspaces', Workspaces], ['gmail', 'Gmail', Gmail], ['calendar', 'Google Calendar', Calendar],
   ['git', 'Git', Git], ['progress', 'Progress', Progress], ['notes', 'Notes', Notes], ['map', 'Map', MapPanel], ['usage', 'Usage', Usage],
   ['settings', 'Settings', ModelSettings], ['help', 'Help', Help],

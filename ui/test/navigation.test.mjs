@@ -11,7 +11,7 @@ const bundle = buildSync({ entryPoints: [fileURLToPath(new URL('../Navigation.js
   bundle: true, platform: 'node', packages: 'external', loader: { '.css': 'empty', '.png': 'empty' }, write: false });
 const mod = {};
 compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(mod, createRequire(import.meta.url));
-const tabs = Object.fromEntries(('chat workspaces history plan tasks workers code review browser gmail calendar mission git '
+const tabs = Object.fromEntries(('chat workspaces history plan tasks workers learning code review browser gmail calendar mission git '
   + 'progress notes map secrets config usage settings help').split(' ').map(id => [id, { label: id }]));
 
 function render(t, saved = {}) {
@@ -42,7 +42,7 @@ test('New project is available alongside Open folder before opening a workspace'
 
 test('Workspace opens by default with Workers next to Agents; Google and Project start collapsed', t => {
   const html = render(t);
-  checkGroup(html, 'Workspace', true, ['chat', 'workspaces', 'tasks', 'workers', 'code', 'git']);
+  checkGroup(html, 'Workspace', true, ['chat', 'workspaces', 'tasks', 'workers', 'learning', 'code', 'git']);
   const workspace = html.split('<section>')[1].split('</section>')[0];
   assert.match(workspace, /data-panel="code".*data-panel="git".*data-panel="review"/);
   assert.equal(html.match(/data-panel="git"/g).length, 1);
@@ -58,7 +58,7 @@ test('sidebar preferences restore independently in either width, even with an op
       const html = render(t, { 'suite.compact': compact, 'suite.collapsed.Workspace': workspace,
         'suite.collapsed.Google': google, 'suite.collapsed.Project': project });
       assert.equal(html.includes('class="rail compact"'), compact === '1');
-      checkGroup(html, 'Workspace', workspace !== '1', ['chat', 'workers', 'git']);
+      checkGroup(html, 'Workspace', workspace !== '1', ['chat', 'workers', 'learning', 'git']);
       checkGroup(html, 'Google', google === '0', ['gmail', 'calendar']);
       checkGroup(html, 'Project', project === '0', ['mission', 'Open system terminal']);
       assert.match(html, /data-panel="gmail" aria-pressed="true"/);

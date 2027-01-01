@@ -323,18 +323,29 @@
     await wait('public route loaded', () => q('.workspace-notice')?.textContent.includes('Profile model loaded')
       && q('.chat-model')?.textContent.includes('suite-loopback'));
     input(q('.chat-input'), 'Inspect this file');
+    const model = selector => q(`.suite-model-settings .suite-route ${selector}`);
+    input(model('[aria-label="Model ID"]'), 'workspace-model');
+    await wait('pin a workspace model', () => model('[data-action="apply"]:enabled')
+      && model('[aria-label="Model ID"]').value === 'workspace-model');
+    model('[data-action="apply"]').click();
+    await wait('workspace and profile models stay separate', () => model('[data-action="reset-model"]:enabled')
+      && model('.route-scope').textContent.includes('suite-loopback') && q('.chat-model[data-pinned="true"]')?.textContent.includes('workspace-model'));
+    model('[data-action="reset-model"]').click();
+    await wait('follow the profile model', () => q('.chat-model[data-pinned="false"]')?.textContent.includes('suite-loopback')
+      && !model('[data-action="reset-model"]') && q('.chat-input').value === 'Inspect this file');
     panel('config');
     const effort = () => q('.composer select[aria-label="Reasoning effort"]');
     const cfg = s => q('.suite-config ' + s);
     const effortSaved = value => effort()?.offsetWidth && !effort().disabled && effort().value === value
-      && effort().title === 'Effort' && effort().selectedOptions[0]?.textContent === (value || 'Default')
+      && effort().dataset.pinned === String(value !== 'inherit') && effort().title === 'Effort'
+      && effort().selectedOptions[0]?.textContent === (value === 'inherit' ? 'Default' : value || 'Default')
       && !q('.composer .effort-picker span')
-      && cfg('[aria-label="Reasoning effort"]')?.value === value && cfg('[data-action="save-config"]')?.textContent === 'Saved';
-    await wait('default reasoning effort', () => effortSaved('') && effort().querySelector('option[value="high"]'));
-    for (const value of ['high', '']) {
+      && cfg('[aria-label="Reasoning effort"]')?.value === '' && cfg('[data-action="save-config"]')?.textContent === 'Saved';
+    await wait('default reasoning effort', () => effortSaved('inherit') && effort().querySelector('option[value="high"]'));
+    for (const value of ['high', '', 'inherit']) {
       effort().value = value;
       effort().dispatchEvent(new Event('change', { bubbles: true }));
-      await wait(`saved effort: ${value || 'default'}`, () => effortSaved(value) && q('.chat-input').value === 'Inspect this file');
+      await wait(`workspace effort: ${value || 'default'}`, () => effortSaved(value) && q('.chat-input').value === 'Inspect this file');
     }
     panel('review');
     const reviewButton = label => Array.from(document.querySelectorAll('.suite-review button'))

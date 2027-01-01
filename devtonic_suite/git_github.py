@@ -306,7 +306,7 @@ def _body(text):
     return text
 
 
-def _create(gh, repo, args, confirm, check):
+def _create(gh, repo, args, confirm, check, *, for_tools=False):
     _require(args.keys() == {'login', 'base', 'draft', 'title', 'body'} and type(args['draft']) is bool)
     target = repo.info.get('github')
     _repository(target)
@@ -320,6 +320,8 @@ def _create(gh, repo, args, confirm, check):
                f'From: {branch} at {oid}\nInto: {base}\n\nTitle: {title}\n\nDescription:\n{body}')
     if not _approved(gh, login, confirm, check, message):
         return False
+    if for_tools:
+        check()
     remote = gh.repository(target, login, _REFS, ', $head:String!, $base:String!',
                            head='refs/heads/' + branch, base='refs/heads/' + base)
     head = remote.get('head')
@@ -332,13 +334,18 @@ def _create(gh, repo, args, confirm, check):
     check()
     receipt = gh.graphql(_CREATE, {'input': values})['createPullRequest']['pullRequest']
     number = _number(receipt['number'])
+    if for_tools:
+        check()
     repo_id, row, pull = gh.view(target, login, number, 'author {login} body isCrossRepository')
     _require(repo_id == remote['id'] and row['id'] == receipt['id'] and row['state'] == 'OPEN'
              and row['author']['login'] == login and row['isCrossRepository'] is False
              and (pull['base'], pull['head'], pull['oid']) == (base, branch, oid)
              and pull['draft'] is draft and pull['title'] == title
              and _body(row['body']).removesuffix('\n') == body.removesuffix('\n'), _FAILED)
-    return {'message': f'Created {kind} #{number}.', 'url': pull['url']}
+    result = {'message': f'Created {kind} #{number}.', 'url': pull['url']}
+    if for_tools:
+        result.update(number=number, head=oid, base=base)
+    return result
 
 
 def _merge(gh, repo, args, confirm, check):

@@ -54,7 +54,8 @@ class AccessControls:
             return False
         origin = approval_origin.get()  # Capture on the requesting thread, not wx's.
         # Validate one-shot requests without granting or consulting a saved rule.
-        envelope = {'gate': 'terminal', 'remove_progress': 'edit', 'git_setup': 'edit'}.get(kind, kind)
+        envelope = {'gate': 'terminal', 'remove_progress': 'edit', 'git_setup': 'edit',
+                    'learning': 'context', 'learning_global': 'edit', 'steer': 'edit'}.get(kind, kind)
         require_grant(provider, model, envelope, detail)
         title, label = {
             'read': ('Share project files with this model?', 'Allow reads this turn'),
@@ -62,6 +63,9 @@ class AccessControls:
             'edit': ('Apply this change to disk?', 'Apply this change'),
             'remove_progress': ('Remove this saved project entry?', 'Remove entry'),
             'git_setup': ('Review this Git action', 'Confirm once'),
+            'steer': ('Review this worker change', 'Apply once'),
+            'learning': ('Use Skills & Tools with this model?', 'Allow this turn'),
+            'learning_global': ('Review a persistent library change', 'Save once'),
             'terminal': ('Run this command on your computer?', 'Run once'),
             'shell': ('Run this shell command on your computer?', 'Run once'),
             'gate': ('Run full project verification?', 'Run full gate once'),
@@ -83,7 +87,8 @@ class AccessControls:
                 return False
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
             scope = project, provider, model, kind, detail
-            once = project_access is not True or kind in ('gate', 'remove_progress', 'git_setup')
+            once = project_access is not True or kind in ('gate', 'remove_progress', 'git_setup',
+                                                         'learning', 'learning_global', 'steer')
             if once:
                 self.permissions.check_once(project)
             else:

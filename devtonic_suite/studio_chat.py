@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep, strftime
 
-from . import git_runs, profile, review, workspace_state
+from . import git_runs, preferences, profile, review, workspace_state
 from .access_controls import approve_for
 from .project import Project, ProjectError, check_private_text
 from .runtime import agent_missing, route_defaults
@@ -17,7 +17,13 @@ _ROUTE = 'Enter public provider and model IDs, not keys or URLs.'
 _PROFILE = 'Profile model unavailable. Enter public IDs manually.'
 _FOLDER = 'Project folder changed or unavailable. Restore it or remove queued prompts.'
 _DESTINATION = {'provider', 'model'}
+_EFFORT = 'agent.reasoning_effort'
+PIN_ACTIONS = {
+    'chat.pinModel': _DESTINATION, 'chat.resetModel': set(), 'chat.followModel': set(),
+    'chat.effort': {'effort'},
+}
 _FIELDS = {
+    **PIN_ACTIONS,
     'chat.new': set(), 'chat.close': set(), 'chat.select': {'target'},
     'chat.rename': {'name'}, 'chat.access': {'enabled'}, 'chat.context': set(),
     'chat.profile': set(), 'chat.route': _DESTINATION,
@@ -34,6 +40,7 @@ class _Chat:
     workspace: Workspace
     provider: str
     model: str
+    own_route: bool = False
     turn: int = 0
     messages: list = field(default_factory=list)
     status: str = 'Ready'
@@ -84,13 +91,15 @@ class ChatController:
         self._serial = 0
         self._number = 0
         self._chats = []
+        self._pins = {}
+        self._profile_options = {}
         self.options = {}
         self._offer = None
-        self.default_route = None
+        self.default_route = route_defaults()
         self.check_connection = None
         self.project: Project | None = None
         self.review_result: tuple[int, review.Reply] | None = None
-        self._new(*route_defaults())
+        self._new(*self.default_route)
 
     @property
     def workspace(self):
@@ -122,6 +131,7 @@ class ChatController:
             'id': self.active, 'version': self._version,
             'chats': [{'id': c.id, 'name': c.name} for c in self._chats],
             'provider': self.provider, 'model': self.model, 'missing': self._missing,
+            'pins': self._pins.copy(), 'ownRoute': chat.own_route, 'effort': self.options.get(_EFFORT, ''),
             'actualModel': ws.actual_model or self.model, 'sessionModel': ws.session_model, 'tier': ws.tier,
             'plan': chat.plan, 'received': chat.received, 'requests': list(chat.requests),
             'projectTools': ws.project_access, 'remoteTurn': ws.phone_turn, 'remoteWork': ws.phone_work,
@@ -139,12 +149,12 @@ class ChatController:
     def snapshot(self):
         items = [
             {'id': c.id, 'name': c.name, 'provider': c.provider, 'model': c.model,
-             'turn': c.turn, 'ask': c.workspace.project_access,
+             'turn': c.turn, 'ask': c.workspace.project_access, 'ownRoute': c.own_route,
              'workers': list(c.workers),
              'messages': workspace_state.messages_for_disk(c.messages)} for c in self._chats]
         workspace_state.check_workers(items)
         git_runs.remember(self.project, items)
-        return {'active': self.active, 'items': items}
+        return {'active': self.active, 'items': items, 'pins': self._pins.copy()}
 
     def restore(self, saved):
         # Called only after reset_project and validation of a profile-local snapshot.
@@ -152,15 +162,22 @@ class ChatController:
             return
         self._chats.clear()
         self._number = 0
+        self._pins = saved.get('pins', {}).copy()
+        self._apply_options()
         for row in saved['items']:
-            self._new(row['provider'], row['model'])
+            # Legacy snapshots recorded chat choices only. Keep their exact
+            # destination, never promote it to the default for new chats.
+            route = row['provider'], row['model']
+            own = row.get('ownRoute', 'pins' not in saved and bool(row['provider']))
+            self._new(*(route if own else self.workspace_route))
             chat = self._chat
+            chat.own_route = own
             chat.id, chat.name, chat.turn = row['id'], row['name'], row['turn']
             self._serial = max(self._serial, chat.id)
             chat.workspace.project_access &= row['ask']
             chat.messages = row['messages']
             chat.workers = row.get('workers', [])
-            if self.approve:
+            if self.approve and route == (chat.provider, chat.model):
                 chat.restored = workspace_state.context_for(chat)
         self._chat = next(c for c in self._chats if c.id == saved['active'])
 
@@ -257,9 +274,30 @@ class ChatController:
 
     def configure(self, options):
         self._require_idle()
-        self.options = options
+        self._profile_options = options
+        self._apply_options()
+        self._version += 1
+
+    def _apply_options(self):
+        # An absent pin inherits. An empty pin asks the model to choose its
+        # own effort, even if this profile has a non-empty default.
+        self.options = self._profile_options.copy()
+        if 'effort' in self._pins:
+            self.options[_EFFORT] = self._pins['effort']
         for chat in self._chats:
-            chat.workspace.options = options
+            chat.workspace.options = self.options
+
+    @property
+    def workspace_route(self):
+        if 'model' in self._pins:
+            return self._pins['provider'], self._pins['model']
+        return self.default_route
+
+    def use_defaults(self, route):
+        """Refresh profile followers without turning a save into a local edit."""
+        self._require_idle()
+        self.default_route = route
+        self._apply_route()
         self._version += 1
 
     def _require_idle(self):
@@ -304,8 +342,9 @@ class ChatController:
         self._number = 0
         self.project = project
         self.review_result = None
-        # Keep the explicitly selected public IDs, never the conversation or its identity.
-        self._new(*(self.default_route or (self.provider, self.model)))
+        self._pins = {}
+        self._apply_options()
+        self._new(*self.workspace_route)
         self._version += 1
 
     def close(self):
@@ -338,7 +377,7 @@ class ChatController:
         if name == 'chat.new':
             if len(self._chats) >= 8:
                 raise ProjectError('Close a chat before opening another. The limit is eight.')
-            self._new(*(self.default_route or (self.provider, self.model)))
+            self._new(*self.workspace_route)
         elif name == 'chat.select':
             target = args.get('target')
             selected = next((c for c in self._chats if c.id == target), None)
@@ -351,21 +390,52 @@ class ChatController:
             if self._chats:
                 self._chat = self._chats[max(0, index - 1)]
             else:
-                self._new(*(self.default_route or (self.provider, self.model)))
+                self._new(*self.workspace_route)
         self.review_result = None
 
-    def _set_route(self, provider, model):
-        if not profile.public_route(provider, model):
-            raise ProjectError(_ROUTE)
-        if (provider, model) != (self.provider, self.model):
-            self.workspace.reset()
-            self._chat.restored = []
-            self._chat.plan = []
-            self._chat.requests = []
-            self._chat.received = 0
-            self._chat.provider, self._chat.model = provider, model
-            self._chat.status = 'Ready'
-            self._chat.elapsed = 0
+    @staticmethod
+    def _replace_route(chat, route):
+        if route != (chat.provider, chat.model):
+            chat.workspace.reset()
+            chat.restored = []
+            chat.plan = []
+            chat.activity = []
+            chat.requests = []
+            chat.received = 0
+            chat.provider, chat.model = route
+            chat.status = 'Ready'
+            chat.elapsed = 0
+
+    def _apply_route(self):
+        for chat in self._chats:
+            if not chat.own_route:
+                self._replace_route(chat, self.workspace_route)
+
+    def _pin(self, name, args):
+        self._require_idle()
+        self._check_project()
+        if name == 'chat.effort':
+            effort = args['effort']
+            if effort is None:
+                self._pins.pop('effort', None)
+            elif effort in preferences.LIVE[_EFFORT]:
+                self._pins['effort'] = effort
+            else:
+                raise ProjectError('Choose a supported reasoning effort.')
+            self._apply_options()
+            return
+        if name == 'chat.pinModel':
+            if not profile.public_route(args['provider'], args['model']):
+                raise ProjectError(_ROUTE)
+            self._pins.update(provider=args['provider'], model=args['model'])
+        elif name == 'chat.resetModel':
+            self._pins.pop('provider', None)
+            self._pins.pop('model', None)
+        # Applying a model here opts the active chat back in. Clearing the
+        # workspace pin alone must not discard an explicit chat-only choice.
+        if name != 'chat.resetModel':
+            self._chat.own_route = False
+        self._apply_route()
 
     def _profile(self):
         if self.turn or self.workspace.can_retry:
@@ -380,7 +450,8 @@ class ChatController:
         pair, version = snapshot
         if path != profile.config_path() or version != before or profile.route_version(path) != version:
             raise ProjectError('Profile changed. Load the model again.')
-        self._set_route(*pair)
+        self._replace_route(self._chat, pair)
+        self._chat.own_route = pair != self.workspace_route
 
     def _check_project(self):
         if self.project is None:
@@ -402,7 +473,8 @@ class ChatController:
         if fields != _FIELDS.get(name):
             raise ProjectError('Invalid chat action. Check the current chat and try again.')
         # Rows shift as soon as a turn finishes. Never apply an old index to a new snapshot.
-        if 'version' in args or name in ('chat.rename', 'chat.remove', 'chat.edit', 'chat.move', 'chat.access', 'chat.context'):
+        if ('version' in args or name in PIN_ACTIONS
+                or name in ('chat.rename', 'chat.remove', 'chat.edit', 'chat.move', 'chat.access', 'chat.context')):
             if type(args.get('version')) is not int or args['version'] != self._version:
                 raise ProjectError(_STALE)
         ws = self.workspace
@@ -421,12 +493,18 @@ class ChatController:
             ws.project_access = args['enabled']
         elif name == 'chat.context':
             self._resume_context()
+        elif name in PIN_ACTIONS:
+            self._pin(name, args)
         elif name in ('chat.route', 'chat.profile'):
             self._require_idle()
             if name == 'chat.profile':
                 self._profile()
             else:
-                self._set_route(args['provider'], args['model'])
+                route = profile.public_route(args['provider'], args['model'])
+                if not route:
+                    raise ProjectError(_ROUTE)
+                self._replace_route(self._chat, route)
+                self._chat.own_route = True
         elif name in ('chat.send', 'chat.retry', 'chat.resume'):
             destination = profile.public_route(args['provider'], args['model'])
             if not destination or destination != (self.provider, self.model):

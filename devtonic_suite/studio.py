@@ -16,7 +16,7 @@ from .profile import _unique
 from .project import Project, ProjectError
 from .project_tabs import valid_request as tab_request
 from .setup import valid_request
-from .studio_chat import ChatController
+from .studio_chat import PIN_ACTIONS, ChatController
 from .studio_files import FilesController
 from .studio_git import GitController
 from .studio_insights import InsightsController
@@ -53,6 +53,13 @@ def _google_request(name, args):
     return valid_google(name, args)
 
 
+def _library_request(name, args):
+    if not name.startswith('library.'):
+        return False
+    from .learning_store import valid_request as valid_library
+    return valid_library(name, args)
+
+
 def decode(raw, token):
     if not token or not isinstance(raw, str) or len(raw) > 4_000_000:
         return None
@@ -77,6 +84,7 @@ def decode(raw, token):
                         or workspace_state.valid_request(data['name'], data['args'])
                         or tab_request(data['name'], data['args'])
                         or preferences.valid_request(data['name'], data['args'])
+                        or _library_request(data['name'], data['args'])
                         or browser.valid_request(data['name'], data['args'])
                         or electron_history.valid_request(data['name'], data['args'])
                         or mission.valid_request(data['name'], data['args'])
@@ -120,7 +128,7 @@ class Studio:
         self.setup = setup
         self.config = preferences.Preferences() if setup else None
         if setup:
-            self.chat.default_route = setup.default
+            self.chat.use_defaults(setup.default)
             self.chat.check_connection = self._check_route
             self.chat.configure(self.config.runtime())
         self.agent = agent
@@ -199,7 +207,7 @@ class Studio:
             pass
         return bool(self.confirm_history and self.confirm_history(
             f'Remember this workspace on this device?\n\n{project.root}\n\n'
-            'Save the folder path, layout, recent file paths, visible chats and drafts in this profile. '
+            'Save the folder path, layout, recent file paths, model and effort pins, visible chats and drafts in this profile. '
             'These local copies may contain project information. Do not include secrets. '
             'Nothing is sent to a model on restore. Choose Use temporarily to skip saving.'))
 
@@ -346,7 +354,7 @@ class Studio:
                 raise ProjectError('Workspace list changed. Refresh it and try again.')
             if self.confirm_history and self.confirm_history(
                     f'Forget the saved workspace for this folder?\n\n{item["path"]}\n\n'
-                    'This removes chats, drafts and phone links from all saved windows. No project files will be deleted.'):
+                    'This removes chats, drafts, pins and phone links from all saved windows. No project files will be deleted.'):
                 self.store.forget(args['id'])
                 return True
             return False
@@ -398,16 +406,44 @@ class Studio:
         if self.store and workspace_state.valid_request(name, args):
             return self._workspace(name, args)
         locked = self.review.state(self.chat)['locked']
+        if _library_request(name, args):
+            from .learning_store import Library
+            if not self.project:
+                raise ProjectError('Open a project folder first.')
+            library = Library(self.project)
+            if name == 'library.read':
+                return library.read()
+            if locked:
+                raise ProjectError('Finish or cancel the current review first.')
+            if name == 'library.configure' and args['enabled']:
+                before = library.read()
+                if before['revision'] != args['revision']:
+                    raise ProjectError('Skills & Tools changed. Refresh before continuing.')
+                if any(args[k] and not before[k] for k in ('enabled', 'globalEnabled', 'autoReview')):
+                    scope = 'project and global entries' if args['globalEnabled'] else 'project entries'
+                    review = (' A complex task may use one additional billed request to learn from the request '
+                              'and public answer.' if args['autoReview'] else '')
+                    if not self.confirm_history or not self.confirm_history(
+                            f'Enable learning for {self.project.root}?\n\nShare enabled {scope} from this profile '
+                            'with the models you choose for project Chat and desktop-launched workers here. '
+                            'They can save and revise project knowledge across sessions. Saved commands still '
+                            'follow project permissions.' + review):
+                        raise ProjectError('Learning settings were not changed.')
+                    self.check_epoch(epoch)
+            return library.apply(name, args)
         if self.chains and worker_store.valid_request(name, args):
+            if name == 'workers.steer':
+                return self.chains.steer(self, args)
             if name in ('workers.start', 'workers.queue', 'workers.recover', 'workers.startRecovered'):
                 self.chat.check_scope(args['id'], args['version'])
                 if (args['provider'], args['model']) != (self.chat.provider, self.chat.model):
                     raise ProjectError('The worker destination changed. Check the current model.')
                 if name == 'workers.recover':
                     return self.chains.recover(self, args)
+                options = {'workflow': True} if args.get('workflow') is True else {}
                 if name == 'workers.startRecovered':
-                    return self.chains.start(self, args['steps'], recovery=args)
-                return self.chains.start(self, args.get('steps'))
+                    return self.chains.start(self, args['steps'], recovery=args, **options)
+                return self.chains.start(self, args.get('steps'), **options)
             return self.chains.control(self, args['run'], name.split('.')[1], args.get('revision'))
         if name == 'env.list' and project_env.valid_request(name, args):
             if not self.project:
@@ -429,10 +465,7 @@ class Studio:
             if name not in ('setup.save', 'setup.skip', 'setup.key', 'setup.codex'):
                 return self.setup.handle(name, args, self.chat, locked)
             with self._profile_change():
-                result = self.setup.handle(name, args, self.chat, locked)
-            if name == 'setup.save':
-                self._save()
-            return result
+                return self.setup.handle(name, args, self.chat, locked)
         if locked and (
                 name in ('files.save', 'files.open', 'progress.save', 'mission.create', 'mission.scan',
                          'mission.applyScan', 'mission.notes', 'mission.phases')
@@ -443,8 +476,16 @@ class Studio:
         if name.startswith('mission.'):
             return self.insights.mission.handle(name, args)
         if self.setup:
-            if name in ('chat.route', 'chat.send', 'chat.retry', 'chat.resume'):
+            if name in ('chat.route', 'chat.pinModel', 'chat.send', 'chat.retry', 'chat.resume'):
                 self._check_route(args.get('provider'))
+            elif name in ('chat.resetModel', 'chat.followModel'):
+                route = self.chat.default_route if name == 'chat.resetModel' else self.chat.workspace_route
+                if route[0]:
+                    self._check_route(route[0])
+                else:
+                    self.config.check()
+            elif name == 'chat.effort':
+                self.config.check()
             elif name == 'chat.profile':
                 self.setup.require(self.setup.state()['provider'])
             elif name == 'review.send':
@@ -458,6 +499,8 @@ class Studio:
                 if drafts.get(key, '').strip() == args['text'].strip():
                     self.view['drafts'] = {k: v for k, v in drafts.items() if k != key}
             self._save()
+            if self.saving and self.warning and name in PIN_ACTIONS:
+                raise ProjectError(self.warning)
             return result
         if name.startswith('files.'):
             return self.files.handle(name, args)

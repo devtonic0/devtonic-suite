@@ -17,6 +17,16 @@
 .suite-workers .chain-report { margin-bottom:20px; background:linear-gradient(145deg,var(--selected),var(--bg2) 175px) }
 .suite-workers progress { width:100%; height:6px; accent-color:var(--accent) }
 .suite-workers .chain-history { display:grid; gap:5px; margin-bottom:12px }
+.suite-workers .chain-workflow { display:flex; align-items:center; gap:7px; min-height:26px; color:var(--text); font-weight:550 }
+.suite-workers .chain-workflow input { margin:0; accent-color:var(--accent) }
+.suite-workers .chain-edit-status code { overflow-wrap:anywhere }
+.suite-workers .chain-receipt { color:var(--ink) }
+.suite-workers .chain-steering > summary { color:var(--accent); font-weight:550; padding-block:3px }
+.suite-workers :is(.chain-edit,.chain-workflow-edit) { display:grid; grid-template-columns:minmax(0,1fr); gap:7px }
+.suite-workers .chain-fields { display:flex; flex-wrap:wrap; gap:7px }
+.suite-workers .chain-fields label { flex:1 1 165px; min-width:0 }
+.suite-workers .chain-fields select { margin-top:4px; text-overflow:ellipsis }
+.suite-workers .chain-workflow-edit { padding-top:9px; border-top:1px solid var(--border) }
 .suite-workers .chain-step { align-items:flex-start; flex-wrap:nowrap }
 .suite-workers .chain-step label { flex:1; min-width:0 }
 .suite-workers :is(textarea,select) { display:block; width:100%; min-width:0; padding:8px; background:var(--panel); border:1px solid var(--border2); border-radius:6px; font:400 13px/1.55 Inter,sans-serif; color:var(--text) }

@@ -1265,7 +1265,7 @@ class WorkerTests(unittest.TestCase):
         chat.default_route = ('custom', 'demo')
         chains = Chains(self.user, Mock(return_value=allow), Mock(return_value=False))
         self.command_scopes = []
-        def capture(*args, revision, desktop_commands=False):
+        def capture(*args, revision, desktop_commands=False, steerable=False, workflow=False, effort=None):
             self.command_scopes.append(desktop_commands)
             self.launches.append((args, revision))
         self.enterContext(patch.object(chains, 'spawn', side_effect=capture))

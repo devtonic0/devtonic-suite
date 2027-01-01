@@ -18,7 +18,7 @@ const labels = {
   'suite.env_prompts': 'Prompt for missing variables', 'suite.env_target': 'Project environment file',
 };
 const hints = {
-  'agent.reasoning_effort': 'Used where supported by the selected model.',
+  'agent.reasoning_effort': 'Profile default for workspaces without an effort pin. Default lets the model choose.',
   'agent.tool_use_enforcement': 'Auto offers a checklist on multi-step prompts. For text-only servers choose never and switch Chat to Chat only.',
   'display.streaming': 'Show incoming character counts. Only checked final text goes into Chat.',
   'display.show_cost': 'Agent estimate, not a charge. Unpriced turns stay unknown.',
@@ -143,7 +143,7 @@ export default function Config() {
   const needsRefresh = !dirty && (!saved || stale);
   const locked = stale || routeLocked(state, writing);
   useEffect(() => {
-    // The composer also writes Config. Refresh a clean panel, but never
+    // A sibling tab can save Config. Refresh a clean panel, but never
     // replace an edited snapshot or rebase its optimistic revision.
     if (!needsRefresh) return;
     let current = true;
@@ -178,6 +178,7 @@ export default function Config() {
       aria-pressed={page === id} onClick={() => setConfigPage(id)}>{name}</button>)}</nav>
     <div className="cfg-content" key={page}>
       {page === 'chat' && <section className="cfg-section"><h3>Chat · {state.chat.model || 'No model selected'}</h3>
+        {Object.hasOwn(state.chat.pins || {}, 'effort') && <p>Workspace effort: {state.chat.effort || 'Default'} (pinned). In Chat, choose the option under “Use profile default” to follow Config.</p>}
         <p>Connections: {connections.join(', ') || 'None'}. Access is checked before sending.</p>
         <p>Project tools: {accessLabel(!!state.chat.projectTools, access, state.config?.['suite.review_tools'])}. Manage permissions in Settings.</p>
       </section>}
@@ -205,7 +206,7 @@ export default function Config() {
       }}><RotateCcw size={13}/> Defaults</button>
       {dirty && <button type="button" className="tb-btn" disabled={saving} onClick={() => { change(saved); setError(''); }}>Discard</button>}
       <button className="tb-btn active" type="submit" data-action="save-config" aria-live="polite" disabled={!dirty || saving || locked}>
-        {dirty ? <Save size={14}/> : <Check size={14}/>}{saving ? 'Saving…' : dirty ? 'Save Config' : 'Saved'}</button>
+        {dirty ? <Save size={14}/> : <Check size={14}/>}{submitting ? 'Saving…' : dirty ? 'Save Config' : 'Saved'}</button>
     </footer>
   </form>;
 }

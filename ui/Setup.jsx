@@ -33,7 +33,7 @@ function SetupRequest({ scope, firstRun }) {
 
 function Wizard({ scope, initial, onClose }) {
   const { state, writing, call, notify } = useStudio();
-  const { setup, chat } = state;
+  const { setup, chat, project, workspace } = state;
   const { entries, error: catalogError } = useCatalog();
   const dialog = useRef(null);
   const heading = useRef(null);
@@ -102,8 +102,9 @@ function Wizard({ scope, initial, onClose }) {
         go(2);
       } else {
         onClose();
-        if (action === 'setup.save') notify('Default saved and applied to this chat.');
-        if (action === 'chat.route') notify('Model applied to this chat only.');
+        if (action === 'setup.save') notify('Profile default saved. Workspace pins and chat overrides are unchanged.');
+        if (action === 'chat.pinModel') notify(workspace?.slot ? 'Model pinned to this workspace.'
+          : 'Model pinned until you leave this temporary workspace.');
       }
     } catch (err) { setError(err.message); }
     finally { setBusy(''); setCanceling(false); }
@@ -179,7 +180,8 @@ function Wizard({ scope, initial, onClose }) {
             <ModelField entry={entry} value={draft.model} disabled={disabled} onChange={model => setDraft({ ...draft, model })} />
             <p>{local ? manual ? 'Use the exact ID of a model available on your server.' : 'Ollama loaded the selected model. Confirm your choice below.'
               : 'Open the list for current suggestions or type an exact model ID. Access depends on your account.'}</p>
-            <p>Saving sets the default for <strong>{setup.profile}</strong> and applies it to this chat. No message is sent.{!!chat.turn && ' Changing models starts a new session but keeps your transcript.'}</p>
+            <p>Save as default updates unpinned workspaces in <strong>{setup.profile}</strong>. No message is sent.
+              {!!chat.turn && ' Changing models starts a fresh session without sending earlier messages.'}</p>
           </>}
         </div>
         {locked && <p role="status">Finish the current turn, queue, review or save first.</p>}
@@ -192,9 +194,9 @@ function Wizard({ scope, initial, onClose }) {
             {step === 1 && (local ? manual : ready) && <button className="primary" data-action="next" disabled={disabled || (local && !validEndpoint(draft.endpoint))}
               onClick={() => go(2)}>Choose model <ArrowRight size={14} /></button>}
             {step === 2 && <>
-              {!firstRun && route && (route.model !== chat.model || route.provider !== chat.provider) &&
-                <button disabled={disabled} data-action="apply" onClick={() => run('chat.route', route)}>Use for this chat</button>}
-              <button className="primary" data-action="save" disabled={disabled || !save} onClick={() => run('setup.save', save)}>Save &amp; use</button>
+              {!firstRun && project && route &&
+                <button disabled={disabled} data-action="apply" onClick={() => run('chat.pinModel', route)}>Pin to workspace</button>}
+              <button className="primary" data-action="save" disabled={disabled || !save} onClick={() => run('setup.save', save)}>Save as default</button>
             </>}
           </>}
         </footer>

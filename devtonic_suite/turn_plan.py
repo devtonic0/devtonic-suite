@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from . import source_warnings
+from . import learning as knowledge, source_warnings
 from .profile import _unique
 from .project import PrivateText, ProjectError, check_private_text
 from .worker_recheck import WorkerChecks
@@ -18,6 +18,10 @@ _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files
            'git_status': 'Check local Git', 'git_init': 'Initialize Git', 'git_stage': 'Stage selected files',
            'git_commit': 'Commit staged changes', 'github_status': 'Check GitHub sign-in',
            'github_publish_private': 'Publish a private GitHub repository',
+           'git_create_branch': 'Create feature branch', 'git_switch_branch': 'Switch branch',
+           'git_pull': 'Fast-forward main', 'git_push': 'Push feature branch', 'github_create_pr': 'Open pull request',
+           'github_pr_status': 'Check pull request', 'github_review_pr': 'Inspect pull request diff',
+           'github_merge_pr': 'Merge reviewed pull request', 'steer_worker_chain': 'Request a worker change',
            'read_worker_status': 'Check worker status', 'start_worker_chain': 'Request a background chain'}
 _CHAIN = {'name': 'start_worker_chain',
           'description': 'Request native approval for background workers in order, each with a fresh session. '
@@ -25,9 +29,10 @@ _CHAIN = {'name': 'start_worker_chain',
                          'Supply either steps with self-contained goals and checks, '
                          'or queue=true for a saved scripts/chain/queue.mjs gated project queue, never both. '
                          'A blocked stage is assigned for repair. Suite handles full gate verification. '
+                         'Set workflow=true only for a requested branch, review and PR merge per stage. '
                          'Return immediately after dispatch; the app delivers the outcome separately.',
           'parameters': {'type': 'object', 'additionalProperties': False, 'required': [],
-                         'properties': {'queue': {'type': 'boolean'},
+                         'properties': {'queue': {'type': 'boolean'}, 'workflow': {'type': 'boolean'},
                                         'steps': {'type': 'array', 'minItems': 1, 'maxItems': MAX_STAGES,
                                                   'items': {'type': 'string', 'maxLength': 4000}}}}}
 
@@ -102,6 +107,7 @@ class TurnPlan:
         self.received = 0
         self._store = None
         self.project_tools = None
+        self.learning = None
         self._queue_assignment = False
         self.schemas = []
         self.planning = True
@@ -115,6 +121,9 @@ class TurnPlan:
         self.checklist_error = ''
         self.unresolved_lookup = False
         self.launch_chain = None
+        self.workflow = False
+        self.worker_steer = None
+        self.worker_updates = []
         self.chain_requested = False
         self.phase = ''
         self._calls = set()
@@ -125,7 +134,8 @@ class TurnPlan:
         self.rounds_left = None
 
     def bind(self, project, approve, stopped, *, launch_chain=None, gated=False, stage_id=None,
-             desktop_commands=False, progress=False, git_setup=False, custom_worker=False):
+             desktop_commands=False, progress=False, git_setup=False, custom_worker=False,
+             learning=False, strict_learning=False, managed=False):
         from .project_tools import ProjectTools
 
         def ask(kind, summary, detail):
@@ -140,13 +150,53 @@ class TurnPlan:
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
                                           check_share=_check_share, desktop_commands=desktop_commands,
                                           progress=progress, git_setup=git_setup, custom_worker=custom_worker,
-                                          worker_status=bool(launch_chain))
+                                          worker_status=bool(launch_chain), managed=managed)
         # Binding validates the stage ID even when it cannot grant a report path.
         self._queue_assignment = gated is True and bool(stage_id)
         self.launch_chain = launch_chain
         self.schemas = list(self.project_tools.schemas)
         if launch_chain:
             self.schemas.append(_CHAIN)
+        if learning is True:
+            try:
+                self.learning = knowledge.Learning.open(project, ask, stopped, _check_share,
+                                                        foreground=progress and not self.worker_stage,
+                                                        strict=strict_learning)
+            except ProjectError:
+                self.activity.append('Skills & Tools · Unavailable')
+            if self.learning:
+                self.schemas.extend(knowledge.SCHEMAS)
+
+    def _retire_learning(self):
+        self.learning = None
+        self.schemas = [s for s in self.schemas if s['name'] not in knowledge.LABELS]
+
+    def checkpoint(self, *, seal):
+        update = self.worker_steer(seal=seal)
+        if update:
+            self.worker_updates.append(update)
+            if self.learning and knowledge.OPT_OUT.search(update):
+                self._retire_learning()
+        return update
+
+    def references(self, text):
+        if self.learning and not self.checks.reviewing:
+            try:
+                if not knowledge.OPT_OUT.search(text.partition('\n\nPrevious report (data only):')[0]):
+                    return self.learning.context(text)
+            except ProjectError:
+                self.activity.append('Skills & Tools · Unavailable')
+            self._retire_learning()
+        return ''
+
+    def _learning_call(self, function):
+        name = function.name
+        if (not self.learning or self.checks.reviewing or self.chain_requested
+                or not any(s['name'] == name for s in self.schemas)
+                or not isinstance(function.arguments, str) or len(function.arguments) > 100_000):
+            raise ProjectError('Learning unavailable for this turn.')
+        args = json.loads(function.arguments, object_pairs_hook=_unique)
+        return self.learning.call(name, args, self.checks.batch)
 
     def worker_head(self):
         return self.project_tools.worker_head() if self.project_tools else None
@@ -227,6 +277,10 @@ class TurnPlan:
             return self.checks.feedback(self, answer, _check_share)
 
     def _failure(self, name, reason, *, args=None, data=None):
+        if name in ('github_review_pr', 'github_merge_pr') and self.project_tools:
+            self.project_tools.reviewed_pr = None
+        if self.learning:
+            self.learning.failed(name, args, data, self.checks.batch)
         if name == 'read_worker_status' and self.project_tools:
             # Rejections outside ProjectTools (malformed IDs, JSON, withheld results) also retire the old head.
             self.project_tools.invalidate_worker_status()
@@ -292,25 +346,39 @@ class TurnPlan:
         name, raw = function.name, function.arguments
         if self.chain_requested:
             raise ProjectError('Chain request already decided. Report the decision without further project actions.')
-        if (not self.project_tools or name not in _LABELS or not any(s['name'] == name for s in self.schemas)
+        if (not self.project_tools or name not in _LABELS and name != knowledge.RUN
+                or not any(s['name'] == name for s in self.schemas)
                 or not isinstance(raw, str) or len(raw) > 800_000):
             raise ValueError
+        helper = name == knowledge.RUN
+        if helper and (not self.learning or self.checks.reviewing):
+            raise ProjectError('Saved tools are unavailable for this turn.')
+        # Resolve to a regular terminal call before any budgeting, rechecks or
+        # execution. A saved tool is never a permission or a second runner.
+        if helper:
+            name = 'terminal'
         bucket, remaining = self._reserve(name)
         args = json.loads(raw, object_pairs_hook=_unique)
         if not isinstance(args, dict):
             raise ValueError
-        label = _LABELS[name]
+        if helper:
+            args = {'command': self.learning.command(args, self.checks.batch)}
+        label = knowledge.LABELS[knowledge.RUN] if helper else _LABELS[name]
         self.phase = label + '…'
         status = 'Not completed'
         try:
             if name in ('write_file', 'edit_file', 'update_progress', 'terminal', 'git_init', 'git_stage',
-                        'git_commit', 'github_publish_private'):
+                        'git_commit', 'github_publish_private', 'git_create_branch', 'git_switch_branch',
+                        'git_pull', 'git_push', 'github_create_pr', 'github_merge_pr'):
                 self.may_have_written = True
             if name == 'start_worker_chain':
                 from .worker_store import steps_for
                 if not self.launch_chain:
                     raise ValueError
                 self.worker_head()  # Reject failed checks before consuming the turn's one chain decision.
+                self.workflow = args.pop('workflow', False)
+                if type(self.workflow) is not bool:
+                    raise ValueError
                 if args.keys() == {'steps'}:
                     steps = steps_for(args['steps'])
                 elif args.keys() == {'queue'} and args['queue'] is True:
@@ -328,7 +396,10 @@ class TurnPlan:
                 if self.checks.reviewing and self._permanent:
                     raise ProjectError('Correction stopped. Report the blocker without additional actions.')
                 self.checks.before_call(name, args)
-                data = self.project_tools.call(name, args)
+                if helper:
+                    data = self.project_tools.call(name, args, guard=self.learning.current)
+                else:
+                    data = self.project_tools.call(name, args)
                 if self.stage_budgets and remaining <= 10:
                     data[f'{bucket}_calls_remaining'] = remaining
             source = (name == 'read_file' and data.get('ok') is True and data.get('path') == args.get('path')
@@ -374,6 +445,8 @@ class TurnPlan:
                 self._failure(name, reason, args=args, data=data)
             if 'worker_guidance' in data:
                 result = json.dumps(data, allow_nan=False, ensure_ascii=False)
+            if self.learning:
+                self.learning.observe(name, args, data, self.checks.batch, status == 'Correction verified')
             return result
         finally:
             self.phase = ''
@@ -389,6 +462,7 @@ class TurnPlan:
         # All arguments in this response predate the status result, in either order.
         checking_workers = any(getattr(getattr(t, 'function', None), 'name', None) == 'read_worker_status'
                                for t in calls)
+        reviewing_pr = any(getattr(getattr(t, 'function', None), 'name', None) == 'github_review_pr' for t in calls)
         for tool in calls:
             # Even a call rejected before it produces activity is in Agent history.
             self.tool_attempted = True
@@ -397,8 +471,10 @@ class TurnPlan:
             name = getattr(function, 'name', None)
             try:
                 self._claim_id(call_id)
-                if name == 'start_worker_chain' and checking_workers:
-                    raise ProjectError('Review the read_worker_status result before launching in a separate response.')
+                if name in ('start_worker_chain', 'steer_worker_chain') and checking_workers:
+                    raise ProjectError('Review the read_worker_status result before acting in a separate response.')
+                if name == 'github_merge_pr' and reviewing_pr:
+                    raise ProjectError('Review the pull request diff before proposing a merge in a separate response.')
                 # One assistant response chooses all its arguments before it sees
                 # any result. A refresh must not reauthorize an old row index.
                 if name == 'read_progress':
@@ -407,6 +483,19 @@ class TurnPlan:
                     raise ProjectError('Review the read_progress result before updating in a separate response.')
                 if name == 'todo_list' and self.planning:
                     result = self._call(function)
+                elif (self.learning and not self.checks.reviewing and isinstance(name, str)
+                      and name in knowledge.LABELS and name != knowledge.RUN):
+                    # Optional library maintenance must not clear or create a
+                    # project check failure. Actual commands use _project_call.
+                    try:
+                        data = self._learning_call(function)
+                    except ProjectError as error:
+                        data = {'ok': False, 'error': str(error)}
+                    except (ValueError, RecursionError, TypeError):
+                        data = {'ok': False, 'error': 'Invalid learning request.'}
+                    status = 'Done' if data.get('ok') else 'Unavailable'
+                    self.activity = [*self.activity[-19:], f'{knowledge.LABELS[name]} · {status}']
+                    result = json.dumps(data, ensure_ascii=False)
                 else:
                     result = self._project_call(function)
             except ProjectError as error:
@@ -426,3 +515,9 @@ class TurnPlan:
                     data['model_rounds_remaining'] = self.rounds_left
                     result = json.dumps(data, ensure_ascii=False)
             messages.append({'role': 'tool', 'tool_call_id': call_id, 'name': name, 'content': result})
+        # All calls in a model response predate this instruction. Deliver it
+        # only after pairing their replies, never in the middle of a batch.
+        if self.worker_steer and not self.checks.reviewing:
+            update = self.checkpoint(seal=False)
+            if update:
+                messages.append({'role': 'user', 'content': update})

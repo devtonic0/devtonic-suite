@@ -7,7 +7,7 @@ from secrets import token_hex
 import stat
 from time import time
 
-from . import worker_tasks, workspace_store as files
+from . import worker_steering, worker_tasks, workspace_store as files
 from .profile import public_route
 from .project import MissingFile, ProjectError, _safe, check_private_text
 from .worker_profile import BUSY, profile_access
@@ -64,10 +64,16 @@ def worker_status_snapshot(project):
             'runs': [dict(id=row['id'], status=row['status'], completed=len(row['results']),
                           total=None if queue_unselected(row) else len(row['labels'])) for row in rows],
             'queue_script': _queue_presence(project)}
+    if rows and 'steering' in rows[0]:
+        view['runs'][0]['steering'] = {k: v for k, v in rows[0]['steering'].items() if k != 'pr'}
     return view, journal_head(rows)
 
 
 def valid_request(name, args):
+    if name == 'workers.steer':
+        return worker_steering.valid(args)
+    if name in ('workers.start', 'workers.queue', 'workers.startRecovered') and args.get('workflow') is True:
+        args = {k: v for k, v in args.items() if k != 'workflow'}
     if name in ('workers.recover', 'workers.startRecovered'):
         fields = {'id', 'version', 'provider', 'model', 'run', 'revision', 'status'}
         if name == 'workers.startRecovered':
@@ -125,7 +131,7 @@ def _validate(rows):
         raise ProjectError(_BAD)
     seen = set()
     for i, row in enumerate(rows):
-        if (not isinstance(row, dict) or row.keys() - {'tasks'} != {'id', 'revision', 'status', 'started', 'ended',
+        if (not isinstance(row, dict) or row.keys() - {'tasks', 'directions'} != {'id', 'revision', 'status', 'started', 'ended',
                 'provider', 'model', 'labels', 'results', 'phase', 'files', 'detail'}
                 or not run_id(row['id']) or row['id'] in seen
                 or not public_route(row['provider'], row['model']) or row['status'] not in ACTIVE + FINAL
@@ -142,7 +148,8 @@ def _validate(rows):
                 or queue_unselected(row) and (len(row['labels']) != 1 or row['results'] or 'tasks' in row
                                               or row['status'] in ('pausing', 'paused', 'gate'))
                 or row['detail'] != '' and not _plain(row['detail'], 4000)
-                or 'tasks' in row and not worker_tasks.valid(row)):
+                or 'tasks' in row and not worker_tasks.valid(row)
+                or 'directions' in row and (queue_unselected(row) or not worker_steering.valid_state(row))):
             raise ProjectError(_BAD)
         seen.add(row['id'])
     if worker_tasks.history_size(rows) > worker_tasks.HISTORY_BYTES:
@@ -157,6 +164,7 @@ def _finish(row, state, detail=''):
         if len(detail) > 4000:
             detail = detail[:3999] + '…'
     row.update(status=state, detail=detail, ended=int(time()), phase=_QUEUE_SELECTION if queue_unselected(row) else '')
+    worker_steering.retire(row)
 
 
 def _expire_start(row):
@@ -171,7 +179,7 @@ def _journal(raw, key):
     return data
 
 
-def _save_journal(area, folder, name, data, revision, raw):
+def _save_journal(area, folder, name, data, revision, raw, *, cancel=None):
     encoded = files._encode(data, _LIMIT * 2)
     if encoded == raw:
         return raw
@@ -181,7 +189,7 @@ def _save_journal(area, folder, name, data, revision, raw):
         rows.pop()
         encoded = files._encode(data, _LIMIT * 2)
     _validate(rows)
-    area._publish(folder, name, data, revision, _LIMIT)
+    area._publish(folder, name, data, revision, _LIMIT, before_replace=cancel)
     return bytes(encoded)
 
 
@@ -206,7 +214,8 @@ def check_reservations(area, folder):
 
 def _control_state(row):
     # A handoff can stay 'running'. Activity and edited files never change the target.
-    return row['status'], len(row['results']), tuple(row['labels']), queue_unselected(row)
+    return (row['status'], len(row['results']), tuple(row['labels']), queue_unselected(row),
+            row.get('directions', {}).get('serial'))
 
 
 def journal_head(rows):
@@ -217,7 +226,7 @@ def journal_head(rows):
     return row['id'], row['revision'], row['status']
 
 
-class WorkerStore(files.WorkspaceStore):
+class WorkerStore(worker_steering.Steering, files.WorkspaceStore):
     """Serialize transitions separately from the child-held OS liveness lease."""
     def __init__(self, project):
         super().__init__()
@@ -235,7 +244,7 @@ class WorkerStore(files.WorkspaceStore):
             raise ProjectError(_BAD)
 
     @contextmanager
-    def _transaction(self, *, start=False):
+    def _transaction(self, *, start=False, cancel=None):
         with self._access() as folder:
             # _key includes the private profile scope. _check verifies the chosen
             # path separately; two spellings of one folder must also share a lease.
@@ -276,11 +285,12 @@ class WorkerStore(files.WorkspaceStore):
                         stage['live'] = False
             if raw is None and not start:
                 return
-            self._validated = _save_journal(self, folder, name, data, revision, raw)
+            self._validated = _save_journal(self, folder, name, data, revision, raw, cancel=cancel)
 
     def rows(self):
         with self._transaction() as (rows, _, __):
-            return rows
+            pass  # Project only after closing the transaction; never persist the public view.
+        return [worker_steering.project_row(row) for row in rows]
 
     def reserve(self, provider, model, steps, *, check=None, expected_head=None, expected_report=None):
         labels = ['Read the project queue'] if steps is None else stage_labels(steps_for(steps))
@@ -321,8 +331,8 @@ class WorkerStore(files.WorkspaceStore):
                 self._lease = None
 
     @contextmanager
-    def _active(self, run, *, stage=False):
-        with self._transaction() as (rows, _, __):
+    def _active(self, run, *, stage=False, cancel=None):
+        with self._transaction(cancel=cancel) as (rows, _, __):
             if (not rows or rows[0]['id'] != run or rows[0]['status'] not in ACTIVE
                     or stage and queue_unselected(rows[0])):
                 raise ProjectError(_STALE)
@@ -351,12 +361,12 @@ class WorkerStore(files.WorkspaceStore):
                 raise ProjectError(_STALE)
             row.update(labels=[s[:100] for s in labels], phase='')
 
-    def wait_for_gate(self, run):
+    def wait_for_gate(self, run, *, reason='Full gate not run. Verify externally and recheck, or stop and restart the saved queue.'):
         with self._active(run, stage=True) as row:
             if not self._lease or row['status'] not in ('running', 'pausing'):
                 raise ProjectError(_STALE)
             pause = row['status'] == 'pausing'
-            row.update(status='gate', phase='Full gate not run. Verify externally and recheck, or stop and restart the saved queue.')
+            row.update(status='gate', phase=reason)
             return pause
 
     def progress(self, run, phase, paths):
@@ -387,6 +397,7 @@ class WorkerStore(files.WorkspaceStore):
             elif not self._lease or row['status'] not in ('running', 'pausing'):
                 raise ProjectError(_STALE)
             else:
+                worker_steering.advance(row)
                 row['results'].append(result)
                 row['phase'] = ''
                 if len(row['results']) == len(row['labels']):

@@ -1,11 +1,11 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
+import { ArrowDown, ArrowUp, ArrowUpRight, BookOpenText, Bot, Check, ChevronDown, ChevronRight, Clock3, Copy,
   FileDiff, FolderOpen, FolderPlus, History, MessageSquarePlus, Pencil, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck,
   Sparkles, Square, UserRound, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import { preview, tiers } from './config-options.mjs';
 import WorkspaceSettings from './WorkspaceSettings.jsx';
-import { activeWorker, WorkerMessage, WorkerSummary } from './Workers.jsx';
+import { WorkerMessage, WorkerSummary } from './Workers.jsx';
 import { HistorySettings } from './History.jsx';
 import { AccessSettings } from './AccessSettings.jsx';
 import { accessLabel } from './access-state.mjs';
@@ -52,7 +52,7 @@ function ProfileButton({ disabled = false }) {
 }
 
 function RouteForm({ onApplied, disabled, setSaving }) {
-  const { state: { chat, setup }, act, call, notify } = useStudio();
+  const { state: { chat, setup, project, workspace }, call, notify } = useStudio();
   const { entries, error: catalogError } = useCatalog();
   const [draft, setDraft] = useState(() => ({ ...modelDraft(null, setup, chat),
     provider: chat.provider || setup.provider, model: chat.provider ? chat.model : setup.model }));
@@ -64,24 +64,33 @@ function RouteForm({ onApplied, disabled, setSaving }) {
   const route = routeArgs(chat, setup, entry, draft);
   const save = routeArgs(chat, setup, entry, draft, true);
   const changed = draft.provider !== chat.provider || draft.model !== chat.model;
+  const pinned = !!chat.pins?.model;
+  const profile = setup.model ? `${setup.provider} · ${setup.model}` : 'Not set';
+  const current = pinned ? `${chat.pins.provider} · ${chat.pins.model}` : profile;
+  const pinNotice = workspace?.slot ? 'Model pinned to this workspace.' : 'Model pinned until you leave this temporary workspace.';
   const edit = next => { setError(''); setDraft(next); };
-  async function apply(persist) {
-    const args = persist ? save : route;
+  async function apply(action, args, message) {
     if (disabled || !args) return;
     setSaving(true);
     setError('');
     try {
-      if (persist) {
-        if (await call('setup.save', args)) notify('Default saved and applied to this chat.');
-      } else if (await act('chat.route', args)) {
-        notify('Model applied to this chat only.');
-        onApplied?.();
-      }
-    } catch (err) { setError(err.message); }
+      if (await call(action, args) === false) return;
+      notify(message);
+      onApplied?.();
+    } catch (err) { setError(err.message); notify(err.message); }
     finally { setSaving(false); }
   }
   if (!entries.length) return <CatalogNotice error={catalogError} disabled={disabled} />;
   return <div className="suite-route">
+    <div className="route-scope">
+      <p>Profile default: {profile}</p>
+      {project && <p>{pinned ? `Pinned to workspace: ${current}` : 'Workspace follows the profile default.'}</p>}
+      {chat.ownRoute && <p>This chat uses its own model.</p>}
+      {chat.ownRoute && <button className="tb-btn" data-action="follow-model" disabled={disabled}
+        onClick={() => apply('chat.followModel', scope(chat), 'This chat now follows the workspace model.')}>Follow workspace</button>}
+      {pinned && <button className="tb-btn" data-action="reset-model" disabled={disabled}
+        onClick={() => apply('chat.resetModel', scope(chat), 'Workspace now follows the profile model.')}>Use profile default for workspace</button>}
+    </div>
     <ProviderField entries={entries} value={draft.provider} disabled={disabled}
       onChange={id => edit(modelDraft(entries.find(item => item.id === id), setup, chat))} />
     {draft.provider && !entry && <span className="model-warning" role="alert">Provider unavailable. Choose another provider.</span>}
@@ -95,11 +104,19 @@ function RouteForm({ onApplied, disabled, setSaving }) {
         {local ? 'Browse local models' : codex ? ready ? 'Reconnect' : 'Connect ChatGPT / Codex' : ready ? 'Replace API key' : 'Add API key'}
       </button>}
     </div>}
-    {!!chat.turn && <p>Changing models starts a new session. The transcript stays here.</p>}
+    {project && <p>Pinning changes this chat and all chats following the workspace.
+      {' '}{workspace?.slot ? 'Pins stay with this window when you reopen it.' : 'Temporary workspace: pins last until you leave.'}
+      {' '}Changing models starts a fresh session without sending earlier messages.</p>}
     {error && <span role="alert" className="model-warning">{error}</span>}
     <div className="route-actions">
-      <button className="tb-btn" data-action="apply" disabled={disabled || !route || !changed} onClick={() => apply(false)}>Use for this chat</button>
-      {!onApplied && <button className="tb-btn active" data-action="save" disabled={disabled || !save} onClick={() => apply(true)}>Save as default</button>}
+      {project && <>
+        <button className="tb-btn" data-action="chat-only" disabled={disabled || !route || !changed}
+          onClick={() => apply('chat.route', route, 'Model applied to this chat only.')}>Use for this chat</button>
+        <button className="tb-btn active" data-action="apply" disabled={disabled || !route || (pinned && !chat.ownRoute && !changed)}
+          onClick={() => apply('chat.pinModel', route, pinNotice)}>Pin to workspace</button>
+      </>}
+      {!onApplied && <button className="tb-btn" data-action="save" disabled={disabled || !save}
+        onClick={() => apply('setup.save', save, 'Profile default saved. Workspace pins and chat overrides are unchanged.')}>Save as default</button>}
     </div>
   </div>;
 }
@@ -156,7 +173,7 @@ export function ModelSettings({ onApplied }) {
   const [saving, setSaving] = useState(false);
   const locked = routeLocked(state, writing);
   const disabled = locked || saving;
-  const form = <RouteForm key={JSON.stringify([chat.id, chat.provider, chat.model, setup.provider, setup.model, setup.endpoint])}
+  const form = <RouteForm key={JSON.stringify([chat.id, chat.provider, chat.model, chat.ownRoute, chat.pins?.model, setup.provider, setup.model, setup.endpoint])}
     onApplied={onApplied} disabled={disabled} setSaving={setSaving} />;
   if (onApplied) return form;
   return <section className="panel-body suite-model-settings">
@@ -171,10 +188,9 @@ export function ModelSettings({ onApplied }) {
       <Profiles disabled={disabled} setSaving={setSaving} />
       <div className="route-card">
         <h2>Chat model</h2>
-        <p>Default: {setup.model ? `${setup.provider} · ${setup.model}` : 'Not set'}<br />
-          Use a model for {chatName(chat)} only, or save it as the profile default and apply it here.</p>
+        <p>Save as default updates unpinned workspaces in this profile. Set the default reasoning effort in Agent Config.</p>
         {form}
-        {!chat.turn && setup.model && <ProfileButton disabled={saving} />}
+        {!chat.turn && setup.model && !chat.pins?.model && !chat.ownRoute && <ProfileButton disabled={saving} />}
       </div>
       <WorkspaceSettings />
       <HistorySettings />
@@ -184,7 +200,7 @@ export function ModelSettings({ onApplied }) {
 }
 
 function ModelPicker() {
-  const { state, writing } = useStudio();
+  const { state, writing, open } = useStudio();
   const { chat } = state;
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef(null);
@@ -207,9 +223,12 @@ function ModelPicker() {
     };
   }, [expanded]);
   const label = chat.model ? `${chat.provider} · ${chat.model}` : 'Choose model';
+  const source = chat.ownRoute ? 'This chat only' : chat.pins?.model ? 'Pinned to workspace' : 'Profile default';
   return <>
-    <button ref={toggle} className="chat-model" aria-label="Choose model" title={label} disabled={routeLocked(state, writing)}
-      aria-expanded={expanded} aria-haspopup="dialog" onClick={() => setExpanded(!expanded)}>
+    <button ref={toggle} className="chat-model" aria-label="Choose model" title={`${source}: ${label}`}
+      data-pinned={!chat.ownRoute && !!chat.pins?.model} disabled={routeLocked(state, writing)}
+      aria-expanded={expanded} aria-haspopup={state.project ? 'dialog' : undefined}
+      onClick={() => state.project ? setExpanded(!expanded) : open('settings')}>
       <span>{chat.model && <span className="model-provider">{chat.provider} · </span>}{chat.model || label}</span><ChevronDown size={12} />
     </button>
     {expanded && <div className="chat-route-pop" ref={popup} role="dialog" aria-label="Chat model"
@@ -224,11 +243,11 @@ function ModelPicker() {
 
 const effortKey = 'agent.reasoning_effort';
 
-// Keep the schema and write guard above the keyed toolbar. The host advances
-// the chat version on Config saves, which retires the old controls.
+// The profile supplies the choices and default, but only the active workspace
+// owns this edit. Keep the in-flight guard above the keyed toolbar.
 function useReasoningEffort(sending) {
   const { state, call, dirty, writing, markWriting, notify } = useStudio();
-  const { config, workers } = state;
+  const { chat, config, project, workspace } = state;
   const { effort: saving, ...otherWrites } = writing || {};
   const [choices, setChoices] = useState([]);
   const pending = useRef(false);
@@ -242,36 +261,32 @@ function useReasoningEffort(sending) {
     }, error => { if (live) notify(error.message); });
     return () => { live = false; };
   }, [call, available, notify]);
-  const value = config?.[effortKey];
-  const reason = !available || !choices.includes(value) ? 'Reasoning effort unavailable. Check Config.'
+  const pinned = Object.hasOwn(chat.pins || {}, 'effort');
+  const value = pinned ? chat.effort : 'inherit';
+  const reason = !project ? 'Open a folder to pin effort, or set the profile default in Config.'
+    : !available || !choices.includes(chat.effort) ? 'Reasoning effort unavailable. Check Config.'
     : dirty?.config ? 'Save or discard your Config changes first.'
-    : activeWorker(workers?.runs?.[0]) ? 'Finish the worker chain before changing reasoning effort.'
     : sending || routeLocked(state, otherWrites) ? 'Finish the turn, queue, review or save first.' : '';
-  const revision = reason ? null : config.revision;
-  const current = useRef(null);
-  useLayoutEffect(() => {
-    current.current = revision;
-    return () => { current.current = null; };
-  }, [revision]);
   async function change(next) {
-    if (!revision || saving || pending.current || value === next || !choices.includes(next)) return;
+    if (reason || saving || pending.current || value === next || (next !== 'inherit' && !choices.includes(next))) return;
     pending.current = true;
     markWriting('effort', true);
     try {
-      const saved = await call('config.read');
-      if (current.current !== revision || saved.revision !== revision || saved.values[effortKey] !== value) {
-        return notify('Config or workspace changed. Check the current reasoning effort and try again.');
-      }
-      const result = await call('config.save', { ...saved, values: { ...saved.values, [effortKey]: next } });
-      if (result?.values?.[effortKey] !== next) return notify('Could not confirm reasoning effort. Check Config.');
-      notify(`Profile reasoning effort: ${next || 'Default'}.`);
+      const effort = next === 'inherit' ? null : next;
+      if (await call('chat.effort', { ...scope(chat), effort }) === false) return;
+      notify(effort === null ? 'Workspace now follows the profile effort.'
+        : `Effort pinned to this workspace${workspace?.slot ? '' : ' until you leave'}: ${effort || 'Default'}.`);
     } catch (error) { notify(error.message); }
     finally { pending.current = false; markWriting('effort', false); }
   }
   const title = saving ? 'Saving reasoning effort…' : reason || 'Effort';
-  return <select className="chat-effort" aria-label="Reasoning effort" title={title} value={value ?? ''}
-    disabled={!revision || !!saving} onChange={event => change(event.target.value)}>
-    {choices.map(option => <option key={option} value={option}>{option || 'Default'}</option>)}
+  return <select className="chat-effort" aria-label="Reasoning effort" title={title} value={value} data-pinned={pinned}
+    aria-description={reason || (pinned ? 'Pinned to this workspace' : 'Using profile default')}
+    disabled={!!reason || !!saving} onChange={event => change(event.target.value)}>
+    <optgroup label="Use profile default"><option value="inherit">{config?.[effortKey] || 'Default'}</option></optgroup>
+    <optgroup label="Pin to workspace">
+      {choices.map(option => <option key={option} value={option}>{option || 'Default'}</option>)}
+    </optgroup>
   </select>;
 }
 
@@ -597,6 +612,8 @@ function ChatOptions({ ready, sending, predicted }) {
       </span>}
       {project && workers && <button type="button" className="chat-workers" onClick={() => open('workers')}
         title="Manage background worker chains">Workers <ArrowUpRight size={13} /></button>}
+      {project && <button type="button" className="chat-learning" onClick={() => open('learning')}
+        aria-label="Skills & Tools" title="Learn skills, tools & memory"><BookOpenText size={14} aria-hidden /><span>Skills</span></button>}
     </div>
   </>;
 }

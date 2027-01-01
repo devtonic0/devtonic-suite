@@ -469,7 +469,7 @@ class WorkspaceStore:
             # Keep filesystem diagnostics out of even a formatted traceback.
             raise ProjectError(_BAD) from None
 
-    def _publish(self, folder, name, value, revision, limit, window=None):
+    def _publish(self, folder, name, value, revision, limit, window=None, *, before_replace=None):
         raw = _encode(value, limit)
         if _decode(raw) != value:  # Never silently coerce tuples or non-string keys.
             raise ProjectError(_BAD)
@@ -488,6 +488,8 @@ class WorkspaceStore:
             if (staged != raw or version[:2] != _identity(created) or _revision(folder, tmp) != version
                     or _revision(folder, name) != revision):
                 raise ProjectError(_CHANGED)
+            if before_replace:
+                before_replace()  # Local cancellation only; never re-enter the catalog lock.
             os.replace(folder.child(tmp), folder.child(name), src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
             saved, actual = _read(folder, name, limit)
             self._check()

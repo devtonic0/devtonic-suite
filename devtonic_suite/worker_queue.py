@@ -54,12 +54,31 @@ def assignment(text, label):
     return text
 
 
+def check_delivery_receipt(project, stage):
+    """Gate receipts stay local, never staged, shared or written by a model."""
+    from . import git_repository as local, studio_git as panel
+    path = project._for_receipt(stage)._queue_path.as_posix().encode()
+    controller = panel.GitController(project)
+    controller.handle('git.status', {})
+    repo = controller.repository
+    if not repo or not repo.head:
+        raise ProjectError('Open the standalone Git repository root before starting queue delivery.')
+    with local._view(repo) as reader:
+        reader.env['GIT_WORK_TREE'] = str(project.root)
+        if (path in local._entries(reader) or path in local._entries(reader, repo.head)
+                or reader.run('check-ignore', '--no-index', '-z', '--stdin', data=path + b'\0') != path + b'\0'):
+            raise ProjectError('For managed queue stages, ignore docs/chain/status/*.md.gate in .gitignore '
+                               'and keep receipts untracked. Review and commit the rule before restarting.')
+    repo.check()
+
+
 class QueueCursor:
-    def __init__(self, read, *, approve=None, repair=None, before_turn=None):
+    def __init__(self, read, *, approve=None, repair=None, before_turn=None, before_delivery=None):
         self.read = read
         self.approve = approve
         self._repair = repair
         self.before_turn = before_turn
+        self.before_delivery = before_delivery
         self.index, self.labels = self._listing()
         self.remaining = self.labels[self.index:]
         self.pending = self.waiting
@@ -91,6 +110,30 @@ class QueueCursor:
         self.index = index
         self.pending = self.waiting
         return True
+
+    def confirm(self, original=None):
+        # Updating main can replace assignments. Recheck the exact queue
+        # position, and before work, the unamended selector response too.
+        index, labels = self._listing()
+        if index != self.index or labels != self.labels:
+            raise ProjectError(_CHANGED)
+        if original is not None and (self.waiting or self.read('--next') != original):
+            raise ProjectError(_CHANGED)
+        self.pending = self.waiting or original is not None
+
+    def verify_revision(self):
+        # Reopen only the assignment just verified, never the next one.
+        # A new receipt may require a second locally approved full gate.
+        previous = self.index
+        index, labels = self._listing()
+        if labels != self.labels or index not in (previous, previous - 1):
+            raise ProjectError(_CHANGED)
+        self.pending = self.waiting
+        if index == previous:
+            return
+        self.index = index
+        if not self.waiting or not self.repair() or not self.advance():
+            raise ProjectError('The revised stage does not have a verified queue gate. Check the report and receipt.')
 
     def repair(self):
         if not self.pending or not self.waiting or self.index >= len(self.labels):
@@ -195,7 +238,13 @@ def project_queue(project, approve, check, *, progress=lambda phase: None):
         if gate:
             check_gate_workspace(project)
 
-    cursor = QueueCursor(read, approve=permission, repair=repair if gate else None, before_turn=before_turn)
+    def before_delivery(stage):
+        verify()
+        check_delivery_receipt(project, stage)
+        verify()
+
+    cursor = QueueCursor(read, approve=permission, repair=repair if gate else None, before_turn=before_turn,
+                         before_delivery=before_delivery)
     if gate and not cursor.waiting:
         check_gate_workspace(project)
     return cursor

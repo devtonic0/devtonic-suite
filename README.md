@@ -62,7 +62,9 @@ Choose **+ New tab** (**Ctrl+Shift+T**) above the panes, then open a folder, cre
 
 Tabs and windows have separate chat histories, drafts, one-time approvals and layouts. Choose a numbered window under **Recent workspaces** to return to its saved session. If you open the same folder twice, both sessions share the files on disk. Reload or reconcile changes instead of overwriting them. Stopped or queued work does not restart. **Review saved context** lets you choose whether to include recent complete exchanges with your next prompt to the same model. Reopening alone never sends them.
 
-The selector beside the model in Chat shows the current reasoning level or **Default**. Hover for **Effort**. This changes the profile preference for supported models, not the model itself. Saved context and project permissions sit above the message box. **Full access** is a status, not part of your message. To change permissions, open **Settings**.
+Set your profile model with **Save as default** and your default reasoning effort in **Config → Agent**. In Chat choose **Pin to workspace** for a model, or pick an effort from the **Pin to workspace** group beside it. Each setting is independent. New chats in that tab inherit the workspace choices; other tabs keep theirs. Saved windows remember the pins when reopened, even for two windows of one folder. Temporary windows keep them only until you leave.
+
+Choose **Use profile default for workspace** to unpin the model, or use the **Use profile default** group to unpin effort. A pinned **Default** effort lets the model choose even if the profile specifies a level. **Use for this chat** overrides the model just for one conversation until you choose **Follow workspace**. Switching models starts a fresh session without sending the previous transcript. Saved context and project permissions sit above the message box. **Full access** is a status, not part of your message. To change permissions, open **Settings**.
 
 **Project access** is the default in a project chat. The selected model can search and read non-private files, create and edit project text, inspect Git status and diff metadata, check JavaScript syntax and receive checked output without repeated prompts. Check the folder and model before sending. **Chat only** disables project tools for that chat. For stricter review, enable **Config → Agent → Review routine tools** and save. Classic and one-time file reviews do not get these tools.
 
@@ -71,6 +73,20 @@ Commands that execute project code, show source lines (including `git diff --che
 Switching to **Chat only** cancels any saved context selected for your next message. To include it, choose **Review saved context** again and approve the preview. This does not remove the visible transcript.
 
 **Settings → Danger zone → Full access** skips agent prompts for every model in project-enabled chats in this tab, including shell commands in desktop Chat and custom workers started on the computer. It is off by default, requires local confirmation and stays with this tab, including while it is in the background. Changing its folder or closing it turns Full access off. Chat only, protected file tools, version checks, output checks, native Git setup, worker launches, full gates, Google actions and OS authorization remain separate. A command runs as you, not in a sandbox: it can access the network or damage files outside the project.
+
+### Skills & Tools
+
+[Compare the sidebar before and after, with an example library](docs/images/learning.png)
+
+Open **Workspace → Skills & Tools** in a trusted project and enable learning. It starts off. In the confirmation, check which folder and models can use your library. The setting covers project Chat and workers started on the computer, including saved queues. It does not enable learning in Chat only, Classic, file reviews or phone-initiated work.
+
+- **Skills** are reusable instructions. Try “Save our release verification steps as a skill.” In a new chat ask to check the release. The model sees an index, can open the matching procedure and can patch it when a step changes.
+- **Memory** is for durable facts, preferences and conventions. Try “Remember that this project uses pnpm, not npm.” Keep milestones in Progress instead. A short selection of relevant memories goes into each eligible request; the model can look up the rest.
+- **Tools** are named commands. Try “Build a helper script for our bundle checks, run it, and save the successful command as a tool.” The agent must see a successful exit before registering the exact command. Project scripts stay in the project. Later workers can inspect the saved command and request it through the normal terminal rules. Saving does not run anything, grant shell access or verify that a script will stay unchanged.
+
+Project entries are private to this folder and Suite profile, not committed to Git. **Global** entries are for reuse across folders within this profile. Turn on global sharing separately in each project that should use them. A model needs a separate desktop decision to save globally or change an entry you maintain. Workers can update their own project knowledge, not global or user-maintained entries.
+
+Automatic review can make one extra billed request to the selected model after complex work or feedback. It can save a project skill or memory or improve an existing one. It cannot run tools. Turn review off to keep the library and manual learning without the extra request. Inspect, edit, disable or delete entries in the panel. Disabling learning stops future access without deleting your notes. Already shared text cannot be recalled. The portable CLI memory presets in Config are separate.
 
 ### Run a build from desktop Chat
 
@@ -108,7 +124,15 @@ Open a trusted folder, choose a connected model in Chat and enable project tools
 
 [Compare the old and new Workers views with a failed report selected](docs/images/worker-history.png)
 
-With **Project access**, desktop Chat can check this project’s recent run IDs, status, stage counts and whether the saved queue script exists. This doesn’t send stage instructions or reports. With **Review routine tools** on, an existing file-read rule doesn’t cover worker status. If a different run starts or finishes after Chat checks, ask it to check again before launching more work.
+With **Project access**, desktop Chat can check this project’s recent run IDs, status, stage counts, available controls and whether the saved queue script exists. This doesn’t send stage instructions or reports. With **Review routine tools** on, an existing file-read rule doesn’t cover worker status. If a different run starts or finishes after Chat checks, ask it to check again before launching more work.
+
+**Change a running chain.** Open the current run in Workers or ask Chat, for example, “Add an empty-input test to the current stage” or “Use pnpm for all remaining stages.” Check the run, stage and exact change in the confirmation. The worker reads updates between tool batches and before handoff, within the same limits. Queued does not mean completed. Already issued commands aren’t undone. When a stage stops accepting input, target a later stage instead. You can replace a future custom stage, including the next stage while paused, but not a saved queue assignment. New desktop launches support this; phone launches and older processes don’t.
+
+**A branch and PR per stage.** Start with a clean standalone checkout on `main` matching `origin/main`, a GitHub `origin`, Git identity, GitHub CLI sign-in and working checks. Choose the PR workflow when starting a chain or enable it for the next unstarted stage. An earlier stage’s edits must be integrated first. Suite checks `main`, creates a feature branch, and asks you to review the changes, commit, push and PR. Keep the tab open for approvals. The model reviews the diff in a fresh session without tools. With your approval, the worker can make one correction pass and submit the result for another review. Reviews and additional worker turns may incur charges.
+
+For a saved queue, keep `docs/chain/status/*.md.gate` untracked and ignored in `.gitignore`. Verify and integrate any existing report awaiting its gate before requesting a managed chain. Suite checks this before creating the branch. It never stages gate receipts or lets a worker change them. The selector must still confirm the stage after a wait, a correction and a merge.
+
+If the PR is waiting, resolve outstanding checks, discussions and required reviews on GitHub, then recheck in Workers. Rechecking is not a merge override. Suite verifies the PR again, asks before a squash merge and verifies updated `main` before continuing. Saved queue gates still apply. An unsafe, inconsistent or unverified result stops advancement. Check the actual branch and PR before retrying; stopping the chain does not roll back a commit, push or merge.
 
 ![Workspace before and after folding Google and Project, with the Workers tab open](docs/images/workers-sidebar.png)
 
@@ -133,7 +157,7 @@ Failed edits, timeouts and declined approvals still block completion. For dispos
 
 For the latest desktop custom chain, **Review remaining stages** copies the first unfinished stage and the ones after it into a new draft. Nothing runs yet. Check the files already changed, edit the first goal to cover only unfinished work and add any needed context. The previous chain’s handoff is not sent. Save open editor changes, choose **Review chain** and approve the new launch.
 
-Keep the original project tab, chat and model available. The full instructions live only in memory. For older reports, after a restart or for a phone launch, you can also enter the remaining custom stages manually. Use **Review saved queue** only for a project with `scripts/chain/queue.mjs`. A missing selector won’t replace an earlier report with a failed launch. Custom chains don’t need that script.
+Keep the original project tab, chat and model available. The original custom instructions live only in memory. Live edits are held in the private worker record during the run and removed when it ends. For edited or PR-managed chains, older reports, a restart or a phone launch, review the work and enter the remaining stages manually rather than reusing a stale draft. Use **Review saved queue** only for a project with `scripts/chain/queue.mjs`. A missing selector won’t replace an earlier report with a failed launch. Custom chains don’t need that script.
 
 [Example: a three-stage report and a draft with just the two unfinished stages](docs/images/worker-recovery.png)
 
@@ -145,7 +169,7 @@ You can also ask a tool-capable model in Chat to request a chain. Both routes re
 
 One chain can run per project and profile. Use **Workers** to see progress, pause after the current stage, resume or **Stop chain**. A pause or gate wait expires after 24 hours. Chat’s Stop is separate. Stopping does not undo changes. The original chat receives the outcome if retained. The profile keeps up to 12 recent reports per folder, including temporary workspaces. Reopening a project never launches, retries or resumes a worker.
 
-Finish or stop running chains before saving Config, replacing a connection or changing the profile default, even from another window. **Use for this chat** still works without changing the worker’s model.
+Finish or stop running chains before saving Config, replacing a connection or changing the profile default, even from another window. You can still pin the model or effort for subsequent chats. A running chain keeps the model and reasoning effort it had at launch.
 
 ### Link a phone (developer preview)
 
@@ -200,12 +224,14 @@ Open the repository root and choose **Workspace → Git** or press **F8**. Insta
 
 In a new project-enabled Chat message you can ask Suite to initialize `main`, create or update the root `.gitignore`, stage named files and make the first commit. This works from a linked phone with **Allow project work** too. Review each change on the computer, even under Full access. For a new private GitHub repository, explicitly provide the owner and repository name. Sign in with GitHub CLI first. Suite asks separately before publishing the reviewed initial commit and checks the remote before reporting success. Workers and queued follow-ups do not receive these setup tools.
 
+For an existing repository, ask desktop Chat to create or switch a branch, fast-forward `main`, push a feature branch, open a GitHub PR, review its diff or check its status. To merge, ask explicitly. Suite needs a review of that exact PR and commit pair in this turn, passing checks and required approvals, then a separate confirmation. GitHub permissions still come from the signed-in account, not a skill or a saved command.
+
 1. Select a staged, unstaged or untracked path to see the saved diff. Refresh after editing outside Suite. Large, private, linked and unsupported items may be omitted; check full status in Git when a comparison is incomplete.
 2. Use **+** or **−** on a file, or stage and unstage visible files together. Review the staged list, type a commit message and confirm on the computer. A commit includes **only the index**, not all your edits. Finish active work and save the editor before making changes in Git. Local commits do not run hooks or sign commits; use your normal Git client if your project requires either.
 3. Inspect recent commits or create and switch local branches. Switching requires a clean checkout. If you have detached commits that aren't on a local branch, use **Create from HEAD** first. **Fetch** updates local knowledge of `origin` without changing your files. **Push** publishes the current branch. **Pull** fast-forwards a clean checkout. **Sync** pulls, then pushes. Resolve divergence in a terminal; Suite doesn't automatically rebase, force push or delete a branch.
 4. For a GitHub repository, install [GitHub CLI](https://cli.github.com/) (`gh`). Sign in through the browser, switch accounts or sign out from Git. Git's transport credentials are separate. Push your branch before opening a pull request. Choose a base, review the title and description, then create a draft or open PR. Review the exact PR and head commit before confirming a squash merge.
 
-Staging respects repository line-ending rules, including `-text` in `.gitattributes`. Use your normal Git client for custom filters such as Git LFS, encoding conversions, `ident`, external attribute files, large branch changes, or switching between a file and a directory at the same path. Suite doesn't load your global Git configuration for local file conversions.
+Staging respects repository line-ending rules, including `-text` in `.gitattributes`. Chat and managed workers use the repository’s `core.autocrlf` setting when fast-forwarding `main`, not a machine-wide default. They don’t change your Git settings. If a clean Windows checkout appears modified in Suite, check your repository’s line-ending rules before starting a chain. Use your normal Git client for custom filters such as Git LFS, encoding conversions, `ident`, external attribute files, large branch changes, or switching between a file and a directory at the same path. Suite doesn't load your global Git configuration for local file conversions.
 
 If a refresh fails or the repository, branch, origin or GitHub account changes, check **Unsent drafts**. Copy the text you need or discard each draft separately. These drafts stay in memory in this workspace, not on disk. A replacement checkout cannot submit a previous checkout's drafts, even if the branch and host look identical.
 

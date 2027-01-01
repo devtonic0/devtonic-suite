@@ -36,6 +36,11 @@ class GitSetupTests(unittest.TestCase):
                                      TMPDIR=str(self.home), HERMES_HOME=str(self.home / 'profile'),
                                      XDG_CONFIG_HOME=str(self.home / '.config'), DEVTONIC_SUITE_EXCLUDE='',
                                      DEVTONIC_SUITE_PROVIDER='local', DEVTONIC_SUITE_MODEL='demo'))
+        # Git writes also check this profile's worker lease for the project.
+        from devtonic_suite import home
+        self.enterContext(patch.object(home, '_bound', None))
+        os.environ['DEVTONIC_SUITE_PROFILE'] = 'default'
+        home.initialize()
         (self.home / '.gitconfig').write_bytes(b'[user]\nname = Fixture\nemail = test@example.org\n')
         self.root = self.home / 'sample'
         self.root.mkdir()

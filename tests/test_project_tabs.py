@@ -354,7 +354,7 @@ class ProjectTabTests(unittest.TestCase):
         self.assertIn('Private stage', decision.call_args.args[3])
         self.assertEqual(owners, [a.worker.thread, a.worker.thread])
         chains.spawn.assert_called_once_with(self.store, run, 'local', 'fixture', ['Private stage'],
-                                             revision=home.revision(), desktop_commands=True)
+                                             revision=home.revision(), desktop_commands=True, steerable=True)
         self.assertEqual(chat.pending_workers(), [run])
         self.assertEqual([row['id'] for row in self.store.rows()], [run])
 
@@ -524,21 +524,55 @@ class ProjectTabTests(unittest.TestCase):
         b.worker.jobs.put.assert_not_called()
         self.assertIn('tab', b.send.call_args.args[1]['error'])
 
-    def test_profile_effort_save_refreshes_idle_peers_without_switching_chats(self):
+    def test_local_pin_actions_do_not_take_a_profile_lock_or_interrupt_a_busy_peer(self):
+        a, b = self.first, self.second
+        a.state['chat']['busy'] = True
+        for name, args in [('chat.pinModel', {'provider': 'custom', 'model': 'new'}), ('chat.effort', {'effort': ''})]:
+            self.send(a, name, id=1, version=1, **args)
+            a.worker.jobs.put.assert_not_called()
+            self.assertIn('error', a.send.call_args.args[1])
+            self.send(b, name, id=1, version=1, **args)
+            b.worker.jobs.put.assert_called_once()
+            self.assertIsNone(self.tabs.saving)
+            b.reply(id=5, state=b.state)
+            b.worker.jobs.put.reset_mock()
+        self.assertTrue(a.state['chat']['busy'])
+
+    def test_profile_saves_refresh_idle_peers_but_never_override_workspace_pins(self):
         user = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, 'home', return_value=user))
         self.enterContext(patch.dict(os.environ, {}, clear=True))
         self.enterContext(patch.object(home, '_bound', None))
         home.initialize()
-        home.save()
+        endpoint = 'http://localhost:1234/v1'
+        home.save('custom', 'base', endpoint)
         a, b = self.first, self.second
         for tab in (a, b):
             studio = tab.worker.studio = Studio(setup=Setup(Mock(), Mock(), Mock()))
             self.addCleanup(studio.close)
-            studio.epoch = 1
+            studio.setup._catalog = [{'id': 'custom', 'kind': 'local'}]
+            folder = user / tab.token
+            folder.mkdir()
+            studio.choose(folder)
             tab.state = studio.state()
         a.worker.jobs.put.side_effect = lambda run: run()
         before = a.worker.studio.chat.active
+
+        def request(tab, name, **kwargs):
+            chat = tab.state['chat']
+            args = dict(id=chat['id'], version=chat['version'], **kwargs)
+            if tab is b:
+                self.send(tab, name, **args)
+            tab.worker.studio.handle(1, name, args)
+            tab.reply(id=5, state=tab.worker.studio.state())
+
+        request(a, 'chat.pinModel', provider='custom', model='only-a')
+        request(a, 'chat.effort', effort='')
+        request(b, 'setup.save', provider='custom', model='new-default', endpoint=endpoint)
+        self.assertEqual(a.state['setup']['model'], 'new-default')
+        self.assertEqual(a.state['chat']['model'], 'only-a')
+        self.assertEqual(b.state['chat']['model'], 'new-default')
+        b.worker.jobs.put.reset_mock()
         data = b.worker.studio.config.read()
         data['values']['agent.reasoning_effort'] = 'high'
         self.send(b, 'config.save', **data)
@@ -546,6 +580,14 @@ class ProjectTabTests(unittest.TestCase):
         b.worker.studio.handle(1, 'config.save', data)
         b.reply(id=5, state=b.worker.studio.state())
         self.assertEqual(a.worker.studio.config.read()['values']['agent.reasoning_effort'], 'high')
+        self.assertEqual(a.worker.studio.chat.workspace.options['agent.reasoning_effort'], '')
+        self.assertEqual(b.worker.studio.chat.workspace.options['agent.reasoning_effort'], 'high')
         self.assertEqual(a.worker.studio.chat.active, before)
         self.assertIsNot(a.worker.studio.config, b.worker.studio.config)
         self.assertIs(self.tabs.active, b)
+        request(a, 'chat.resetModel')
+        request(a, 'chat.effort', effort=None)
+        request(b, 'setup.save', provider='custom', model='next', endpoint=endpoint)
+        self.assertEqual(a.state['chat']['model'], 'next')
+        self.assertEqual(a.state['chat']['effort'], 'high')
+        self.assertEqual(a.state['chat']['pins'], {})

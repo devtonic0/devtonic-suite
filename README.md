@@ -96,7 +96,7 @@ For Rust projects, request `cargo check`, `cargo build` or `cargo test`. A compl
 
 Desktop shell commands have 30 minutes. Verbose shell and phone Make builds keep running past 32 KiB of output, but only the exit status is returned. Restricted commands use a temporary home and a two-minute timeout. On Linux and macOS, restricted Make recipes also search the user tool directories listed above, not your shell profile. On Windows, restricted Make looks for `GnuWin32/bin/make.exe` or `Git/usr/bin/make.exe` under Program Files. For approved focused checks in a saved queue, Suite can report just the exit status when the output exceeds 32 KiB. Output above 1 MiB stops that check. Full gates may run for up to two hours. Use a separate terminal for interactive commands.
 
-If a command finishes but its log contains private data, terminal colors or invalid text, Suite can share the confirmed exit status without sharing the log. Exit 0 means the process succeeded, not that Suite saw a particular test count. A timeout, nonzero exit or denied output request still stops the worker. Queue selectors and diagnostic gates still need their actual evidence.
+If a command finishes but its log contains private data, terminal colors or invalid text, Suite can share the confirmed exit status without sharing the log. Exit 0 means the process succeeded, not that Suite saw a particular test count. A timeout, an unresolved nonzero exit or a denied output request still stops the worker. Queue selectors and diagnostic gates still need their actual evidence.
 
 [See the in-app permission review](docs/images/access.png)
 
@@ -106,7 +106,7 @@ Open a trusted folder, choose a connected model in Chat and enable project tools
 
 ![Workspace before and after folding Google and Project, with the Workers tab open](docs/images/workers-sidebar.png)
 
-- **Custom stages**: enter a goal and check for each stage. Choose **Add stage** to add another, then **Review chain**. Each stage starts a fresh session with its own instructions and the previous public handoff, not your chat. You can enter 1–32 stages, up to 4,000 characters each and 100 KB total. A missing handoff, blocked result or failed tool stops the chain. Completion is model-reported.
+- **Custom stages**: enter a goal and check for each stage. Choose **Add stage** to add another, then **Review chain**. Each stage starts a fresh session with its own instructions and the previous public handoff, not your chat. You can enter 1–32 stages, up to 4,000 characters each and 100 KB total. A missing handoff, blocked result or unresolved tool failure stops the chain. Completion is model-reported.
 - **Review saved queue**: approve a trusted project’s `scripts/chain/queue.mjs` selector. Its `--list` starts with `N/M gated` followed by ordered `state  01-id: Title` lines. Its `--next` must contain one matching `## 01-id: Title` assignment. Suite assigns a blocked stage for repair instead of skipping it. A ready report goes straight to verification, without paying for another worker turn.
 
 Suite distinguishes common source expressions, such as Rust method calls and environment lookups, from stored credentials. For a recognizable single-line credential assignment, the worker can read a preview with that line omitted. The warning names the field when possible, never the value. If it’s real, revoke it, create a replacement and keep it in the environment. The preview cannot authorize an edit.
@@ -115,7 +115,9 @@ A missing optional file or unavailable preview need not stop a custom stage. Som
 
 Each custom worker and each saved stage with an assigned report has separate limits: 256 reads, listings and searches, 100 file edits or writes, and 100 commands. A long inventory cannot use up the calls needed to update files or run final checks. Workers get warnings as they approach each limit. **Config → Max turns per message** separately limits model rounds per stage, including the final handoff. Suite never retries a billable stage automatically.
 
-The worker can correct a checklist format error by sending a valid update. Failed edits, nonzero exits, protected paths and declined approvals still block completion. For disposable gates, make sure `docs/chain/status` exists and is not a link. A report alone never advances the queue.
+**When a check fails**, Suite asks the worker to fix it or explain what failed, what was saved and what you can do next. If the first handoff still needs attention, Suite can ask once more in the same session, using up to four remaining model rounds. This can use billable tokens. It doesn’t restart the chain or automatically run a command. A clarification alone has no tools.
+
+For example, a worker can fix a build and request the same `make -k check` again, correct an unsupported option on a local Blood dependency map, or use `list_files` after trying to read a folder. The matching operation must succeed in a later round. A different passing test, a report or a claim of success cannot clear the failure. Failed edits, protected files, timeouts and declined approvals still block completion. For disposable gates, make sure `docs/chain/status` exists and is not a link. A report alone never advances the queue.
 
 **Recover a failed or interrupted chain.** Choose **Open report**. For the latest desktop custom chain, **Review remaining stages** copies the first unfinished stage and the ones after it into a new draft. Nothing runs yet. Check the files already changed, edit the first goal to cover only unfinished work and add any needed context. The previous chain’s handoff is not sent. Save open editor changes, choose **Review chain** and approve the new launch.
 

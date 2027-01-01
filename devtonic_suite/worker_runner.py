@@ -48,7 +48,11 @@ _REPORT_BUDGET = ('Reads, listings and searches have a separate stage budget fro
                   'Use search_files for lookups instead of shell probes that can exit nonzero. '
                   'An optional_input miss or a redacted preview is not a failed check. Never bypass a refusal. '
                   'Use other approved evidence. If required evidence is missing, report STATUS: BLOCKED. '
-                  'Nonzero exits, failed edits and declined permissions block completion.')
+                  'Follow worker_guidance on a failed check: correct the cause in this stage, verify the same '
+                  'check in a later round, or report STATUS: BLOCKED with the cause and next safe action. '
+                  'A verified correction replaces only that failure. Do not replay completed work or reset '
+                  'the checklist on a follow-up. Unresolved failures, failed edits and declined permissions '
+                  'block completion. Never weaken a check or assume a warning proves a credential leak.')
 
 
 def stage_result(answer, plan):
@@ -66,8 +70,10 @@ def stage_result(answer, plan):
     if plan.tool_failed or plan.checklist_error:
         # A validated public blocker can add context but cannot override a
         # failed action. Keep the journal's 4,000-character bound intact.
-        if marker.strip() == 'STATUS: BLOCKED' and len(failure) + len(body) + 1 <= 4000:
-            failure += '\n' + body
+        if marker.strip() == 'STATUS: BLOCKED':
+            failure = (failure + '\n' + body)[:4000]
+        elif plan.checks.pending:
+            failure += '\nNo matching correction was verified. Check the saved work before continuing.'
         raise ProjectError(failure)
     if marker.strip() == 'STATUS: BLOCKED':
         raise ProjectError(body)

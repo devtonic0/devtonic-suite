@@ -64,6 +64,10 @@ class MissingFile(ProjectError):
     """A child component is absent beneath a verified project directory."""
 
 
+class FolderNotFile(ProjectError):
+    """A read targeted a verified directory, not a private path or link."""
+
+
 class PrivateText(ProjectError):
     def __init__(self, text, message='This looks like private data. Use a separate secure editor.'):
         super().__init__(message)
@@ -549,8 +553,10 @@ class Project:
                 if missing_ok:
                     return None
                 raise MissingFile(_UNAVAILABLE) from None
-            if not _safe(original, self.identity[0]) or not stat.S_ISREG(original.st_mode):
+            if not _safe(original, self.identity[0]):
                 raise ProjectError(_UNSAFE)
+            if stat.S_ISDIR(original.st_mode):
+                raise FolderNotFile(_UNSAFE)
             if original.st_size > MAX_BYTES:
                 raise ProjectError(_LIMIT)
             flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)

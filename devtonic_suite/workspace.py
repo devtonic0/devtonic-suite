@@ -371,20 +371,38 @@ class Workspace:
                                    git_setup=foreground and not self._queued_turn and not self.worker_commands
                                    and (local or self.phone_work is True))
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
-                session.configure(options, self.plan)
-            # Recheck the worker after potentially slow route and session setup.
-            # Only this local check can produce a public refusal, never the provider.
-            if self.worker_preflight is not None and not self._stop.is_set():
-                try:
-                    self.worker_preflight()
-                except ProjectError as error:
-                    result = ('worker_blocked', str(error))
+            # One worker-only follow-up inside the original turn. Never use
+            # send/retry here: those would reset the plan, grants and budgets.
+            for attempt in range(2):
+                if desktop:
+                    session.configure(options, self.plan)
+                if self.worker_preflight is not None and not self._stop.is_set():
+                    try:
+                        if attempt:
+                            with self.project._folder(Path()):
+                                pass  # Also reject a replaced root before another paid request.
+                        self.worker_preflight()
+                    except ProjectError as error:
+                        result = ('worker_blocked', str(error))
+                        return
+                if self._stop.is_set():
                     return
-            if not self._stop.is_set():
                 self._asking.set()
                 text = self._run_turn(session, prompt)
-                if isinstance(text, str) and text.strip():
-                    result = ('answer', text.strip())
+                if not isinstance(text, str) or not text.strip():
+                    return
+                result = ('answer', text.strip())
+                if (attempt or not desktop or self.worker_check is None or self.worker_preflight is None
+                        or self._stop.is_set() or self.phone_turn):
+                    break
+                correction = self.plan.correction(text)
+                if not correction:
+                    break
+                rounds, prompt = correction
+                self.plan.phase = 'Reviewing the failed check…'
+                options = {**options, 'agent.max_turns': rounds}
+                # A missing second reply must never resurrect the first DONE.
+                result = ('error', 'No correction received. Check the stage report.')
         except ImportError:
             result = ('error', 'Install Devtonic Agent in the same Python environment as Suite. See Agent setup (F1).')
         except PermissionError:

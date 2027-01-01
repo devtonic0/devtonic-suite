@@ -410,6 +410,47 @@ class WorkerInputTests(unittest.TestCase):
         self.assertTrue(result['output_withheld'])
         self.assertNotIn(_MARKER, str((result, self.approve.call_args_list)))
 
+    def test_unnamed_command_fields_warn_without_sharing_the_log(self):
+        # This value is deliberately unknown to the Agent redactor.
+        token = json.dumps({'token': 'synthetic-only'})
+        secret = json.dumps({'secret': 'synthetic-only'})
+        for index, output in enumerate((token, secret, 'token::fixture ' + secret, token + '\nsecret::fixture',
+                                        'token::fixture; secret=synthetic-only',
+                                        r'{"tok\u0065n": "synthetic-only"}',
+                                        '\x1b[32m' + token + '\x1b[0m',
+                                        secret.replace('secret', 'se\x1b[0mcret'))):
+            with self.subTest(index=index):
+                self.bind()
+                with patch.object(project_command, 'run', return_value=(0, output)):
+                    reply = self.call('terminal', command='make check')
+                self.assertEqual(reply.get('exit_code'), 0)
+                self.assertTrue(reply.get('output_withheld'))
+                self.assertIn('possible credential in command output', reply.get('warning', ''))
+                self.assertEqual(self.plan.warnings, [reply['warning']])
+                self.assertNotIn('synthetic-only', repr((self.messages, self.approve.mock_calls, self.plan.activity)))
+
+    def test_only_a_symbol_or_color_has_no_warning_and_stays_withheld(self):
+        for output in ('token::fixture\n', 'crate::secret::fixture', '\x1b[32mtoken::fixture\x1b[0m',
+                       '\x1b[32mfixture\x1b[0m'):
+            with self.subTest(output=output):
+                self.bind()
+                with patch.object(project_command, 'run', return_value=(0, output)):
+                    reply = self.call('terminal', command='make check')
+                self.assertTrue(reply.get('output_withheld'))
+                self.assertNotIn('warning', reply)
+                self.assertFalse(self.plan.warnings)
+                self.assertNotIn('fixture', repr((self.messages, self.approve.mock_calls)))
+
+    def test_symbol_does_not_hide_named_or_agent_only_command_findings(self):
+        for prefix, label in (('secret=', 'secret'), ('', 'command output')):
+            with self.subTest(label=label):
+                self.bind()
+                with patch.object(project_command, 'run', return_value=(0, 'token::fixture\n' + prefix + _MARKER)):
+                    reply = self.call('terminal', command='make check')
+                self.assertTrue(reply.get('output_withheld'))
+                self.assertIn(label, reply.get('warning', ''))
+                self.assertNotIn(_MARKER, repr((self.messages, self.approve.mock_calls, self.plan.warnings)))
+
     def test_name_only_notice_survives_a_failed_stage_and_foreground_delivery(self):
         from devtonic_suite.studio_chat import ChatController
         self.bind(desktop_commands=True)

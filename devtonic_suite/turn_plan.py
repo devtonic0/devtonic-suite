@@ -6,6 +6,7 @@ import re
 from . import source_warnings
 from .profile import _unique
 from .project import PrivateText, ProjectError, check_private_text
+from .worker_recheck import WorkerChecks
 from .worker_store import MAX_STAGES
 
 
@@ -107,7 +108,8 @@ class TurnPlan:
         self.may_have_written = False
         self.edits = []
         self.tool_failed = False
-        self.tool_failure = ''
+        self._permanent = ''
+        self.checks = WorkerChecks()
         self.warnings = []
         self.checklist_error = ''
         self.unresolved_lookup = False
@@ -198,16 +200,34 @@ class TurnPlan:
                 self.checklist_error = ''
         return result
 
-    def _failure(self, name, reason):
+    @property
+    def tool_failure(self):
+        entries = [issue.entry for issue in self.checks.pending.values()]
+        return '\n'.join(dict.fromkeys([*self._permanent.splitlines(), *entries]))[:1400]
+
+    def correction(self, answer):
+        if self.stage_budgets and (not self._permanent or self.checks.explain) and self.tool_attempted:
+            return self.checks.feedback(self, answer, _check_share)
+
+    def _failure(self, name, reason, *, args=None, data=None):
         # Show distinct, fixed tool errors rather than letting one early
-        # lookup hide later refusals. Never keep arguments or returned output.
+        # lookup hide later refusals. Never put arguments or output in the public error.
         label = _LABELS.get(name, 'Project tool') if isinstance(name, str) else 'Project tool'
         if name == 'todo_list':
             label = 'Update checklist'
         entry = f'{label}: {reason}'
         self.tool_failed = True
-        if entry not in self.tool_failure.splitlines() and len(self.tool_failure) + len(entry) < 1400:
-            self.tool_failure = (self.tool_failure + '\n' + entry).lstrip()
+        self.checks.explain = None
+        if self.stage_budgets and data is not None and not self._permanent:
+            hint = self.checks.record(name, args, data, entry, self.project_tools.project, _check_share)
+            if hint:
+                data['worker_guidance'] = hint
+                return
+        if entry not in self._permanent.splitlines():
+            self._permanent = (self._permanent + '\n' + entry).lstrip()[:1400]
+        if self.stage_budgets and data is not None:
+            data['worker_guidance'] = ('This action blocks completion. Do not retry it or bypass a refusal. '
+                                       'Report STATUS: BLOCKED with the cause, saved work and next safe action.')
 
     def _claim_id(self, call_id):
         # A rejected request still has a result in Agent history. Never evict
@@ -280,6 +300,9 @@ class TurnPlan:
                 run = self.launch_chain(steps)
                 data = {'run': run, 'status': 'dispatched', 'message': 'Not finished. Report the launch only.'}
             else:
+                if self.checks.reviewing and self._permanent:
+                    raise ProjectError('Correction stopped. Report the blocker without additional actions.')
+                self.checks.before_call(name, args)
                 data = self.project_tools.call(name, args)
                 if self.stage_budgets and remaining <= 10:
                     data[f'{bucket}_calls_remaining'] = remaining
@@ -296,6 +319,11 @@ class TurnPlan:
                 self.warnings = [*self.warnings, warning]
             if 'error' not in data:
                 status = 'Exit 0 · output withheld' if data.get('output_withheld') else 'Done'
+                if self.stage_budgets and self.checks.verify(name, args, data):
+                    self.tool_failed = bool(self._permanent or self.checks.pending)
+                    status = 'Correction verified'
+                    data['worker_guidance'] = ('Correction verified. The earlier error no longer blocks this check. '
+                                               'Do not repeat it. Verify all other requirements before reporting DONE.')
                 if name in ('edit_file', 'write_file') and data.get('ok') and data.get('path'):
                     self.edits = [*self.edits, data['path']]
                     if self.unresolved_lookup and data['path'] == self.project_tools.handoff:
@@ -323,13 +351,16 @@ class TurnPlan:
                             reason = f'{family}: {reason}'
                     elif data['error'] == _INVALID:
                         status = 'Unsupported command'
-                self._failure(name, reason)
+                self._failure(name, reason, args=args, data=data)
+            if 'worker_guidance' in data:
+                result = json.dumps(data, allow_nan=False, ensure_ascii=False)
             return result
         finally:
             self.phase = ''
             self.activity = [*self.activity[-19:], f'{label} · {status}']
 
     def execute(self, message, messages, task_id, api_call_count=0):
+        self.checks.batch += 1
         if self.round_limit and api_call_count:
             self.rounds_left = max(0, self.round_limit - api_call_count)
         # Pair every result with its originating call, including invalid names.

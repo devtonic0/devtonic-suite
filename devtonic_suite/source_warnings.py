@@ -90,7 +90,8 @@ def preview(path, text):
     return Preview(path, cleaned, tuple(names))
 
 
-def warning(names):
-    label = ', '.join(names) if names else 'unidentified credential'
+def warning(names, *, tool=None):
+    origin = {'terminal': 'command output', 'search_files': 'a file checked during search'}.get(tool, 'a file')
+    label = ', '.join(names) if names else f'possible credential in {origin} (field name unknown; text withheld)'
     return (f'Credential warning — {label}. If genuine, revoke it and create a new credential. '
             'Keep the replacement in .env, not in source or logs.')

@@ -10,7 +10,7 @@ import tomllib
 
 from . import mission, source_warnings, tracker_tools
 from .progress import MAX_ITEMS
-from .project import (MAX_BYTES, MISSION_FILE, FilteredField, MissingFile, PrivateText, Project, ProjectError,
+from .project import (MAX_BYTES, MISSION_FILE, FilteredField, FolderNotFile, MissingFile, PrivateText, Project, ProjectError,
                       _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
                       _UNSAFE, _allowed, _check_tool_write, _link, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
@@ -152,12 +152,42 @@ def _source_lookup(value):
     return bool(value) and all(_queue_source_name(part) for part in parts)
 
 
+def _filtered_source(value, project):
+    # A source *name* can match the private-file policy. Do not open it,
+    # stat it or change that policy. Exclude private/reserved parent paths.
+    path = Path(_path(value))
+    if (not source_warnings.is_source(path) or project._in_profile(project.root / path)
+            or not all(_allowed(part) for part in path.parts[:-1]) or _allowed(path.name)):
+        return False
+    check_review_path(path)
+    return _queue_source_name(re.sub(r'(?i)(^|[. _-])history(?=[. _-])', r'\1source', path.name))
+
+
 def _plain(text, *, from_project=False, source=False):
     if (len(text) > MAX_BYTES or not text.replace('\n', '').replace('\t', '').isprintable()
             or text.startswith('%PDF-') or len(text.encode()) > MAX_BYTES):
         raise ProjectError('Use plain UTF-8 with LF and no hidden characters, up to 256 KiB.')
     if not from_project:
         check_private_text(text, for_tools=True, source=source)
+
+
+def _command_notice(text, error):
+    if not isinstance(error, PrivateText):
+        # Colours can trip the plain-text check before the privacy scan.
+        # Only use the stripped copy to classify an already withheld log.
+        text = re.sub(r'\x1b\[[0-9;]*m', '', text)
+        try:
+            check_private_text(text, for_tools=True)
+        except PrivateText as finding:
+            error = finding
+        else:
+            return source_warnings.names_in(text) or None
+    # Empty names request a generic warning (e.g. inline JSON). Suppress it
+    # only when the entire finding is a namespace path, not a mixed log.
+    if (isinstance(error, FilteredField) and not error.names
+            and re.fullmatch(r'(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*', text.strip(), re.ASCII)):
+        return None
+    return error.names
 
 
 def _diff(path, before, text):
@@ -366,11 +396,11 @@ class ProjectTools:
             except Exception:
                 return {'ok': False, 'error': 'Could not complete this project operation.'}
             if self._notice is not None and self._check_share and not self._stopped.is_set():
-                notice = source_warnings.warning(self._notice)
+                notice = source_warnings.warning(self._notice, tool=name)
                 try:
                     self._check_share(notice)
                 except ProjectError:
-                    notice = source_warnings.warning(())
+                    notice = source_warnings.warning((), tool=name)
                 reply['warning'] = notice
             return reply
 
@@ -413,7 +443,15 @@ class ProjectTools:
         if name in ('read_file', 'list_files'):
             try:
                 if name == 'read_file':
-                    path = _checked_path(args['path'], project=self.project)
+                    try:
+                        path = _checked_path(args['path'], project=self.project)
+                    except ProjectError as error:
+                        if (self.custom_worker and str(error) == _UNSAFE
+                                and _filtered_source(args['path'], self.project)):
+                            return {'ok': False, 'optional_input': True,
+                                    'error': 'Source name filtered. No content or edit access. Do not bypass. '
+                                             'Report BLOCKED if this reference is required.'}
+                        raise
                     self._consent()
                     self._documents.pop(path, None)
                     try:
@@ -450,6 +488,9 @@ class ProjectTools:
                             result['git_directory'] = stat.S_ISDIR(info.st_mode) and not _link(info)
                 return result
             except ProjectError as error:
+                if self.custom_worker and name == 'read_file' and isinstance(error, FolderNotFile):
+                    return {'ok': False, 'error': 'This is a folder. Use list_files with the same path.',
+                            'folder_instead': True}
                 if self.custom_worker and isinstance(error, MissingFile):
                     item = 'file' if name == 'read_file' else 'folder'
                     return {'ok': False, 'error': f'No {item} at this path. Verify required inputs before finishing.',
@@ -671,13 +712,8 @@ class ProjectTools:
                 _plain(output)
                 if self._check_share:
                     self._check_share(output)
-            except PrivateText as error:
-                notice = error.names
-                output = None
-            except ProjectError:
-                # Colours may precede a credential label. Only scan for its
-                # name; never share even a stripped version of unsafe output.
-                notice = source_warnings.names_in(re.sub(r'\x1b\[[0-9;]*m', '', output)) or None
+            except ProjectError as error:
+                notice = _command_notice(output, error)
                 output = None
         # The command completed, but its output is not evidence we can share.
         # Require the normal output decision even to share only the exit status.

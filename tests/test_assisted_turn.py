@@ -309,6 +309,22 @@ class AssistedTurnTests(unittest.TestCase):
         self.assert_public_turn(call('read_file'))
         self.executor.call.assert_called_once()
 
+    def test_worker_followup_budget_accounts_for_the_final_model_response(self):
+        for left, expected in ((2, 2), (0, 0), (None, None), (1000, None)):
+            with self.subTest(left=left):
+                self.configure_plan()
+                self.executor.custom_worker = True
+                self.agent.iteration_budget = NS(remaining=left)
+                self.session._history = []
+
+                def reply(text):
+                    self.run_calls(call('read_file'), api_call_count=1)
+                    return Outcome('completed', 'STATUS: BLOCKED\nExplain.', [{'role': 'tool', 'content': 'bytes'}])
+
+                with patch.object(type(self.session).__base__, '_run', side_effect=reply):
+                    self.session._run('Worker · Stage 1')
+                self.assertEqual(self.plan.rounds_left, expected)
+
     def test_progress_guidance_and_results_are_scoped_to_the_offered_pair(self):
         user = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, 'home', return_value=user))

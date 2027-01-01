@@ -82,7 +82,7 @@ class StudioSession(Session):
         agent = self._agent
         options, plan = self._options, self._plan
         mode = options['agent.tool_use_enforcement']
-        planning = wants_plan(mode, text)
+        planning = plan.planning if plan.checks.reviewing else wants_plan(mode, text)
         # Compression reads this store even without tools. An empty checklist
         # is intentional, not a request to restore the last turn from history.
         agent._todo_store = plan.store
@@ -100,11 +100,12 @@ class StudioSession(Session):
         agent.max_iterations = options['agent.max_turns']
         if plan.stage_budgets:
             plan.round_limit = agent.max_iterations
-        agent._tool_use_enforcement = mode
+        agent._tool_use_enforcement = 'never' if plan.checks.reviewing and not schemas else mode
         agent.reasoning_config = parse_reasoning_effort(options['agent.reasoning_effort'])
         agent.stream_delta_callback = plan.delta if options['display.streaming'] else None
         agent.ephemeral_system_prompt = '\n\n'.join(filter(None, (
-            options['instructions'], _PLAN if planning else '', _PROJECT if plan.schemas else _NO_PROJECT,
+            options['instructions'], _PLAN if planning and not plan.checks.reviewing else '',
+            _PROJECT if plan.schemas else ('No project tools for this follow-up.' if plan.checks.reviewing else _NO_PROJECT),
             _PROGRESS if {'read_progress', 'update_progress'} <= agent.valid_tool_names else '',
             _GIT if 'github_publish_private' in agent.valid_tool_names else '',
             _WORKERS if plan.launch_chain else '',
@@ -120,6 +121,11 @@ class StudioSession(Session):
         outcome = super()._run(text)
         if getattr(outcome, 'status', None) != 'completed':
             return outcome
+        if plan.stage_budgets:
+            # Last tool callback predates the final model answer. Session.ask
+            # allocates a new iteration budget, so carry forward only real credit.
+            left = getattr(getattr(agent, 'iteration_budget', None), 'remaining', None)
+            plan.rounds_left = left if type(left) is int and 0 <= left < plan.round_limit else None
         try:
             answer = _message(outcome.text)
         except ProjectError:

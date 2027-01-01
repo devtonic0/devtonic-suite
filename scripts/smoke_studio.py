@@ -95,19 +95,33 @@ def check_worker_session(server, model):
 
     root = Path.cwd() / 'worker fixture'
     root.mkdir()
-    source = root / 'example.md'
-    source.write_text('fixture original', encoding='utf-8')
+    source = root / 'example.rs'
+    reference = ('fn sample() { let signing_key = fixture.next();\n'
+                 '    let api_key = std::env::var("EXAMPLE_API_KEY").unwrap();\n}\n// fixture original')
+    source.write_text(reference, encoding='utf-8')
+    field = 'EXAMPLE_' + 'API_KEY'
+    marker = 'private-fixture-must-not-travel'
+    (root / 'sample.py').write_text(f'{field} = "{marker}"\nprint(42)\n', encoding='utf-8')
     expected = {'read_file', 'edit_file', 'write_file', 'list_files', 'terminal', 'search_files', 'todo_list'}
     requests = []
     remaining = []
 
     def respond(peer, body, tools):
         messages = body['messages']
+        if marker in str(messages):
+            return peer.send_error(400, 'Private fixture crossed the tool boundary')
         index = len(requests)
         requests.append((set(tools), len(messages)))
         if index in (1, 2):
             # Check what reached the next provider request, not just the plan's counter.
             results = [m for m in messages if m['role'] == 'tool']
+            if index == 1:
+                replies = {m['tool_call_id']: json.loads(m['content']) for m in results}
+                masked = replies.get('restricted', {})
+                if (replies.get('step0', {}).get('content') != reference or 'warning' in replies['step0']
+                        or not masked.get('redacted') or masked.get('editable') is not False
+                        or field not in masked.get('warning', '') or 'print(42)' not in masked.get('content', '')):
+                    return peer.send_error(400, 'Source expression or protected preview lost')
             if results and results[-1].get('tool_call_id') == f'step{index - 1}':
                 remaining.append(json.loads(results[-1]['content']).get('model_rounds_remaining'))
         if index == 3 and (tools or 'fixture original' in str(messages) or any(m['role'] == 'tool' for m in messages)):
@@ -118,7 +132,11 @@ def check_worker_session(server, model):
                 args.update(old_string='original', new_string='updated')
             call = {'id': f'step{index}', 'type': 'function', 'function': {
                 'name': 'edit_file' if index else 'read_file', 'arguments': json.dumps(args)}}
-            return peer.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': [call]},
+            calls = [call]
+            if index == 0:
+                calls.insert(0, {'id': 'restricted', 'type': 'function', 'function': {
+                    'name': 'read_file', 'arguments': json.dumps({'path': 'sample.py'})}})
+            return peer.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': calls},
                                 'tool_calls', f'step{index}')
         peer.respond(body, {'role': 'assistant', 'content': 'Checked.'}, 'stop', f'step{index}')
 
@@ -140,7 +158,7 @@ def check_worker_session(server, model):
             def summarize(items, **kwargs):
                 # Replace summary generation only. Let Agent rebuild and commit the new request state.
                 agent.context_compressor._last_compression_made_progress = True
-                return deepcopy(items[-3:])
+                return deepcopy(items[-4:])
 
             with patch.object(agent.context_compressor, 'compress', side_effect=summarize):
                 shorter, _ = compress_context(agent, messages, '', task_id=task_id, force=True)
@@ -151,7 +169,8 @@ def check_worker_session(server, model):
         session.configure(options, plan)
         if (session.ask('Check the worker assignment.') != 'Checked.' or len(requests) != 3
                 or requests[1][1] >= requests[0][1] or any(names != expected for names, _ in requests)
-                or plan.tool_failed or plan.edits != [source.name] or source.read_text() != 'fixture updated'):
+                or plan.tool_failed or not plan.warnings or plan.edits != [source.name]
+                or source.read_text() != reference.replace('original', 'updated')):
             raise RuntimeError('Installed worker lost project tools or edit state across compaction')
         if remaining != [2, 1]:
             raise RuntimeError('Installed worker lost model-round warnings across compaction')
@@ -284,7 +303,8 @@ def probe(payload):
             usage = {'prompt_tokens': 17, 'completion_tokens': 4, 'total_tokens': 21}
             if body.get('stream'):
                 if reason == 'tool_calls':
-                    message['tool_calls'][0]['index'] = 0
+                    for index, tool in enumerate(message['tool_calls']):
+                        tool['index'] = index
                 response['object'] = 'chat.completion.chunk'
                 frames = []
                 for delta, end in [(message, None), ({}, reason)]:

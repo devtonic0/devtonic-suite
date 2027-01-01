@@ -1,0 +1,429 @@
+"""Worker evidence, credential notices and exit codes are independent of log visibility."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+from devtonic_suite import project_command, worker_runner, workspace_command
+from devtonic_suite.project import Project, ProjectError
+from devtonic_suite.turn_plan import TurnPlan
+
+
+_DONE = 'STATUS: DONE\nChecked the public files.'
+_FIELD = 'EXAMPLE_' + 'API_KEY'
+_MARKER = 'unpublished-value-for-test'
+_REFERENCE = 'let signing_' + 'key = fixture.next();'
+
+
+class WorkerInputTests(unittest.TestCase):
+    def setUp(self):
+        user = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=user))
+        self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(user / 'profile')}))
+        self.root = user / 'workspace'
+        self.root.mkdir()
+        self.path = self.root / 'example.rs'
+        self.approve = Mock(return_value=True)
+
+        def redact(text, **options):
+            if _MARKER in text or not options.get('code_file') and any(
+                    label in text for label in ('signing_key =', 'signing_key:', 'verifying_key =')):
+                return 'masked'
+            return text
+
+        self.enterContext(patch.dict(sys.modules, {'agent.redact': NS(redact_sensitive_text=redact)}))
+        self.bind()
+
+    def bind(self, **scope):
+        self.plan = TurnPlan()
+        self.stop = Event()
+        self.approve.reset_mock()
+        self.plan.bind(Project(self.root), self.approve, self.stop, **(scope or {'custom_worker': True}))
+        self.messages = []
+
+    def call(self, name, **args):
+        request = NS(id=str(len(self.messages)), function=NS(name=name, arguments=json.dumps(args)))
+        self.plan.execute(NS(tool_calls=[request]), self.messages, 'test')
+        return json.loads(self.messages[-1]['content'])
+
+    def test_rust_method_call_is_readable_and_editable_in_each_scope(self):
+        text = 'fn demo() { ' + _REFERENCE + ' }\n'
+        self.path.write_text(text, encoding='utf-8')
+        for scope in (dict(custom_worker=True), dict(custom_worker=True, desktop_commands=True),
+                      dict(gated=True, stage_id='01-baseline'), dict(custom_worker=False)):
+            with self.subTest(scope=scope):
+                self.bind(**scope)
+                self.assertEqual(self.call('read_file', path=self.path.name).get('content'), text)
+                found = self.call('search_files', query='signing_')
+                self.assertEqual([row['path'] for row in found.get('hits', [])], [self.path.name])
+                self.assertTrue(self.call('edit_file', path=self.path.name, old_string='demo', new_string='renamed')['ok'])
+                self.assertEqual(self.path.read_text(), text.replace('demo', 'renamed'))
+                self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Checked the public files.')
+                self.path.write_text(text, encoding='utf-8')
+
+    def test_observed_credential_warns_by_name_without_poisoning_the_stage_or_granting_an_edit(self):
+        source = 'fn kept() {}\nconst ' + _FIELD + ' = "' + _MARKER + '";\nfn after() {}\n'
+        self.path.write_text(source, encoding='utf-8')
+        reply = self.call('read_file', path=self.path.name)
+        self.assertIn('fn kept()', reply.get('content', ''))
+        self.assertIn('fn after()', reply['content'])
+        self.assertTrue(reply['redacted'])
+        self.assertIn(_FIELD, reply['warning'])
+        self.assertNotIn(Path(self.path.name), self.plan.project_tools._documents)
+        self.assertTrue(self.call('write_file', path='HANDOFF.md', content='Public result')['ok'])
+        report = worker_runner.stage_result(_DONE, self.plan)
+        self.assertEqual(report, 'Checked the public files.')
+        for term in (_FIELD, 'revoke', 'create', '.env'):
+            self.assertIn(term.lower(), self.plan.warnings[0].lower())
+        with self.assertRaisesRegex(ProjectError, 'Missing evidence'):
+            worker_runner.stage_result('STATUS: BLOCKED\nMissing evidence.', self.plan)
+        self.assertFalse(self.call('write_file', path=self.path.name, content='replacement')['ok'])
+        self.assertTrue(self.plan.tool_failed)
+        self.assertEqual(self.path.read_text(), source)
+        self.assertNotIn(_MARKER, str((report, self.messages, self.approve.call_args_list, self.plan.activity)))
+
+    def test_bare_rust_reference_cannot_downgrade_a_withheld_credential(self):
+        source = f'const {_FIELD} = "{_MARKER}";\nlet n = token::count();\n'
+        self.path.write_text(source, encoding='utf-8')
+        for scope in (dict(custom_worker=True), dict(gated=True, stage_id='01-baseline')):
+            with self.subTest(scope=scope):
+                self.bind(**scope)
+                reply = self.call('read_file', path=self.path.name, limit=1)
+                self.assertFalse(reply['ok'])
+                self.assertNotIn('content', reply)
+                self.assertFalse(self.plan.project_tools._documents)
+                if self.plan.project_tools.handoff:
+                    report = self.plan.project_tools.handoff
+                    (self.root / report).parent.mkdir(parents=True)
+                    self.assertTrue(self.call('write_file', path=report, content=_DONE)['ok'])
+                    with self.assertRaisesRegex(ProjectError, 'private data'):
+                        worker_runner.stage_result(_DONE, self.plan)
+                    self.assertNotIn('lookup_unavailable', reply)
+                else:
+                    self.assertTrue(reply.get('optional_input'))
+                    self.assertFalse(self.plan.tool_failed)
+                self.assertIn(_FIELD, reply.get('warning', ''))
+                self.assertEqual(self.plan.warnings, [reply['warning']])
+                self.assertNotIn(_MARKER, str((self.messages, self.plan.activity, self.approve.call_args_list)))
+
+    def test_agent_rejection_of_either_preview_retains_the_omitted_name(self):
+        # CR-only lines become declarations at the sharing check, after project decoding.
+        for newline in ('\n', '\r'):
+            with self.subTest(newline=newline):
+                self.bind()
+                source = newline.join(('fn kept() {}', 'let signing_' + 'key = "unshared";',
+                                       f'let other = "{_MARKER}";'))
+                self.path.write_bytes(source.encode())
+                reply = self.call('read_file', path=self.path.name)
+                self.assertNotIn('content', reply)
+                self.assertFalse(self.plan.project_tools._documents)
+                self.assertIn('signing_key', reply.get('warning', ''))
+                for marker in ('unshared', _MARKER):
+                    self.assertNotIn(marker, str((self.messages, self.plan.warnings, self.approve.call_args_list)))
+
+    def test_source_references_are_not_literal_credentials(self):
+        for name, code in (('binding.rs', 'let signing_' + 'key = SigningKey::from_bytes(&seed);'),
+                           ('struct.rs', 'struct Demo {\n    signing_' + 'key: SigningKey,\n}'),
+                           ('derive.rs', 'let verifying_' + 'key = VerifyingKey::from_bytes(&public_bytes).unwrap();'),
+                           ('fixed.rs', 'let signing_' + 'key = SigningKey::from_bytes(&[7u8; 32]);'),
+                           ('example.js', 'const ' + _FIELD + ' = process.env.EXAMPLE_API_KEY;'),
+                           ('sample.py', 'api_' + 'key = os.environ["EXAMPLE_API_KEY"]'),
+                           ('standard.rs', 'let api_' + 'key = std::env::var("EXAMPLE_API_KEY").unwrap();'),
+                           ('imported.rs', 'let signing_' + 'key = env::var("EXAMPLE_API_KEY")?;'),
+                           ('verify.rs', 'let verifying_' + 'key = env::var("EXAMPLE_API_KEY")?;'),
+                           ('inline.rs', 'fn demo() { let mut private_' + 'key = env::var("EXAMPLE_API_KEY")?; }'),
+                           ('example.rs', 'let private_' + 'key = fixture.next();')):
+            with self.subTest(path=name):
+                self.bind()
+                (self.root / name).write_text(code, encoding='utf-8')
+                reply = self.call('read_file', path=name)
+                self.assertEqual(reply.get('content'), code)
+                self.assertNotIn('warning', reply)
+                self.assertTrue(self.call('edit_file', path=name, old_string=code, new_string=code + '\n')['ok'])
+                self.assertEqual((self.root / name).read_text(), code + '\n')
+
+    def test_does_not_mistake_a_literal_argument_for_an_environment_reference(self):
+        for declaration in ('let private_' + 'key = init("unshared");',
+                            'const ' + _FIELD + ' = process.env.EXAMPLE_API_KEY || "unshared";',
+                            'let api_' + 'key = std::env::var("EXAMPLE_API_KEY").unwrap_or("unshared");',
+                            'let signing_' + 'key = env::var("unshared")?;',
+                            'let private_' + 'key = env::var("EXAMPLE_API_KEY", "unshared")?;',
+                            'let signing_' + 'key = Key::new("unshared");',
+                            'let signing_' + 'key = init(&[1, 2, 3]); // unshared'):
+            self.bind()
+            self.path.write_text(declaration, encoding='utf-8')
+            reply = self.call('read_file', path=self.path.name)
+            self.assertNotIn('unshared', str(reply))
+            self.assertFalse(self.plan.project_tools._documents)
+
+    def test_rust_environment_read_does_not_exempt_other_literals_from_either_check(self):
+        reference = 'let signing_' + 'key = std::env::var("EXAMPLE_API_KEY").unwrap();\n'
+        for other in ('let verifying_' + 'key = init("unshared");',
+                      'let other = "' + _MARKER + '";', 'const ' + _FIELD + ' = "unshared";'):
+            with self.subTest(other=other):
+                self.bind()
+                self.path.write_text(reference + other, encoding='utf-8')
+                self.call('read_file', path=self.path.name)
+                self.call('search_files', query='unshared')
+                self.assertFalse(self.plan.project_tools._documents)
+                self.assertFalse(self.call('write_file', path='new.rs', content=reference + other)['ok'])
+                self.assertFalse((self.root / 'new.rs').exists())
+                for marker in (_MARKER, 'unshared'):
+                    self.assertNotIn(marker, str((self.messages, self.approve.call_args_list, self.plan.warnings)))
+
+    def test_warning_does_not_treat_part_of_a_value_as_another_name(self):
+        hidden = 'IN_VALUE_' + 'API_KEY'
+        with patch.object(project_command, 'run', return_value=(0, _FIELD + '="' + hidden + '=nested"')):
+            reply = self.call('terminal', command='make check')
+        self.assertIn(_FIELD, reply['warning'])
+        self.assertNotIn(hidden, str((self.messages, self.approve.call_args_list, self.plan.warnings)))
+
+    def test_literal_field_is_checked_even_if_agent_does_not_recognize_its_value(self):
+        name = 'CLIENT_CREDENTIAL'
+        hidden = 'nonpublic-unregistered-fixture'
+        text = f'const {name}: &str = "{hidden}";\nfn kept() {{}}\n'
+        self.path.write_bytes(text.replace('\n', '\r\n').encode())
+        reply = self.call('read_file', path=self.path.name)
+        self.assertTrue(reply.get('redacted'))
+        self.assertIn(name, reply['warning'])
+        self.assertIn('fn kept()', reply['content'])
+        self.assertFalse(self.plan.project_tools._documents)
+        self.call('search_files', query='nonpublic')
+        self.assertNotIn(hidden, str((self.messages, self.approve.call_args_list)))
+        self.assertFalse(self.call('write_file', path='new.rs', content=text)['ok'])
+        self.assertNotIn(hidden, str((self.messages, self.approve.call_args_list)))
+        self.assertFalse((self.root / 'new.rs').exists())
+
+    def test_unlabelled_repetition_cannot_disclose_an_omitted_value(self):
+        # The project filter normally has no way to recognise a repeated bare value.
+        hidden = 'repeated-opaque-fixture'
+        self.path.write_text('const ' + _FIELD + ' = "' + hidden + '";\n// ' + hidden, encoding='utf-8')
+        self.call('read_file', path=self.path.name)
+        self.assertNotIn(hidden, str(self.messages))
+        self.assertFalse(self.plan.project_tools._documents)
+
+    def test_agent_only_literal_does_not_leak_through_pagination_search_or_an_edit(self):
+        self.path.write_text('fn kept() {}\nlet signing_' + 'key = "' + _MARKER + '";\n', encoding='utf-8')
+        reply = self.call('read_file', path=self.path.name, limit=1)
+        self.assertTrue(reply.get('redacted'))
+        self.assertIn('signing_key', reply['warning'])
+        self.assertFalse(self.plan.project_tools._documents)
+        self.call('read_file', path=self.path.name, offset=2)
+        self.call('search_files', query='signing_')
+        self.assertNotIn(_MARKER, str(self.messages))
+        self.assertFalse(self.plan.tool_failed)
+        self.assertFalse(self.call('edit_file', path=self.path.name, old_string='kept', new_string='changed')['ok'])
+        self.assertNotIn(_MARKER, str(self.approve.call_args_list))
+
+    def test_never_treat_code_like_text_as_permission_to_send_other_literals(self):
+        for sample in (_REFERENCE + ' // ' + _MARKER, 'let signing_' + 'key = "' + _MARKER + '";',
+                       'let signing_' + 'key = get("' + _MARKER + '");', _REFERENCE + '\n' + _MARKER,
+                       _FIELD + ' = "first line\n' + _MARKER + '"', _FIELD + ' = """\n' + _MARKER + '\n"""'):
+            with self.subTest(case=sample.index(_MARKER)):
+                self.bind()
+                self.path.write_text(sample, encoding='utf-8')
+                self.call('read_file', path=self.path.name)
+                self.assertNotIn(_MARKER, str((self.messages, self.approve.call_args_list)))
+                self.assertFalse(self.plan.project_tools._documents)
+
+    def test_protected_paths_declines_and_unverified_results_still_stop_the_chain(self):
+        for name in ('.env', '.env.local', 'credentials.json', '../outside', 'private-key.pem'):
+            self.bind()
+            self.assertFalse(self.call('read_file', path=name)['ok'])
+            self.approve.assert_not_called()
+            with self.assertRaises(ProjectError):
+                worker_runner.stage_result(_DONE, self.plan)
+        self.bind()
+        self.approve.side_effect = lambda kind, *_: kind != 'output'
+        with patch.object(project_command, 'run', return_value=(0, _FIELD + '=' + _MARKER)):
+            result = self.call('terminal', command='make check')
+        self.assertNotIn('exit_code', result)
+        self.assertIn('declined', result['error'])
+        self.assertNotIn(_MARKER, str(self.approve.call_args_list))
+        self.assertTrue(self.plan.tool_failed)
+        self.approve.side_effect = None
+        for status in (False, None, '0'):
+            self.bind()
+            with patch.object(project_command, 'run', return_value=(status, '\x1b[32m')):
+                self.assertNotIn('exit_code', self.call('terminal', command='make check'))
+            self.assertTrue(self.plan.tool_failed)
+
+    def test_command_status_is_independent_of_whether_output_can_be_shared(self):
+        for scope in (dict(custom_worker=True), dict(custom_worker=True, desktop_commands=True),
+                      dict(desktop_commands=True), dict(custom_worker=False), dict(gated=True, stage_id='01-baseline')):
+            for code in (0, 23):
+                with self.subTest(scope=scope, code=code):
+                    self.bind(**scope)
+                    module = workspace_command if scope.get('desktop_commands') else project_command
+                    with patch.object(module, 'run', return_value=(code, _FIELD + '=' + _MARKER)) as run:
+                        result = self.call('terminal', command='make -k check')
+                    run.assert_called_once()
+                    self.assertEqual(result.get('exit_code'), code)
+                    self.assertTrue(result['output_withheld'])
+                    self.assertIn(_FIELD, result['warning'])
+                    self.assertEqual(self.approve.call_args.args[0], 'output')
+                    self.assertEqual(result['ok'], not code)
+                    self.assertEqual(self.plan.tool_failed, bool(code))
+                    self.assertNotIn(_MARKER, repr((self.messages, self.approve.call_args_list, self.plan.activity)))
+                    if code:
+                        with self.assertRaisesRegex(ProjectError, 'exit 23'):
+                            worker_runner.stage_result(_DONE, self.plan)
+                    else:
+                        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Checked the public files.')
+                        self.assertIn(_FIELD, self.plan.warnings[0])
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('make', path=project_command._PATH), 'requires Make')
+    def test_actual_noisy_make_finishes_once_without_replaying_or_hiding_nonzero_exit(self):
+        for desktop in (True, False):
+            for payload in (r'\033[32mcolored\033[0m', r'\377'):
+                for fail in (False, True):
+                    with self.subTest(desktop=desktop, payload=payload, fail=fail):
+                        self.bind(custom_worker=True, desktop_commands=desktop)
+                        marker = self.root / 'ran'
+                        marker.unlink(missing_ok=True)
+                        (self.root / 'Makefile').write_bytes((f"check:\n\t@echo ran >> ran\n\t@printf '{payload}'\n"
+                                                             + ('\t@false\n' if fail else '')).encode())
+                        result = self.call('terminal', command='make -k check')
+                        self.assertEqual(marker.read_text().splitlines(), ['ran'])
+                        self.assertEqual(result.get('exit_code'), 2 if fail else 0)
+                        self.assertTrue(result['output_withheld'])
+                        self.assertNotIn('colored', str((result, self.approve.call_args_list)))
+                        self.assertEqual(self.plan.tool_failed, fail)
+
+    def test_missing_optional_file_is_not_a_permanent_failure_or_proof_of_work(self):
+        reply = self.call('read_file', path='optional.rs')
+        self.assertFalse(reply['ok'])
+        self.assertNotIn('content', reply)
+        self.assertFalse(self.plan.tool_failed)
+        with self.assertRaisesRegex(ProjectError, 'Input required'):
+            worker_runner.stage_result('STATUS: BLOCKED\nInput required.', self.plan)
+        self.assertTrue(self.call('write_file', path='optional.rs', content='new file')['ok'])
+        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Checked the public files.')
+
+    def test_custom_worker_can_list_or_read_below_an_absent_directory(self):
+        (self.root / 'src').mkdir()
+        for desktop in (False, True):
+            self.bind(custom_worker=True, desktop_commands=desktop)
+            for name, path in (('list_files', 'tests'), ('read_file', 'tests/example.rs'),
+                               ('list_files', 'src/tests/unit'), ('read_file', 'src/tests/unit/example.rs')):
+                with self.subTest(desktop=desktop, name=name, path=path):
+                    reply = self.call(name, path=path)
+                    self.assertFalse(reply['ok'])
+                    self.assertIs(reply.get('optional_input'), True)
+                    self.assertNotIn('entries', reply)
+                    self.assertNotIn('content', reply)
+                    self.assertFalse(self.plan.tool_failed or self.plan.unresolved_lookup)
+                    self.assertFalse(self.plan.project_tools._documents)
+            with self.assertRaisesRegex(ProjectError, 'Tests required'):
+                worker_runner.stage_result('STATUS: BLOCKED\nTests required.', self.plan)
+            self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Checked the public files.')
+
+    def test_optional_directories_do_not_change_other_scopes(self):
+        for scope in (dict(custom_worker=False), dict(gated=True, stage_id='01-baseline')):
+            for name, path in (('list_files', 'tests'), ('read_file', 'tests/example.rs')):
+                with self.subTest(scope=scope, name=name):
+                    self.bind(**scope)
+                    reply = self.call(name, path=path)
+                    self.assertNotIn('optional_input', reply)
+                    self.assertEqual(self.plan.unresolved_lookup, bool(scope.get('gated')))
+                    with self.assertRaises(ProjectError):
+                        worker_runner.stage_result(_DONE, self.plan)
+
+    def test_absent_directory_never_excuses_an_unsafe_or_invalid_request(self):
+        self.path.write_bytes(b'public')
+        (self.root / 'src').mkdir()
+        for name, args in (('list_files', dict(path='tests/.env')), ('read_file', dict(path='tests/keys/demo.rs')),
+                           ('list_files', dict(path='tests/../src')), ('read_file', dict(path='tests//example.rs')),
+                           ('read_file', dict(path='tests/example.rs', offset=0)), ('read_file', dict(path='src')),
+                           ('list_files', dict(path='example.rs')), ('read_file', dict(path='example.rs/tests/a')),
+                           ('write_file', dict(path='tests/example.rs', content='not saved'))):
+            with self.subTest(name=name, args=args):
+                self.bind()
+                reply = self.call(name, **args)
+                self.assertFalse(reply['ok'])
+                self.assertNotIn('optional_input', reply)
+                self.call('list_files', path='tests')
+                with self.assertRaises(ProjectError):
+                    worker_runner.stage_result(_DONE, self.plan)
+        self.assertFalse((self.root / 'tests').exists())
+
+    def test_declined_inaccessible_and_changed_roots_are_not_optional(self):
+        for name, path in (('list_files', 'tests'), ('read_file', 'tests/example.rs')):
+            self.bind()
+            self.approve.return_value = False
+            self.assertIn('denied', self.call(name, path=path)['error'])
+            self.assertTrue(self.plan.tool_failed)
+            self.approve.return_value = True
+            self.bind()
+            self.root.rename(self.root.with_name('old'))
+            self.root.mkdir()
+            self.assertNotIn('optional_input', self.call(name, path=path))
+            self.assertTrue(self.plan.tool_failed)
+            self.root.rmdir()
+            self.root.with_name('old').rename(self.root)
+        (self.root / 'tests').mkdir()
+        for error in (PermissionError, FileNotFoundError):
+            self.bind()
+            with patch('os.scandir', side_effect=error):
+                self.assertNotIn('optional_input', self.call('list_files', path='tests'))
+            self.assertTrue(self.plan.tool_failed)
+
+    def test_absent_parent_does_not_make_an_excluded_destination_optional(self):
+        with patch.dict(os.environ, {'DEVTONIC_SUITE_EXCLUDE': str(self.root / 'tests/cache')}):
+            for name, path in (('list_files', 'tests/cache'), ('read_file', 'tests/cache'),
+                               ('read_file', 'tests/cache/example.rs')):
+                with self.subTest(name=name, path=path):
+                    self.bind()
+                    self.assertNotIn('optional_input', self.call(name, path=path))
+                    self.assertTrue(self.plan.tool_failed)
+
+    def test_dangling_directory_link_is_not_optional(self):
+        try:
+            (self.root / 'tests').symlink_to(self.root / 'absent', target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f'Symlink creation unavailable: {exc.errno}')
+        for name, path in (('list_files', 'tests'), ('read_file', 'tests/example.rs')):
+            self.bind()
+            self.assertNotIn('optional_input', self.call(name, path=path))
+            self.assertTrue(self.plan.tool_failed)
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('node', path=project_command._PATH), 'needs Node')
+    def test_binary_output_from_another_restricted_test_keeps_its_verified_exit(self):
+        (self.root / 'gui').mkdir()
+        (self.root / 'gui/test.js').write_text('process.stdout.write(Buffer.from([255])); process.exitCode = 7;')
+        result = self.call('terminal', command='node gui/test.js')
+        self.assertEqual(result.get('exit_code'), 7)
+        self.assertTrue(result['output_withheld'])
+        self.assertFalse(result['ok'])
+        self.assertIn('exit 7', self.plan.tool_failure)
+
+    def test_hidden_control_codes_do_not_suppress_a_name_only_warning(self):
+        with patch.object(project_command, 'run', return_value=(0, '\x1b[32m' + _FIELD + '=' + _MARKER)):
+            result = self.call('terminal', command='make check')
+        self.assertIn(_FIELD, result.get('warning', ''))
+        self.assertTrue(result['output_withheld'])
+        self.assertNotIn(_MARKER, str((result, self.approve.call_args_list)))
+
+    def test_name_only_notice_survives_a_failed_stage_and_foreground_delivery(self):
+        from devtonic_suite.studio_chat import ChatController
+        self.bind(desktop_commands=True)
+        with patch.object(workspace_command, 'run', return_value=(5, _FIELD + '=' + _MARKER)):
+            self.call('terminal', command='make check')
+        with self.assertRaisesRegex(ProjectError, 'exit 5') as failed:
+            worker_runner.stage_result(_DONE, self.plan)
+        chat = ChatController(factory=Mock())
+        ws = chat.workspace
+        ws.plan = self.plan
+        ws.busy = True
+        ws._results.put(('answer', 'See checks.'))
+        chat.tick()
+        messages = chat.state()['messages']
+        self.assertTrue(any(_FIELD in row['text'] and 'revoke' in row['text'] for row in messages))
+        self.assertIn(_FIELD, self.plan.warnings[0])
+        self.assertNotIn(_MARKER, str((messages, failed.exception, self.messages, self.approve.call_args_list)))

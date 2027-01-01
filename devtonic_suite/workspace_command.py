@@ -138,4 +138,4 @@ def run(project, text, ask, stopped):
     try:
         return code, raw.decode('utf-8').replace('\r\n', '\n')
     except UnicodeError:
-        raise ProjectError(commands._WITHHELD) from None
+        return code, None  # The collector already verified EOF and exit.

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Pause, Play, Plus, RotateCcw, Square, Workflow, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
 import { statuses, WorkerChecklist } from './WorkerTasks.jsx';
@@ -39,14 +39,25 @@ export function WorkerSummary() {
   </section>;
 }
 
-function Launch({ busy, error }) {
-  const { state: { chat, review }, call, notify, markDirty, openWorker } = useStudio();
+function ChainPanel({ run, busy, error }) {
+  const { state: { epoch, chat, review, workers }, call, notify, markDirty, openWorker, confirm } = useStudio();
   const { id, version, provider, model } = chat;
   const scope = JSON.stringify([id, version, provider, model]);
   const [bound, setBound] = useState('');
   const [steps, setSteps] = useState(['']);
   const [pending, setPending] = useState(false);
-  const stale = !!bound && bound !== scope;
+  const [origin, setOrigin] = useState(null);
+  const first = useRef(null);
+  const generation = useRef(0);
+  const latest = workers.runs?.[0];
+  const recovery = workers.recovery;
+  const original = recovery && chat.chats.find(c => c.id === recovery.chat);
+  const offered = original && run && run === latest && recovery.run === run.id;
+  const source = original && latest && recovery.run === latest.id && original.id === id &&
+    latest.provider === provider && latest.model === model
+    ? JSON.stringify([epoch, scope, latest.id, latest.revision, latest.status]) : '';
+  const retired = !!origin && origin.source !== source;
+  const stale = retired || (!!bound && bound !== scope);
   const reason = error || (busy ? 'One chain can run at a time in this project.'
     : chat.busy || chat.pending.length || review.locked ? 'Finish the current chat queue or review first.'
     : !chat.projectTools ? 'Enable project tools in Chat first.'
@@ -54,27 +65,63 @@ function Launch({ busy, error }) {
     : chat.missing || !provider || !model ? 'Set up a chat model first.' : '');
   const disabled = !!reason || pending;
   const chatName = chat.chats.find(c => c.id === id)?.name;
+  useEffect(() => {
+    // A closed dock can still have a mounted portal when a reply arrives.
+    function closed(event) { if (event.detail === 'workers') generation.current++; }
+    window.addEventListener('studio:tab-closed', closed);
+    return () => { window.removeEventListener('studio:tab-closed', closed); generation.current++; };
+  }, [scope, source, run?.id, reason, bound]);
+  useEffect(() => { if (origin) first.current?.focus(); }, [origin]);
   function edit(next) {
     const dirty = next.some(text => text.length > 0);
+    if (!dirty) setOrigin(null);
     markDirty('workers', dirty);
     setBound(dirty ? bound || scope : '');
     setSteps(next);
+  }
+  async function recover() {
+    if (disabled || bound || !offered || !source) return;
+    const ticket = ++generation.current;
+    setPending(true);
+    try {
+      const request = { id, version, provider, model, run: run.id, revision: run.revision, status: run.status };
+      const remaining = await call('workers.recover', request);
+      if (ticket !== generation.current) return;
+      edit(remaining);
+      setOrigin({ source, request });
+    } catch (error) { if (ticket === generation.current) notify(error.message); }
+    finally { setPending(false); }
   }
   async function reviewChain(queue) {
     if (disabled || (!queue && stale)) return;
     setPending(true);
     try {
       const destination = { id, version, provider, model };
-      const run = queue ? await call('workers.queue', destination)
-        : await call('workers.start', { ...destination, steps: steps.map(text => text.trim()) });
-      if (run) {
+      const launched = queue ? await call('workers.queue', destination)
+        : await call(origin ? 'workers.startRecovered' : 'workers.start', {
+          ...(origin ? origin.request : destination), steps: steps.map(text => text.trim()) });
+      if (launched) {
         if (!queue) edit(['']);
-        openWorker(run);
+        openWorker(launched);
       }
     } catch (error) { notify(error.message); }
     finally { setPending(false); }
   }
-  return <section className="chain-launch">
+  const report = run && <Report key={run.id} run={run}>
+    {['failed', 'interrupted'].includes(run.status) && <>
+      <p>Applied edits remain. Check what’s unfinished and add any needed handoff or context. No previous report is sent to a new chain.</p>
+      {offered ? <>
+        <button className="tb-btn" data-action="recover-chain" key={scope + source}
+          disabled={disabled || !!bound || !source} onClick={recover}>Review remaining stages</button>
+        {!source ? <p>Return to {original.name} and choose {run.provider} / {run.model}.</p>
+          : bound && origin?.source !== source ? <p>Clear your custom draft first. It won’t be overwritten.</p>
+          : reason ? <p>{reason}</p>
+          : <p>Review from stage {run.results.length + 1} in Custom stages below. Nothing starts yet.</p>}
+      </> : <p>Original instructions unavailable here. Enter only the remaining custom stages, starting with stage {run.results.length + 1}.
+        For a saved queue, choose Review saved queue to start at the first unverified stage.</p>}
+    </>}
+  </Report>;
+  return <>{report}<section className="chain-launch">
     <h2>New chain</h2>
     <p>{chatName} · {provider || 'No provider'} / {model || 'No model'}</p>
     {reason && <p className="chain-warning" role={error ? 'alert' : undefined}>{reason}</p>}
@@ -86,26 +133,30 @@ function Launch({ busy, error }) {
     </div>
     <div className="chain-source">
       <h3>Custom stages</h3>
-      <p>Give each worker a goal and a check. It gets the previous report, not your chat. Drafts stay in this tab.</p>
-      {steps.map((text, i) => <div className="chain-step" key={i}>
-        <label>Stage {i + 1}<textarea aria-label={`Stage ${i + 1}`} value={text} rows={2} maxLength={4000}
+      {origin ? <p>New chain draft. Applied edits remain. Check the remaining work and add any needed context. The previous chain’s handoff is not included.</p>
+        : <p>Give each worker a goal and a check. It gets the previous report, not your chat. Drafts stay in this tab.</p>}
+      {retired ? <p className="chain-warning">This draft requires its original chat, model and latest report.{' '}
+        <button className="tb-btn" disabled={pending} onClick={async () => {
+          if (await confirm('Discard the remaining stages draft?')) edit(['']);
+        }}>Discard draft</button></p> : steps.map((text, i) => <div className="chain-step" key={i}>
+        <label>Stage {i + 1}<textarea aria-label={`Stage ${i + 1}`} ref={i === 0 ? first : null} value={text} rows={2} maxLength={4000}
           disabled={pending} placeholder="What should this worker do and verify?"
           onChange={e => edit(steps.map((step, j) => i === j ? e.target.value : step))} /></label>
         {steps.length > 1 && <button className="icon-action" aria-label={`Remove stage ${i + 1}`} disabled={pending}
           onClick={() => edit(steps.filter((_, j) => i !== j))}><X size={14} /></button>}
       </div>)}
-      {stale && <p className="chain-warning">The chat or model changed. Check the destination above.{' '}
+      {stale && !retired && <p className="chain-warning">The chat or model changed. Check the destination above.{' '}
         <button key={'bind-' + scope} className="tb-btn" data-action="bind-chain" disabled={disabled}
           onClick={() => setBound(scope)}>Use this chat</button></p>}
       <div className="chain-actions">
-        <button className="tb-btn" data-action="add-stage" disabled={pending || steps.length >= 32}
+        <button className="tb-btn" data-action="add-stage" disabled={retired || pending || steps.length >= 32}
           onClick={() => edit([...steps, ''])}><Plus size={14} /> Add stage</button>
-        <button key={'review-' + scope} className="tb-btn active" data-action="review-chain"
+        <button key={'review-' + scope + (origin?.source || '')} className="tb-btn active" data-action="review-chain"
           disabled={disabled || stale || steps.some(text => !text.trim())} onClick={() => reviewChain(false)}>Review chain</button>
       </div>
     </div>
     <p>Nothing starts until you approve the chain in Suite. Keep this window open for edits and commands. Closing a tab does not stop a worker.</p>
-  </section>;
+  </section></>;
 }
 
 function Controls({ run }) {
@@ -131,7 +182,7 @@ function Controls({ run }) {
   </div>;
 }
 
-function Report({ run }) {
+function Report({ run, children }) {
   const { openGitReview } = useStudio();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -148,6 +199,7 @@ function Report({ run }) {
     {activeWorker(run) && <><p>{stageLabel(run)}{run.phase && ` · ${run.phase}`}</p>
       <Controls key={run.revision} run={run} /></>}
     {run.detail && <p className="chain-warning worker-text">{run.detail}</p>}
+    {children}
     <WorkerChecklist key={`stage-${run.results.length}`} run={run} index={run.results.length} />
     <ol className="chain-stages">{run.labels.map((label, i) => <li key={i} aria-current={activeWorker(run) && i === run.results.length ? 'step' : undefined}>
       {run.results[i] ? <details><summary><Check size={13} /> {label}</summary><div className="worker-text">{run.results[i]}</div></details> : label}
@@ -178,8 +230,7 @@ export default function Workers() {
               {runs.map(item => <option value={item.id} key={item.id}>{statuses[item.status]} · {item.labels[0]} · {item.id.slice(0, 8)}</option>)}
             </select></label>}
           {!workers.error && workerId && !run && <p>This report is no longer in the project’s recent history.</p>}
-          {run && <Report key={run.id} run={run} />}
-          <Launch busy={activeWorker(runs[0])} error={workers.error} />
+          <ChainPanel run={run} busy={activeWorker(runs[0])} error={workers.error} />
         </>}
     </div>
   </div>;

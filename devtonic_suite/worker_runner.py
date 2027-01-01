@@ -46,7 +46,9 @@ _REPORT_BUDGET = ('Reads, listings and searches have a separate stage budget fro
                   'and model_rounds_remaining. Reserve time for edits and final checks. '
                   'Use list_files at the root before Git; skip Git probes when git_directory is false. '
                   'Use search_files for lookups instead of shell probes that can exit nonzero. '
-                  'Never bypass a privacy filter. Nonzero commands and withheld reads block completion.')
+                  'An optional_input miss or a redacted preview is not a failed check. Never bypass a refusal. '
+                  'Use other approved evidence. If required evidence is missing, report STATUS: BLOCKED. '
+                  'Nonzero exits, failed edits and declined permissions block completion.')
 
 
 def stage_result(answer, plan):
@@ -133,7 +135,7 @@ def _stage(store, run, row, prompt, config, approve, ws):
             result = ws.receive()
             plan = ws.plan
             phase = plan.phase or (plan.activity[-1] if plan.activity else 'Working…')
-            status = store.progress(run, phase, [p for p in plan.edits if len(p) <= 256])
+            status = store.progress(run, phase, [p for p in plan.edits if len(p) <= 256], warnings=plan.warnings)
             if status == 'stopping':
                 raise ProjectError('Stop requested.')
             # TurnPlan replaces rows only after a successful todo_list write.

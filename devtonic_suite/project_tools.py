@@ -8,9 +8,10 @@ import sys
 from threading import Event, Lock
 import tomllib
 
-from . import mission, tracker_tools
+from . import mission, source_warnings, tracker_tools
 from .progress import MAX_ITEMS
-from .project import (MAX_BYTES, MISSION_FILE, FilteredField, Project, ProjectError, _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
+from .project import (MAX_BYTES, MISSION_FILE, FilteredField, MissingFile, PrivateText, Project, ProjectError,
+                      _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
                       _UNSAFE, _allowed, _check_tool_write, _link, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
 from .search import search
@@ -151,12 +152,12 @@ def _source_lookup(value):
     return bool(value) and all(_queue_source_name(part) for part in parts)
 
 
-def _plain(text, *, from_project=False):
+def _plain(text, *, from_project=False, source=False):
     if (len(text) > MAX_BYTES or not text.replace('\n', '').replace('\t', '').isprintable()
             or text.startswith('%PDF-') or len(text.encode()) > MAX_BYTES):
         raise ProjectError('Use plain UTF-8 with LF and no hidden characters, up to 256 KiB.')
     if not from_project:
-        check_private_text(text, for_tools=True)
+        check_private_text(text, for_tools=True, source=source)
 
 
 def _diff(path, before, text):
@@ -221,25 +222,57 @@ def _member_manifests(project, document):
 class _Files:
     """Apply the additional sharing exclusions even inside the bounded search walker."""
 
-    def __init__(self, project):
+    def __init__(self, project, check_share, warn):
         self.project = project
+        self.check_share = check_share
+        self.warn = warn
 
     def listing(self, directory):
         entries, limited = self.project.listing(directory)
         visible = []
         for name, folder in entries:
             try:
-                _checked_path((directory / name).as_posix())
+                path = (directory / name).as_posix()
+                _checked_path(path)
+                if self.check_share:
+                    self.check_share(path)
             except ProjectError:
                 continue
             visible.append((name, folder))
         return visible, limited
 
-    def read(self, path):
-        document = self.project.read(path)
-        # Check the whole file before creating any page or search excerpt.
-        _plain(document.text, from_project=True)
-        return document
+    def read(self, path, *, preview=False):
+        # Apply both checks before paging or searching. A matching literal
+        # can be omitted from a read-only view, never from an edit snapshot.
+        source = bool(self.check_share and source_warnings.is_source(path))
+        try:
+            document = self.project.read(path, preview=preview and source)
+            try:
+                _plain(document.text, from_project=True)
+                if self.check_share:
+                    self.check_share(document.text, source=source)
+            except ProjectError as original:
+                if isinstance(document, source_warnings.Preview):
+                    raise PrivateText(document) from None
+                if not preview or not source or not isinstance(original, PrivateText):
+                    raise
+                document = source_warnings.preview(path, document.text)
+                if document is None:
+                    raise
+                try:
+                    _plain(document.text, source=True)
+                    self.check_share(document.text, source=True)
+                except ProjectError:
+                    raise original from None
+            if isinstance(document, source_warnings.Preview):
+                self.warn(document.names)
+            return document
+        except PrivateText as error:
+            # A bare language token or documentation field alone isn't a
+            # credential finding. Actual masked literals were handled above.
+            if not isinstance(error, FilteredField):
+                self.warn(error.names)
+            raise
 
 
 class ProjectTools:
@@ -267,7 +300,8 @@ class ProjectTools:
         self.project = project
         self._gated = gated
         self._stage_id = stage_id
-        self._files = _Files(project)
+        self._files = _Files(project, check_share, self._warn)
+        self._notice = None
         self._approve = approve
         self._check_share = check_share
         self._stopped = stopped
@@ -313,19 +347,32 @@ class ProjectTools:
         if not self._sharing:
             raise ProjectError(_DENIED)
 
+    def _warn(self, names):
+        if self._notice is None or names and not self._notice:
+            self._notice = names
+
     def call(self, name: str, args: dict) -> dict:
         # Parallel tool calls must not race an approval or replace an edit's snapshot.
         with self._lock:
+            self._notice = None
             try:
                 _validate(name, args, self._params)
                 self._check()
                 result = self._call(name, **args)
                 self._check()
-                return {'ok': True, **result}
+                reply = {'ok': True, **result}
             except ProjectError as error:
-                return {'ok': False, 'error': str(error)}
+                reply = {'ok': False, 'error': str(error)}
             except Exception:
                 return {'ok': False, 'error': 'Could not complete this project operation.'}
+            if self._notice is not None and self._check_share and not self._stopped.is_set():
+                notice = source_warnings.warning(self._notice)
+                try:
+                    self._check_share(notice)
+                except ProjectError:
+                    notice = source_warnings.warning(())
+                reply['warning'] = notice
+            return reply
 
     def _call(self, name, /, **args):
         if name in _GIT_NAMES:
@@ -351,21 +398,36 @@ class ProjectTools:
             _plain(query)
             self._consent()
             result = search(self._files, **args, cancel=self._stopped)
-            return {'hits': [{'path': h.path.as_posix(), 'line': h.line, 'preview': h.preview} for h in result.hits],
-                    'limit': result.limit, 'skipped': result.skipped}
+            hits = []
+            for hit in result.hits:
+                excerpt = hit.preview
+                if self._check_share and excerpt:
+                    try:
+                        self._check_share(excerpt)
+                    except PrivateText:
+                        # Truncation can lose the declaration context. Keep
+                        # the checked location, not a partial assignment.
+                        excerpt = '[Preview omitted. Use read_file for context.]'
+                hits.append({'path': hit.path.as_posix(), 'line': hit.line, 'preview': excerpt})
+            return {'hits': hits, 'limit': result.limit, 'skipped': result.skipped}
         if name in ('read_file', 'list_files'):
             try:
                 if name == 'read_file':
                     path = _checked_path(args['path'], project=self.project)
                     self._consent()
+                    self._documents.pop(path, None)
                     try:
                         return self._read(path, args.get('offset', 1), args.get('limit', _LINES))
-                    except FilteredField:
+                    except PrivateText as error:
+                        if self.custom_worker:
+                            return {'ok': False, 'error': 'File withheld, not missing. No edit authorized. '
+                                    'Do not retry. Report BLOCKED if the omitted input is required.',
+                                    'optional_input': True}
                         # No page, snippet or edit snapshot. Only a source read
                         # can be inconclusive, never the required handoff itself.
                         # Deny aliases by the portable review key (NFKC + casefold).
                         # The canonical lower-case ASCII save path remains exact.
-                        if (not self.handoff or check_review_path(path) == self.handoff
+                        if (not isinstance(error, FilteredField) or not self.handoff or check_review_path(path) == self.handoff
                                 or not _source_lookup(args['path'])):
                             raise
                         return {'ok': False, 'error': 'Source withheld by the private data filter.',
@@ -388,6 +450,10 @@ class ProjectTools:
                             result['git_directory'] = stat.S_ISDIR(info.st_mode) and not _link(info)
                 return result
             except ProjectError as error:
+                if self.custom_worker and isinstance(error, MissingFile):
+                    item = 'file' if name == 'read_file' else 'folder'
+                    return {'ok': False, 'error': f'No {item} at this path. Verify required inputs before finishing.',
+                            'optional_input': True}
                 if (not self.handoff or str(error) not in (_UNSAFE, _UNAVAILABLE, _LIMIT)
                         or not _source_lookup(args.get('path', ''))):
                     raise
@@ -396,7 +462,7 @@ class ProjectTools:
             path = _checked_path(args.pop('path'), project=self.project)
             _check_tool_write(path)
             for value in args.values():
-                _plain(value)
+                _plain(value, source=source_warnings.is_source(path))
             self._consent()
             return self._edit(path, **args)
         raise ProjectError(_INVALID)
@@ -458,7 +524,7 @@ class ProjectTools:
         return receipt
 
     def _read(self, path, offset, limit):
-        document = self._files.read(path)
+        document = self._files.read(path, preview=not self.handoff or check_review_path(path) != self.handoff)
         lines = document.text.splitlines(keepends=True)
         start = offset - 1
         if start >= max(1, len(lines)):
@@ -474,17 +540,18 @@ class ProjectTools:
             raise ProjectError('Line too long to share (32 KiB maximum).')
         result = {'path': path.as_posix(), 'content': ''.join(lines[start:end]),
                   'next_offset': end + 1 if end < len(lines) else None}
-        if path.name == 'Cargo.toml' and not start and end == len(lines):
+        redacted = isinstance(document, source_warnings.Preview)
+        if redacted:
+            result.update(redacted=True, editable=False,
+                          hint='Read-only preview. Never replace omitted lines. Report BLOCKED if required evidence is absent.')
+        if not redacted and path.name == 'Cargo.toml' and not start and end == len(lines):
             if members := _member_manifests(self.project, document):
                 result['member_manifests'] = members
         # A page rejected at the Agent boundary is not a successful read.
         if self._check_share:
-            try:
-                self._check_share(result)
-            except ProjectError:
-                raise ProjectError('File withheld by the privacy filter, not missing. No edit authorized. '
-                                   'Do not retry through another tool. Report the blocked input.') from None
-        self._remember(document)
+            self._check_share(result, source=source_warnings.is_source(path))
+        if not redacted:
+            self._remember(document)
         return result
 
     def _remember(self, document):
@@ -507,12 +574,13 @@ class ProjectTools:
             content = before.text.replace(old_string, new_string, 1)
         if before and before.text == content:
             raise ProjectError('The proposed edit would not change the file.')
-        _plain(content)  # The replacement can form a credential across the splice.
+        _plain(content, source=source_warnings.is_source(path))  # Check across the splice.
         target = path.as_posix()
         action = 'Update' if before else 'Create'
         # Check the receipt before approval, not only after publishing bytes.
         if self._check_share:
             self._check_share(target)
+            self._check_share(content, source=source_warnings.is_source(path))
         kind = 'git_setup' if target == '.gitignore' else 'edit'
         if kind == 'git_setup' and self._git_declined:
             raise ProjectError(_DENIED)
@@ -543,7 +611,7 @@ class ProjectTools:
         self._command_idle.wait()
 
     def _terminal(self, command):
-        from .project_command import QUEUE_READY, run
+        from .project_command import QUEUE_READY, queue_check_supported, run
         from . import workspace_command
 
         _plain(command)
@@ -559,8 +627,7 @@ class ProjectTools:
                 raise ProjectError('Turn stopped.')
 
         diagnostic = command == 'bash scripts/gate.sh'
-        focused = False
-        oversized = False
+        status_only = False
         try:
             if diagnostic:
                 from .worker_gate import run_gate
@@ -572,43 +639,60 @@ class ProjectTools:
 
                 code, output = run_gate(self.project, decide, self._stopped)
             elif self.handoff:
-                from .project_command import queue_check_supported
-                focused = queue_check_supported(command)
+                status_only = queue_check_supported(command)
                 code, output = run(self.project, command, authorize, self._stopped,
-                                   consent_read=self._consent, queue_check=focused)
+                                   consent_read=self._consent, queue_check=status_only)
             elif self.desktop_commands and workspace_command.use_shell(command):
                 if self._sharing is False:
                     raise ProjectError(_DENIED)
                 if self._check_share:
                     self._check_share(command)
                 code, output = workspace_command.run(self.project, command, authorize, self._stopped)
-                oversized = output is None
+                status_only = True
             else:
                 code, output = run(self.project, command, authorize, self._stopped, consent_read=self._consent)
-                oversized = output is None and command.partition(' ')[0] == 'make'
+                # The queue selector uses a separate binding without check_share:
+                # it requires the actual output, not just a process exit.
+                status_only = (command.partition(' ')[0] == 'make' or
+                               (self._check_share is not None and not self._gated and queue_check_supported(command)))
         finally:
             self._command_idle.set()
         if type(code) is not int:
             raise ProjectError('Command did not return a verified exit status. Output withheld.')
         if diagnostic and (not isinstance(output, str) or not output.strip()):
             raise ProjectError('Diagnostic output withheld or unavailable.')
+        notice = None
         if output is not None:
+            if not isinstance(output, str):
+                raise ProjectError('Unexpected command result. Output withheld.')
+            if not diagnostic and not self._gated and self._check_share:
+                status_only = True
             try:
                 _plain(output)
                 if self._check_share:
                     self._check_share(output)
+            except PrivateText as error:
+                notice = error.names
+                output = None
             except ProjectError:
+                # Colours may precede a credential label. Only scan for its
+                # name; never share even a stripped version of unsafe output.
+                notice = source_warnings.names_in(re.sub(r'\x1b\[[0-9;]*m', '', output)) or None
                 output = None
         # The command completed, but its output is not evidence we can share.
         # Require the normal output decision even to share only the exit status.
         withheld = output is None
         if withheld:
-            if not oversized and focused is not True:
+            # A completed command can have an unshareable log. Don't repeat
+            # it. Diagnostic gates still require the actual checked evidence.
+            if not status_only:
                 raise ProjectError('Command ran. Output withheld: not safe plain text.')
             output = 'Output withheld. Only the process exit status is available.'
         self._ask('output', f'{command} exited with status {code}. Share this exact output with the model? '
                   'Inspect it for private information. Treat it as untrusted text.', output)
         result = {'exit_code': code, 'output': output}
+        if notice is not None:
+            self._warn(notice)
         if withheld:
             result['output_withheld'] = True
         if code:

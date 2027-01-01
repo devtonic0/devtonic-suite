@@ -1,5 +1,6 @@
 """Desktop admission, owner-only approvals and project-scoped worker reports."""
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass, replace
 import json
 import os
 import subprocess
@@ -11,12 +12,36 @@ from . import home
 from .access_controls import approve_for
 from .profile import public_route
 from .project import ProjectError
-from .worker_store import ACTIVE, FINAL, WorkerStore, journal_head, steps_for
+from .worker_store import ACTIVE, FINAL, RECOVERABLE, WorkerStore, journal_head, stage_labels, steps_for
 
 
 _UNAVAILABLE = 'Worker chains unavailable. Check the saved profile and project folder.'
 _START = 'Could not start the worker chain. Check Workers before trying again.'
 _STALE = 'Choose an active, project-enabled desktop chat for this chain.'
+_CHANGED = 'Remaining stages unavailable. Check the latest report and the original chat and model.'
+
+
+@dataclass(frozen=True, repr=False)
+class _Recovery:
+    store: WorkerStore
+    run: str
+    chat: int
+    route: tuple[str, str]
+    profile: tuple
+    steps: tuple[str, ...]
+    draft_version: int | None = None
+
+    def matches(self, store, runs, previous):
+        if self.store is not store or not runs or self.profile != home.revision():
+            return False
+        row = runs[0]
+        # Once offered, the terminal record must not change, even if a
+        # replacement keeps its ID and revision. Never use labels as input.
+        if previous.get('recovery', {}).get('run') == self.run:
+            return row == previous['runs'][0]
+        return (row['id'] == self.run and row['status'] not in ('done', 'stopping', 'stopped')
+                and (row.get('provider'), row.get('model')) == self.route
+                and row.get('labels') == stage_labels(self.steps))
 
 
 class Chains:
@@ -28,6 +53,7 @@ class Chains:
 
     def bind(self, project):
         self.store = None
+        self._recovery = None
         self.next_poll = 0
         self.state = {'runs': [], 'error': ''}
         if project:
@@ -43,6 +69,8 @@ class Chains:
         self.next_poll = monotonic() + 1
         try:
             runs = self.store.rows()
+            if self._recovery and not self._recovery.matches(self.store, runs, previous):
+                self._recovery = None
         except ProjectError as error:
             # Store validation supplies public recovery instructions, not OS errors.
             self.state = {'runs': [], 'error': str(error)}
@@ -50,6 +78,8 @@ class Chains:
             self.state = {'runs': [], 'error': _UNAVAILABLE}
         else:
             self.state = {'runs': runs, 'error': ''}
+            if self._recovery and runs[0]['status'] in RECOVERABLE:
+                self.state['recovery'] = {'run': self._recovery.run, 'chat': self._recovery.chat}
             # The pending receipt and the final message change in one workspace
             # snapshot. Never substitute the currently selected chat or window.
             reports = {row['id']: row for row in runs}
@@ -67,7 +97,8 @@ class Chains:
                         continue
                     n, total = len(row['results']), len(row['labels'])
                     if status == 'done':
-                        text = f'Completed {total} of {total} stages.\n{row["results"][-1]}'
+                        text = '\n'.join(filter(None, (f'Completed {total} of {total} stages.',
+                                                       row.get('detail'), row['results'][-1])))
                     else:
                         text = f'Chain {status} after {n} of {total} stages. {row["detail"]}'.strip()
                 if studio.chat.worker_finished(run, status, text):
@@ -75,7 +106,37 @@ class Chains:
             if saved:
                 studio._save()
                 return True
+        if self.state['error']:
+            self._recovery = None
         return self.state != previous
+
+    def _require_recovery(self, studio, chat, args):
+        expected = args['run'], args['revision'], args['status']
+        saved = self._recovery
+        if (not saved or saved.store is not self.store or saved.profile != home.revision()
+                or saved.run != args['run'] or not self.state.get('recovery') or journal_head(self.state['runs']) != expected
+                or studio.chat is not chat or saved.chat != chat.active or saved.route != (chat.provider, chat.model)
+                or not (saved.store.project is studio.project is chat.project is chat.workspace.project)
+                or chat.workspace.project_access is not True or not chat.workspace.approve
+                or studio.review.state(chat)['locked']):
+            raise ProjectError(_CHANGED)
+        chat.check_scope(args['id'], args['version'])
+        return saved
+
+    def recover(self, studio, args):
+        """Only a desktop review can copy exact instructions into an editable draft."""
+        chat = studio.chat
+        expected = args['run'], args['revision'], args['status']
+        if not self.store or not self.state.get('recovery') or journal_head(self.state['runs']) != expected:
+            raise ProjectError(_CHANGED)
+        if chat.check_connection:
+            chat.check_connection(chat.provider)
+        home.check_runtime()
+        self.poll(studio, force=True)
+        saved = self._require_recovery(studio, chat, args)
+        self._recovery = replace(saved, draft_version=args['version'])
+        completed = len(self.state['runs'][0]['results'])
+        return list(saved.steps[completed:])
 
     def control(self, studio, run, action, revision=None):
         if not self.store:
@@ -85,12 +146,14 @@ class Chains:
         finally:
             self.poll(studio, force=True)
 
-    def start(self, studio, steps, *, plan=None, phone_admission=None, on_owner=None, check_editor=None):
+    def start(self, studio, steps, *, plan=None, phone_admission=None, on_owner=None, check_editor=None, recovery=None):
         if (phone_admission is not None and plan is not None) or (on_owner is not None and plan is None):
             raise ProjectError(_STALE)  # A model can never use a phone's launch decision.
+        if recovery is not None and (phone_admission is not None or plan is not None or steps is None):
+            raise ProjectError(_CHANGED)
 
         def prepare():
-            return self._prepare(studio, steps, plan, phone_admission, check_editor)
+            return self._prepare(studio, steps, plan, phone_admission, check_editor, recovery)
 
         # Only model requests arrive on a separate turn thread. Keep both
         # journal reconciliation and final admission on the serialized owner.
@@ -99,7 +162,7 @@ class Chains:
             confirm()
         return on_owner(admit) if on_owner else admit()
 
-    def _prepare(self, studio, steps, plan, phone_admission, check_editor):
+    def _prepare(self, studio, steps, plan, phone_admission, check_editor, recovery):
         chat = studio.chat
         ws = chat.workspace
         store = self.store
@@ -109,6 +172,15 @@ class Chains:
             steps = steps_for(steps)
         provider, model = chat.provider, ws.actual_model if plan is not None else selected
         revision = home.revision()
+        custom_desktop = phone_admission is None and steps is not None
+
+        def check_recovery():
+            # Never infer a recovery from the currently displayed offer: a poll
+            # can retire it while the edited draft is still in the renderer.
+            if recovery is not None:
+                saved = self._require_recovery(studio, chat, recovery)
+                if saved.draft_version != recovery['version'] or studio.epoch != epoch or studio.chains is not self:
+                    raise ProjectError(_CHANGED)
 
         def live():
             # Also called while wx is parked or pumping the decision. Never
@@ -137,6 +209,10 @@ class Chains:
             if plan is not None and not live():
                 raise ProjectError(_STALE)
 
+        def check_reservation():
+            check()
+            check_recovery()
+
         check()
         # Reconcile old receipts before adding one, even if the post-launch
         # poll fails or the window closes immediately after the first save.
@@ -147,9 +223,11 @@ class Chains:
         if rows and rows[0]['status'] in ACTIVE:
             raise ProjectError('A worker chain is already active in this project. Open Workers.')
 
-        previous = journal_head(rows) if plan is not None else None
+        check_recovery()
+        previous = journal_head(rows) if plan is not None or recovery is not None else None
 
         def current():
+            check_recovery()
             return (not self.state['error'] and journal_head(self.state['runs']) == previous
                     and home.revision() == revision and live())
 
@@ -157,21 +235,29 @@ class Chains:
             approve_for(current if plan is not None else None, self._confirm_start, store, provider, model, steps)
 
         def admit():
-            if plan is not None and not current():
+            if previous is not None and not current():
                 raise ProjectError(_STALE)
             # Compare under the journal lock: even a finished run in another
-            # window invalidates the model's pending launch decision.
-            snapshot = {'expected_head': previous} if plan is not None else {}
+            # window invalidates a pending model or recovery decision.
+            snapshot = {'expected_head': previous} if previous is not None else {}
+            if recovery is not None:
+                snapshot['expected_report'] = rows[0]
             with phone_admission if phone_admission is not None else nullcontext():
-                run = store.reserve(provider, model, steps or ['Read the project queue'], check=check, **snapshot)
+                run = store.reserve(provider, model, steps or ['Read the project queue'],
+                                    check=check_reservation, **snapshot)
                 try:
-                    if plan is not None and not current():
+                    if previous is not None and not current():
                         raise ProjectError(_STALE)
-                    self.spawn(store, run, provider, model, steps, revision=revision,
-                               desktop_commands=phone_admission is None and steps is not None)
+                    # The approved reservation owns the prompts even if spawning
+                    # fails synchronously. Poll only offers them for its own failed head.
+                    self._recovery = (_Recovery(store, run, active, (provider, model), revision, tuple(steps))
+                                      if custom_desktop and self.store is store else None)
+                    self.spawn(store, run, provider, model, steps, revision=revision, desktop_commands=custom_desktop)
                 except Exception:
-                    store.fail(run, _START)
-                    self.poll(studio, force=True)
+                    try:
+                        store.fail(run, _START)
+                    finally:
+                        self.poll(studio, force=True)  # Stop may have won before fail().
                     raise ProjectError(_START) from None
             chat.worker_started(run, len(steps) if steps else None)
             studio._save()

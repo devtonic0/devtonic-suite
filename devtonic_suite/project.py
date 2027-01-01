@@ -12,6 +12,8 @@ import sys
 from threading import Event, Lock
 import unicodedata
 
+from . import source_warnings
+
 
 MAX_ENTRIES = 500
 MAX_BYTES = 256 * 1024
@@ -58,7 +60,18 @@ class ProjectError(ValueError):
     """Only fixed, user-facing messages cross the file boundary."""
 
 
-class FilteredField(ProjectError):
+class MissingFile(ProjectError):
+    """A child component is absent beneath a verified project directory."""
+
+
+class PrivateText(ProjectError):
+    def __init__(self, text, message='This looks like private data. Use a separate secure editor.'):
+        super().__init__(message)
+        # A rejected preview carries only the validated names of omitted literals.
+        self.names = text.names if isinstance(text, source_warnings.Preview) else source_warnings.names_in(text)
+
+
+class FilteredField(PrivateText):
     """Text withheld by a bare field match, without a stronger match."""
 
 
@@ -121,23 +134,25 @@ def _bare_field(field):
     return word in ('const', 'let', 'mut', 'pub', 'var') or rust_path and word in ('return', 'use')
 
 
-def check_private_text(text, *, for_tools=False):
+def check_private_text(text, *, for_tools=False, source=False):
+    if source:
+        text = source_warnings.references(text)
     # Check escaped assignments and compatibility characters without changing the sent/saved text.
     decoded = _ESCAPED.sub(lambda m: chr(int(m[0][2:], 16)), text)
     normalized = unicodedata.normalize('NFKC', decoded)
     forms = (text,) if normalized == text else (text, normalized)
     # Check every form for stronger matches before classifying a bare field.
-    private = 'This looks like private data. Use a separate secure editor.'
     bare = False
     for form in forms:
-        if _CREDENTIAL.search(form) or for_tools and _PACKAGE_TOKEN.search(form):
-            raise ProjectError(private)
+        if (_CREDENTIAL.search(form) or for_tools and _PACKAGE_TOKEN.search(form)
+                or source and source_warnings.has_literal(form)):
+            raise PrivateText(form)
         for field in _FIELD.finditer(form):
             if not _bare_field(field):
-                raise ProjectError(private)
+                raise PrivateText(form)
             bare = True
     if bare:
-        raise FilteredField(private)
+        raise FilteredField(normalized)
 
 
 def _allowed(name):
@@ -270,7 +285,7 @@ class Document:
     version: tuple
 
 
-def _decode(raw, *, for_tools=False):
+def _decode(raw, *, for_tools=False, source=False):
     if len(raw) > MAX_BYTES:
         raise ProjectError(_LIMIT)
     encoding = 'utf-8-sig' if raw.startswith(codecs.BOM_UTF8) else 'utf-8'
@@ -280,7 +295,7 @@ def _decode(raw, *, for_tools=False):
         raise ProjectError('Open UTF-8 text only. This file is binary or uses another encoding.') from None
     if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', text) or text.startswith('%PDF-'):
         raise ProjectError('Binary files are not supported.')
-    check_private_text(text, for_tools=for_tools)
+    check_private_text(text, for_tools=for_tools, source=source)
     endings = set(re.findall(r'\r\n?|\n', text))
     if len(endings) > 1:
         raise ProjectError('Mixed line endings are not supported.')
@@ -400,17 +415,28 @@ class Project:
             path = Path(self.root.anchor)
             for name in (*self.root.parts[1:], *relative.parts):
                 path /= name
+                try:
+                    if os.name == 'posix':
+                        new = os.open(name if fd is not None else path,
+                                      os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    else:
+                        info = path.lstat()
+                except FileNotFoundError:
+                    # Never classify the root, its ancestors or an error after
+                    # opening as absent. Confirm no entry, even a dangling link.
+                    if path.parent.is_relative_to(self.root):
+                        try:
+                            _Folder(path.parent, fd).stat(name)
+                        except FileNotFoundError:
+                            raise MissingFile(_UNAVAILABLE) from None
+                    raise
                 if os.name == 'posix':
-                    new = os.open(name if fd is not None else path,
-                                  os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                     if fd is not None:
                         os.close(fd)
                     fd = new
                     info = os.fstat(fd)
-                else:
-                    info = path.lstat()
-                    if _link(info) or not stat.S_ISDIR(info.st_mode):
-                        raise ProjectError(_UNSAFE)
+                elif _link(info) or not stat.S_ISDIR(info.st_mode):
+                    raise ProjectError(_UNSAFE)
                 if path == self.root and _identity(info) != self.identity:
                     raise ProjectError('Project changed on disk. Choose the project again.')
                 if path.is_relative_to(self.root) and not _safe(info, self.identity[0]):
@@ -495,11 +521,11 @@ class Project:
             return path
         return _relative(name)
 
-    def read(self, name, *, missing_ok=False):
+    def read(self, name, *, missing_ok=False, preview=False):
         path = self.relative(name)
-        if not path.name:
+        if not path.name or self._in_profile(self.root / path):
             raise ProjectError(_UNSAFE)
-        return self._read_document(path, missing_ok)
+        return self._read_document(path, missing_ok, preview=preview and self._for_tools)
 
     def read_mission(self, *, legacy=False):
         # Only this fixed project document can bypass _relative. Never expose
@@ -515,14 +541,14 @@ class Project:
                     return None
         return self._read_document(path, True)
 
-    def _read_document(self, path, missing_ok):
+    def _read_document(self, path, missing_ok, *, preview=False):
         with self._folder(path.parent) as folder:
             try:
                 original = folder.stat(path.name)
             except FileNotFoundError:
                 if missing_ok:
                     return None
-                raise
+                raise MissingFile(_UNAVAILABLE) from None
             if not _safe(original, self.identity[0]) or not stat.S_ISREG(original.st_mode):
                 raise ProjectError(_UNSAFE)
             if original.st_size > MAX_BYTES:
@@ -542,7 +568,23 @@ class Project:
                 if (_version(os.fstat(file.fileno())) != _version(info)
                         or _version(folder.stat(path.name)) != version):
                     raise ProjectError('File changed during read. Try opening it again.')
-        return Document(path, *_decode(raw, for_tools=self._for_tools), version)
+        source = self._for_tools and source_warnings.is_source(path)
+        try:
+            return Document(path, *_decode(raw, for_tools=self._for_tools, source=source), version)
+        except PrivateText as finding:
+            # Only explicit source previews. Recheck the entire replacement,
+            # with no second filesystem read and no Document/save authority.
+            if not preview:
+                raise
+            item = source_warnings.preview(path, raw.decode('utf-8-sig').replace('\r\n', '\n'))
+            if item is None:
+                raise
+            try:
+                _decode(item.text.encode(), for_tools=True, source=True)
+            except ProjectError:
+                # A bare field left after masking cannot downgrade the original finding.
+                raise finding from None
+            return item
 
     def _unchanged(self, document):
         try:
@@ -590,7 +632,8 @@ class Project:
             raw = text.replace('\n', document.newline).encode(document.encoding)
         except UnicodeEncodeError:
             raise ProjectError('Cannot save this edit as UTF-8.') from None
-        if _decode(raw, for_tools=self._for_tools)[0] != text:
+        source = self._for_tools and source_warnings.is_source(document.path)
+        if _decode(raw, for_tools=self._for_tools, source=source)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
         self._unchanged(document)
         if text == document.text:
@@ -654,7 +697,8 @@ class Project:
         if self._in_profile(self.root / path):
             raise ProjectError(_UNSAFE)
         raw = text.encode('utf-8')
-        if _decode(raw, for_tools=self._for_tools)[0] != text:
+        source = self._for_tools and source_warnings.is_source(path)
+        if _decode(raw, for_tools=self._for_tools, source=source)[0] != text:
             raise ProjectError('Cannot preserve the text encoding.')
         # Two different filenames can represent the same project backlog. Use
         # the same directory lease as replacements, not just a no-clobber link.

@@ -70,12 +70,31 @@ class AssistedTurnTests(unittest.TestCase):
         self.session._run('Read the code')
         self.assertEqual(self.agent.valid_tool_names, {'read_file', 'edit_file', 'terminal'})
         self.assertIn('approval', self.agent.ephemeral_system_prompt)
+        self.assertIn('credential warning', self.agent.ephemeral_system_prompt)
         self.assertNotIn('cannot run commands', self.agent.ephemeral_system_prompt)
         result = self.run_calls(call('read_file', '{"path":"app.py"}'))
         self.assertEqual(result, [('one', {'text': 'public'})])
         self.executor.call.assert_called_once_with('read_file', {'path': 'app.py'})
         self.assertNotIn('app.py', repr(self.plan.activity))
         self.assertTrue(self.plan.activity)
+
+    def test_credential_guidance_only_in_foreground_project_turns(self):
+        guidance = ('If a credential warning appears, warn by field name only: revoke it if genuine, create a new '
+                    'credential and keep it in .env.')
+        for scope, foreground in (({}, True), (dict(custom_worker=True), False), (dict(gated=True), False),
+                                  (dict(desktop_commands=True), True), (None, False)):
+            with self.subTest(scope=scope):
+                plan = TurnPlan()
+                if scope is not None:
+                    plan.bind(Mock(), Mock(), Event(), **scope)
+                self.session.configure({**DEFAULTS, 'instructions': ''}, plan)
+                self.session._run('hello')
+                self.assertEqual('read_file' in self.agent.valid_tool_names, scope is not None)
+                prompt = self.agent.ephemeral_system_prompt
+                if foreground:
+                    self.assertIn(guidance, prompt)
+                else:
+                    self.assertNotRegex(prompt, 'credential warning|warn by field name|revoke it|create a new credential')
 
     def test_compaction_must_not_replace_the_suite_surface_with_the_empty_cli_registry(self):
         def compact():
@@ -182,6 +201,7 @@ class AssistedTurnTests(unittest.TestCase):
                 plan.bind(Project(root), approve, Event(), gated=True, stage_id=stage)
                 self.session.configure({**DEFAULTS, 'instructions': '', 'agent.max_turns': 7}, plan)
                 self.session._run('Worker assignment')
+                self.assertNotIn('credential warning', self.agent.ephemeral_system_prompt)
                 self.assertEqual(self.agent.max_iterations, 7)
                 (_, first), (_, over) = self.run_calls(call('list_files'), call('list_files', ident='over'),
                                                        api_call_count=6)

@@ -21,10 +21,14 @@ _LITERAL = re.compile(rf'''{_START}({_NAME})(?:[ \t]*:[ \t]*&?(?:str|string))?[ 
 _KEY = r'[a-z][a-z_]{0,31}_key'
 _SYMBOL = r'[A-Za-z_]\w{0,63}'
 _FILL = r'\[[0-9]{1,3}(?:u8)?;[ \t]*[0-9]{1,3}\]'
-_CALL = (rf'{_SYMBOL}(?:(?:\.|::){_SYMBOL}){{0,6}}\([ \t]*(?:&(?:{_SYMBOL}|{_FILL}))?[ \t]*\)'
+_CALL = (rf'{_SYMBOL}(?:(?:\.|::){_SYMBOL}){{0,6}}\([ \t]*(?:&?{_SYMBOL}|&{_FILL})?[ \t]*\)'
          r'(?:\.unwrap\(\)|\?)?')
-_BINDING = re.compile(rf'((?:^|[;{{}}])[ \t]*let[ \t]+(?:mut[ \t]+)?{_KEY})'
-                      rf'[ \t]*=[ \t]*(?=(?:{_CALL}|{_FILL})[ \t]*;)', re.ASCII | re.M)
+# Blood declarations can end at a newline instead of a semicolon. Match
+# only a complete call or array expression, never a string or a fallback.
+_BINDING = re.compile(rf'((?:^|[;{{}}])[ \t]*let[ \t]+(?:mut[ \t]+)?(?:{_KEY}|token|secret))'
+                      rf'[ \t]*=[ \t]*(?=(?:{_CALL}|{_FILL})[ \t]*(?:;|\r?$))', re.ASCII | re.M)
+_ASSERT = re.compile(rf'^([ \t]*assert[ \t]+(?:{_KEY}|token|secret))[ \t]*==[ \t]*'
+                     rf'(?={_SYMBOL}[ \t]*;?[ \t]*\r?$)', re.ASCII | re.M)
 _TYPE = re.compile(rf'^([ \t]*(?:pub[ \t]+)?{_KEY}):[ \t]*(?=&?(?:SigningKey|VerifyingKey|PublicKey|'
                    r'SecretKey|Keypair|Pubkey),[ \t]*\r?$)', re.ASCII | re.M)
 _ENV_NAME = r'[A-Z][A-Z_0-9]{1,63}'
@@ -54,7 +58,7 @@ def has_literal(text):
 
 
 def references(text):
-    for declaration in (_BINDING, _TYPE, _ENV_READ, _RUST_ENV_READ):
+    for declaration in (_BINDING, _ASSERT, _TYPE, _ENV_READ, _RUST_ENV_READ):
         text = declaration.sub(r'\1 ', text)
     return text
 

@@ -219,15 +219,19 @@ class TurnPlan:
         self.tool_failed = True
         self.checks.explain = None
         if self.stage_budgets and data is not None and not self._permanent:
-            hint = self.checks.record(name, args, data, entry, self.project_tools.project, _check_share)
+            hint = self.checks.record(name, args, data, entry, self.project_tools.project, _check_share,
+                                      desktop=self.project_tools.desktop_commands is True)
             if hint:
                 data['worker_guidance'] = hint
                 return
         if entry not in self._permanent.splitlines():
             self._permanent = (self._permanent + '\n' + entry).lstrip()[:1400]
         if self.stage_budgets and data is not None:
-            data['worker_guidance'] = ('This action blocks completion. Do not retry it or bypass a refusal. '
-                                       'Report STATUS: BLOCKED with the cause, saved work and next safe action.')
+            if name == 'terminal' and type(data.get('exit_code')) is int:
+                reason = 'The command ran but failed. This is not a permission denial. Do not replay side effects.'
+            else:
+                reason = 'This action blocks completion. Do not retry it or bypass a refusal.'
+            data['worker_guidance'] = reason + ' Report STATUS: BLOCKED with the cause, saved work and next safe action.'
 
     def _claim_id(self, call_id):
         # A rejected request still has a result in Agent history. Never evict

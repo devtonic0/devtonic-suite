@@ -130,7 +130,7 @@ class WorkerTaskTests(unittest.TestCase):
         self.assertIn('First handoff', self.prompts[1][0])
         self.assertNotIn('Inspect the fixture', self.prompts[1][0])
 
-    def test_warning_reaches_report_and_chat_without_replacing_a_full_handoff(self):
+    def test_worker_does_not_publish_notices_or_truncate_a_full_handoff(self):
         notice = source_warnings.warning(('EXAMPLE_API_KEY',))
         body = 'Reviewed. ' + 'x' * 3985 + ' END.'
 
@@ -144,17 +144,17 @@ class WorkerTaskTests(unittest.TestCase):
 
         row = self.run_stages(first, second)
         self.assertEqual(row['status'], 'done')
-        self.assertEqual(row['detail'], notice)
+        self.assertEqual(row['detail'], '')
         self.assertEqual(row['results'], [body, 'Verified.'])
         self.assertIn(body, self.prompts[1][0])
         self.assertNotIn(notice, self.prompts[1][0])
         self.desktop.chat = Mock(pending_workers=lambda: [row['id']])
         self.desktop._save = Mock()
         self.view()
-        self.assertIn(notice, self.desktop.chat.worker_finished.call_args.args[-1])
+        self.assertNotIn(notice, self.desktop.chat.worker_finished.call_args.args[-1])
         self.assertNotIn(notice, str(_workers(self.chains)))
 
-    def test_warning_reaches_later_failure_without_credit_or_duplicate_notices(self):
+    def test_worker_reports_only_the_actual_failure_not_incidental_notices(self):
         notice = source_warnings.warning(('EXAMPLE_API_KEY',))
 
         def first(plan):
@@ -167,8 +167,7 @@ class WorkerTaskTests(unittest.TestCase):
 
         row = self.run_stages(first, second)
         self.assertEqual((row['status'], row['results']), ('failed', ['Updated.']))
-        self.assertEqual(row['detail'].count(notice), 1)
-        self.assertIn('Missing evidence.', row['detail'])
+        self.assertEqual(row['detail'], 'Missing evidence.')
 
     def test_phone_follows_existing_run_without_replaying_the_previous_stage_or_a_gate_task(self):
         run = self.store.reserve('custom', 'demo', ['Release notes\nPrivate instructions', 'Check the build'])

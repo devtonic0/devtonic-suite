@@ -17,6 +17,7 @@ from . import workspace_store as files
 from .phone_actions import _text
 from .phone_link import _valid_action
 from .project import ProjectError
+from .worker_queue import MissingQueueSelector
 
 
 _LIMIT = 420_000
@@ -214,7 +215,11 @@ class WindowBus:
                 if (self.area._path / (target + '.out')).exists():
                     with self.area._access() as folder:
                         reply, _ = _message(folder, target + '.out', cipher)
-                    if not reply or reply.get('call') != call or not isinstance(reply.get('data'), dict):
+                    if not reply or reply.get('call') != call:
+                        raise ValueError(_BUSY)
+                    if name == 'workerQueue' and reply.get('data') == 'missing_queue':
+                        raise MissingQueueSelector()
+                    if not isinstance(reply.get('data'), dict):
                         raise ValueError(_BUSY)
                     return reply['data']
             raise ValueError(_BUSY)
@@ -256,6 +261,8 @@ class WindowBus:
                     with permit.admission(lambda: True):
                         pass
                     data = self.receive(permit, name, args)
+                except MissingQueueSelector:
+                    data = 'missing_queue' if name == 'workerQueue' else None
                 except Exception:
                     data = None  # Never forward local diagnostics or arbitrary exception text.
                 with permit.delivery(lambda: True) as folder:

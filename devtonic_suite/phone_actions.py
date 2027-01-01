@@ -11,6 +11,7 @@ from .phone_link import WORKER_CONTROLS, _valid_action
 from .profile import public_route
 from .project import ProjectError, check_private_text
 from .studio_insights import InsightsController
+from .worker_queue import MissingQueueSelector
 from .worker_store import ACTIVE
 
 
@@ -140,13 +141,18 @@ def _workers(chains, *, worker_titles=False):
     for row in chains.state['runs'][:12]:
         status = row['status']
         count, done = len(row['labels']), len(row['results'])
-        # Only committed results advance a stage. A gate can still be waiting
-        # after a complete checklist; a pause points at the next stage.
-        index = min(done, count - 1)
         worker = dict(id=row['id'], revision=row['revision'], status=status, done=done, count=count,
                       phase=_worker_phase(row), canStop=status in ACTIVE and status != 'stopping',
                       canPause=status == 'running' and done + 1 < count,
                       canResume=status in ('pausing', 'paused', 'gate'))
+        workers.append(worker)
+        if row.get('queueUnselected'):
+            # Older v1 clients reject the whole snapshot for a nonpositive count.
+            worker.update(count=1, queueUnselected=True)
+            continue
+        # Only committed results advance a stage. A gate can still be waiting
+        # after a complete checklist; a pause points at the next stage.
+        index = min(done, count - 1)
         if worker_titles is True:
             if title := _worker_title(row['labels'][0]):
                 worker['title'] = title
@@ -154,7 +160,6 @@ def _workers(chains, *, worker_titles=False):
                 worker['stageTitle'] = title
         if checklist := _worker_checklist(row, index, worker_titles is True):
             worker['checklist'] = checklist
-        workers.append(worker)
     return workers
 
 
@@ -308,5 +313,9 @@ class PhoneActions:
             value = self._state(worker_titles)
             self._check()
             return value
+        except MissingQueueSelector:
+            if name == 'workerQueue':
+                raise MissingQueueSelector() from None
+            raise ValueError(_CHANGED) from None
         except (OSError, ProjectError, UnicodeError):
             raise ValueError(_CHANGED) from None

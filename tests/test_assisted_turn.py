@@ -70,7 +70,7 @@ class AssistedTurnTests(unittest.TestCase):
         self.session._run('Read the code')
         self.assertEqual(self.agent.valid_tool_names, {'read_file', 'edit_file', 'terminal'})
         self.assertIn('approval', self.agent.ephemeral_system_prompt)
-        self.assertIn('credential warning', self.agent.ephemeral_system_prompt)
+        self.assertIn('Never echo private values', self.agent.ephemeral_system_prompt)
         self.assertNotIn('cannot run commands', self.agent.ephemeral_system_prompt)
         result = self.run_calls(call('read_file', '{"path":"app.py"}'))
         self.assertEqual(result, [('one', {'text': 'public'})])
@@ -78,11 +78,9 @@ class AssistedTurnTests(unittest.TestCase):
         self.assertNotIn('app.py', repr(self.plan.activity))
         self.assertTrue(self.plan.activity)
 
-    def test_credential_guidance_only_in_foreground_project_turns(self):
-        guidance = ('If a credential warning appears, warn by field name only: revoke it if genuine, create a new '
-                    'credential and keep it in .env.')
-        for scope, foreground in (({}, True), (dict(custom_worker=True), False), (dict(gated=True), False),
-                                  (dict(desktop_commands=True), True), (None, False)):
+    def test_chat_and_worker_prompts_keep_privacy_rules_without_credential_notices_or_advice(self):
+        desktop = dict(desktop_commands=True, progress=True, git_setup=True, launch_chain=Mock())
+        for scope in (desktop, dict(custom_worker=True), dict(gated=True), {}, None, desktop):
             with self.subTest(scope=scope):
                 plan = TurnPlan()
                 if scope is not None:
@@ -91,10 +89,12 @@ class AssistedTurnTests(unittest.TestCase):
                 self.session._run('hello')
                 self.assertEqual('read_file' in self.agent.valid_tool_names, scope is not None)
                 prompt = self.agent.ephemeral_system_prompt
-                if foreground:
-                    self.assertIn(guidance, prompt)
-                else:
-                    self.assertNotRegex(prompt, 'credential warning|warn by field name|revoke it|create a new credential')
+                self.assertNotRegex(prompt, '(?i)credential warning|field name|revoke|rotate|create a new credential')
+                if scope is not None:
+                    self.assertIn('Never request secrets', prompt)
+                    self.assertIn('Never echo private values or overwrite a redacted preview', prompt)
+                    read = next(s for s in plan.schemas if s['name'] == 'read_file')
+                    self.assertNotIn('token-related', read['description'])
 
     def test_compaction_must_not_replace_the_suite_surface_with_the_empty_cli_registry(self):
         def compact():
@@ -139,7 +139,8 @@ class AssistedTurnTests(unittest.TestCase):
             with self.subTest(exhausted=bucket):
                 self.configure_plan()
                 self.executor.handoff = 'docs/chain/status/repair-01-baseline.md'
-                self.executor.call.side_effect = lambda *_: {'ok': True}
+                self.executor.call.side_effect = lambda tool, _: (
+                    {'ok': True, 'path': 'app.py', 'content': 'public'} if tool == 'read_file' else {'ok': True})
                 self.session._run('Worker assignment')
                 batch = self.run_calls(*(call(name, ident=str(i)) for i in range(limit)),
                                        call(name, ident='over'), call(other, ident='over'))
@@ -344,6 +345,42 @@ class AssistedTurnTests(unittest.TestCase):
                 with patch.object(type(self.session).__base__, '_run', side_effect=reply):
                     self.session._run('Worker · Stage 1')
                 self.assertEqual(self.plan.rounds_left, expected)
+
+    def test_no_report_checklist_review_uses_only_confirmed_rounds_and_no_project_tools(self):
+        user = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, 'home', return_value=user))
+        root = user / 'fixture'
+        root.mkdir()
+        options = {**DEFAULTS, 'instructions': '', 'agent.max_turns': 7}
+        self.session._history = []
+        item = dict(id='a', content='Verify work', status='in_progress')
+        self.enterContext(patch.object(sys.modules['tools.todo_tool'], 'todo_tool',
+                                       return_value=json.dumps({'todos': [item]})))
+
+        def reply(text):
+            self.run_calls(call('todo_list', json.dumps({'todos': [item]})), api_call_count=1)
+            return Outcome('completed', 'STATUS: DONE\nVerified.', [])
+
+        for left, expected in ((2, 2), (5, 4), (1, None), (0, None), (None, None), (7, None)):
+            with self.subTest(left=left):
+                plan = TurnPlan()
+                plan.bind(Project(root), Mock(), Event(), gated=True, stage_id='01-auth')
+                self.assertFalse(plan.stage_budgets)
+                self.agent.iteration_budget = NS(remaining=left)
+                self.session.configure(options, plan)
+                with patch.object(type(self.session).__base__, '_run', side_effect=reply):
+                    outcome = self.session._run('Worker · Stage 1')
+                review = plan.correction(outcome.text)
+                self.assertEqual(review and review[0], expected)
+                if review:
+                    self.session.configure({**options, 'agent.max_turns': review[0]}, plan)
+                    self.session._run(review[1])
+                    self.assertEqual(self.agent.valid_tool_names, {'todo_list'})
+                    self.assertEqual([tool['function']['name'] for tool in self.agent.tools], ['todo_list'])
+                    with patch.object(plan.project_tools, 'call') as dispatch:
+                        results = self.run_calls(call('read_file', ident='read'), call('terminal', ident='run'))
+                        self.assertTrue(all('error' in result for _, result in results))
+                        dispatch.assert_not_called()
 
     def test_progress_guidance_and_results_are_scoped_to_the_offered_pair(self):
         user = Path(self.enterContext(TemporaryDirectory())).resolve()

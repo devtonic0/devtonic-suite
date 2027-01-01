@@ -399,7 +399,8 @@ class Workspace:
                 if not correction:
                     break
                 rounds, prompt = correction
-                self.plan.phase = 'Reviewing the failed check…'
+                self.plan.phase = ('Reviewing the failed check…' if self.plan.checks.pending
+                                   else 'Checking the project handoff…')
                 options = {**options, 'agent.max_turns': rounds}
                 # A missing second reply must never resurrect the first DONE.
                 result = ('error', 'No correction received. Check the stage report.')

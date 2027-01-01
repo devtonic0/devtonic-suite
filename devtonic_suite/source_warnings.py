@@ -1,4 +1,4 @@
-"""Bounded, name-only credential notices. Never use a masked view as an edit source."""
+"""Source privacy checks and read-only previews, never edit snapshots."""
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -6,15 +6,12 @@ import re
 
 _CODE = frozenset(('.rs', '.blood', '.c', '.cpp', '.h', '.hpp', '.py', '.go', '.java', '.kt',
                    '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.swift', '.rb', '.cs', '.sh'))
-# Only report a complete, short identifier, never a matched value, line or path.
-# No arbitrary text from a label or the redactor's partially visible token masks.
 _NAME = (r'(?:[a-z][a-z0-9]{0,11}_){0,3}(?:api_?key|signing_?key|private_?key|access_?key|'
          r'secret|token|password|passwd|passphrase|authorization|database_url|credential)')
 _START = r'^[ \t]*(?:(?:const|let|var|static|export|pub|mut)[ \t]+){0,3}'
-_FIELD = re.compile(rf'''{_START}["']?({_NAME})["']?[ \t]*[:=](?!:)''', re.I | re.ASCII | re.M)
 # A complete declaration, not a substring in prose. Do not try to recover a
 # prefix/suffix from escaped, continued, multiline or otherwise ambiguous data.
-_LITERAL = re.compile(rf'''{_START}({_NAME})(?:[ \t]*:[ \t]*&?(?:str|string))?[ \t]*=[ \t]*'''
+_LITERAL = re.compile(rf'''{_START}{_NAME}(?:[ \t]*:[ \t]*&?(?:str|string))?[ \t]*=[ \t]*'''
                       r'''(?:"([^"\\\r\n]*)"|'([^'\\\r\n]*)')[ \t]*;?[ \t]*(?=\r?$)''', re.I | re.ASCII | re.M)
 # Rust-style method calls are expressions, not stored credential values. Keep
 # all identifiers in the second scan; remove only the assignment punctuation.
@@ -46,7 +43,6 @@ _ENV_READ = re.compile(rf'''({_START}(?i:{_NAME}))[ \t]*=[ \t]*(?=(?:process\.en
 class Preview:
     path: Path
     text: str
-    names: tuple[str, ...]
 
 
 def is_source(path):
@@ -63,39 +59,18 @@ def references(text):
     return text
 
 
-def names_in(text):
-    names = []
-    for match in _FIELD.finditer(text):
-        name = match[1]
-        if name not in names:
-            names.append(name)
-            if len(names) == 4:
-                break
-    return tuple(names)
-
-
 def preview(path, text):
     if not is_source(path):
         return None
-    names = []
     omitted = set()
 
     def omit(match):
-        omitted.add(match[2] or match[3] or '')
-        if match[1] not in names and len(names) < 4:
-            names.append(match[1])
-        return '[credential omitted]'
+        omitted.add(match[1] or match[2] or '')
+        return '[omitted]'
 
     cleaned = _LITERAL.sub(omit, text)
     # Don't share a second, unlabelled occurrence. Bound work for generated
     # files with very many assignments; omit the view rather than part of it.
-    if not names or len(omitted) > 16 or any(value and value in cleaned for value in omitted):
+    if not omitted or len(omitted) > 16 or any(value and value in cleaned for value in omitted):
         return None
-    return Preview(path, cleaned, tuple(names))
-
-
-def warning(names, *, tool=None):
-    origin = {'terminal': 'command output', 'search_files': 'a file checked during search'}.get(tool, 'a file')
-    label = ', '.join(names) if names else f'possible credential in {origin} (field name unknown; text withheld)'
-    return (f'Credential warning — {label}. If genuine, revoke it and create a new credential. '
-            'Keep the replacement in .env, not in source or logs.')
+    return Preview(path, cleaned)

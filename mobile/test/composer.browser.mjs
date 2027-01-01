@@ -512,6 +512,21 @@ test('worker stage limits count Unicode characters and aggregate UTF-8 bytes', a
   assert.deepEqual(await requests(page), []);
 });
 
+test('Workers omits queue reservation counts and shows progress after selection', async t => {
+  const row = { id: 'a'.repeat(32), revision: 1, status: 'running', phase: '', done: 0, count: 1,
+    canStop: true, canPause: false, canResume: false };
+  const queue = { ...row, queueUnselected: true };
+  const page = await workspace(t, { changes: { workers: [queue], workerTitles: true } });
+  await navigate(page, 'Workers');
+  await page.getByText(/Reading saved queue/).waitFor();
+  assert.equal(await button(page, 'Stop chain').count(), 1);
+  assert.equal(await page.getByRole('progressbar').count(), 0);
+  assert.equal(await page.getByText(/Stage 1 of 1|0 of 1 complete|Title unavailable|No checklist/).count(), 0);
+  await poll(page, { workers: [row] });
+  await page.getByText('Stage 1 of 1').waitFor();
+  assert.equal(await page.getByRole('progressbar').count(), 1);
+});
+
 test('Workers updates the current stage in place and forgets shared titles on a narrow phone', async t => {
   const run = { id: 'e'.repeat(32), revision: 7, status: 'running', done: 1, count: 3, phase: 'Waiting for approval…',
     canPause: true, canStop: true, canResume: false };

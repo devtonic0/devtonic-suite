@@ -297,6 +297,22 @@ test('worker controls bind to the displayed chain only and malformed task or wor
   link.close();
 });
 
+test('only an unassigned queue can suppress the displayed stage count', async () => {
+  const { link, resume } = harness();
+  const s = await resume();
+  const row = { id: hex(16), revision: 1, done: 0, count: 1, phase: '', status: 'running',
+    canPause: false, canResume: false, canStop: true, queueUnselected: true };
+  const state = fields => ({ ...snapshot, workerTitles: true, workers: [{ ...row, ...fields }] });
+  const pending = link.request('state', {});
+  const { id } = s.read();
+  for (const bad of [{ queueUnselected: 1 }, { count: 2 }, { done: 1 }, { status: 'done' },
+    { canPause: true }, { canResume: true }, { title: 'Stage title' }, { stageTitle: 'First' },
+    { checklist: { done: 0, total: 1, live: true } }]) s.reply(id, state(bad));
+  s.reply(id, state({}));
+  assert.deepEqual(await pending, state({}));
+  link.close();
+});
+
 test('worker progress is response-only, checked and optional even on a shared window', async () => {
   const { link, resume } = harness();
   const s = await resume();
@@ -413,6 +429,25 @@ test('only a matching, explicit stage refusal confirms a worker was not dispatch
   }
   assert.ok(link.connected && !peer.sent.length);
   link.close();
+});
+
+test('confirmed missing selector permits a custom chain but a generic queue failure still holds launches', async () => {
+  const { phone, peer } = await onlinePhone();
+  const refresh = phone.poll();
+  peer.reply(peer.read().id, { ...snapshot, work: { canStart: true, canPrompt: true, startReason: '', promptReason: '' } });
+  await refresh;
+  const { chat } = phone.read().data;
+  const error = 'Queue not started. This project has no scripts/chain/queue.mjs. Use custom stages or recover in desktop Chat.';
+  for (const reason of [error, 'Snapshot unavailable.']) {
+    const pending = phone.act('workerQueue', chat);
+    peer.receive(peer.frame({ type: 'reply', id: peer.read().id, error: reason }));
+    assert.equal(await pending, false);
+    if (reason === error) assert.equal(phone.read().notice, error);
+  }
+  assert.match(phone.read().notice, /unconfirmed.*Workers/i);
+  assert.equal(await phone.act('workerStart', chat, ['Inspect']), false);
+  assert.equal(peer.sent.length, 0);
+  phone.pause();
 });
 
 test('a stage refusal permits correction; a missing launch snapshot blocks duplicate starts without disconnecting', async () => {

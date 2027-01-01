@@ -1,11 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Pause, Play, Plus, RotateCcw, Square, Workflow, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
-import { statuses, WorkerChecklist } from './WorkerTasks.jsx';
+import { queueLabel, statuses, WorkerChecklist } from './WorkerTasks.jsx';
 import './workers.css';
 
 export const activeWorker = run => !!run && !run.ended;
-const stageLabel = run => `Stage ${Math.min(run.labels.length, run.results.length + 1)} of ${run.labels.length}`;
+const stageLabel = run => run.queueUnselected ? queueLabel(run)
+  : `Stage ${Math.min(run.labels.length, run.results.length + 1)} of ${run.labels.length}`;
+const liveLabel = run => `${statuses[run.status]} · ${stageLabel(run)}${run.phase ? ` · ${run.phase}` : ''}`;
+
+function recoveryRequest(run) {
+  const progress = run.queueUnselected ? 'saved queue; no assignments selected' : `${run.results.length}/${run.labels.length} recorded`;
+  return `Recover Suite run ${run.id} (${progress}). ` +
+    'Check read_worker_status first. If a chain is active, report progress and do not launch. ' +
+    'Compare read_progress, HANDOFF.md if present, and the original plan with current files and focused checks. ' +
+    'Mark only verified work done via update_progress, including work finished after the last recorded stage. ' +
+    'Do not redo completed work. If the remaining instructions are verified, request approval once with ' +
+    'start_worker_chain for only unfinished stages. Use queue=true only for the original saved queue. ' +
+    'Do not invent missing instructions. If blocked, explain what passed, what is missing and the next step.';
+}
 
 function ReviewRun({ run }) {
   const { openGitReview } = useStudio();
@@ -14,12 +27,16 @@ function ReviewRun({ run }) {
 }
 
 export function WorkerMessage({ run, status, text }) {
-  const { openWorker } = useStudio();
-  return <div className={`msg worker-message ${status}`}>
-    <div className="who">Worker chain · {statuses[status]}
+  const { state: { workers }, openWorker } = useStudio();
+  const receipt = status === 'starting';
+  const match = receipt && !workers?.error && workers?.runs.find(row => row.id === run);
+  const label = receipt ? (match ? statuses[match.status] : 'Status unavailable') : statuses[status];
+  return <div className={`msg worker-message ${match?.status || status}`}>
+    <div className="who">Worker chain · {label}
       <button className="worker-link" onClick={() => openWorker(run)}>Open report <ArrowUpRight size={13} /></button>
     </div>
-    <div className="worker-text">{text}</div>
+    <div className="worker-text">{!receipt ? text : activeWorker(match)
+      ? `${stageLabel(match)}${match.phase ? ` · ${match.phase}` : ''}` : `Launch receipt · ${run.slice(0, 8)}`}</div>
     {run && ['done', 'failed', 'interrupted', 'stopped'].includes(status) && <ReviewRun run={run} />}
   </div>;
 }
@@ -27,20 +44,20 @@ export function WorkerMessage({ run, status, text }) {
 export function WorkerSummary() {
   const { state: { workers }, openWorker } = useStudio();
   if (!workers) return null;
-  const run = workers.runs[0];
+  const run = !workers.error && workers.runs[0];
   return <section className="agent-details">
     <div className="agent-line"><h2>Worker chains</h2>
       <button className="agent-progress" onClick={() => openWorker(run?.id)}>{run ? 'Open report' : 'Open Workers'}</button>
     </div>
     {run ? <div className="agent-phase" role="status">
-      <span>{statuses[run.status]} · {stageLabel(run)}</span>
-      <strong>{run.phase || `${run.results.length} of ${run.labels.length} completed`}</strong>
+      <span>{run.ended ? 'Last run · ' : ''}{statuses[run.status]} · {stageLabel(run)}</span>
+      {!run.queueUnselected && <strong>{run.phase || `${run.results.length} of ${run.labels.length} completed`}</strong>}
     </div> : <p>{workers.error || 'No worker chains for this project yet.'}</p>}
   </section>;
 }
 
 function ChainPanel({ run, busy, error }) {
-  const { state: { epoch, chat, review, workers }, call, notify, markDirty, openWorker, confirm } = useStudio();
+  const { state: { epoch, chat, review, workers }, call, notify, markDirty, openWorker, confirm, draft, setDraft, open } = useStudio();
   const { id, version, provider, model } = chat;
   const scope = JSON.stringify([id, version, provider, model]);
   const [bound, setBound] = useState('');
@@ -50,6 +67,8 @@ function ChainPanel({ run, busy, error }) {
   const first = useRef(null);
   const generation = useRef(0);
   const latest = workers.runs?.[0];
+  const previous = run && run === latest && !run.results.length && workers.runs.find(row =>
+    row.results.length && ['failed', 'interrupted'].includes(row.status));
   const recovery = workers.recovery;
   const original = recovery && chat.chats.find(c => c.id === recovery.chat);
   const offered = original && run && run === latest && recovery.run === run.id;
@@ -108,17 +127,27 @@ function ChainPanel({ run, busy, error }) {
     finally { setPending(false); }
   }
   const report = run && <Report key={run.id} run={run}>
-    {['failed', 'interrupted'].includes(run.status) && <>
-      <p>Applied edits remain. Check what’s unfinished and add any needed handoff or context. No previous report is sent to a new chain.</p>
-      {offered ? <>
+    {!busy && ['failed', 'interrupted'].includes(run.status) && <>
+      {previous && <button className="tb-btn" data-action="previous-progress" onClick={() => openWorker(previous.id)}>
+        Previous progress · {previous.results.length}/{previous.labels.length} · {previous.id.slice(0, 8)}</button>}
+      <p>Applied edits remain. Include any handoff a new chain needs; this report won’t be sent.</p>
+      <button className="tb-btn" data-action="recover-in-chat" key={'chat-' + scope} disabled={disabled || !!draft || !!bound}
+        onClick={() => {
+          if (disabled || draft || bound) return;
+          setDraft(current => current || recoveryRequest(run));
+          open('chat');
+        }}>Draft recovery in Chat <ArrowUpRight size={13} /></button>
+      <p>{draft || bound ? 'Finish or clear your draft first. It won’t be overwritten.'
+        : 'Review and send the draft to have the agent verify progress and propose next steps.'}</p>
+      {run.queueUnselected ? <p>Check the saved queue before choosing Review saved queue again.</p> : offered ? <>
         <button className="tb-btn" data-action="recover-chain" key={scope + source}
           disabled={disabled || !!bound || !source} onClick={recover}>Review remaining stages</button>
         {!source ? <p>Return to {original.name} and choose {run.provider} / {run.model}.</p>
           : bound && origin?.source !== source ? <p>Clear your custom draft first. It won’t be overwritten.</p>
           : reason ? <p>{reason}</p>
           : <p>Review from stage {run.results.length + 1} in Custom stages below. Nothing starts yet.</p>}
-      </> : <p>Original instructions unavailable here. Enter only the remaining custom stages, starting with stage {run.results.length + 1}.
-        For a saved queue, choose Review saved queue to start at the first unverified stage.</p>}
+      </> : <p>Original instructions unavailable here. Enter only the remaining custom stages after checking stage {run.results.length + 1}.
+        Only if this project uses a saved queue, choose Review saved queue to start at the first unverified stage.</p>}
     </>}
   </Report>;
   return <>{report}<section className="chain-launch">
@@ -127,7 +156,7 @@ function ChainPanel({ run, busy, error }) {
     {reason && <p className="chain-warning" role={error ? 'alert' : undefined}>{reason}</p>}
     <div className="chain-source">
       <h3>Saved project queue</h3>
-      <p>Start at the first unverified stage in <code>scripts/chain/queue.mjs</code>, even if blocked. Suite asks before running a full gate on this computer. Only a verified receipt unlocks the next stage.</p>
+      <p>Requires <code>scripts/chain/queue.mjs</code>. Custom stages don’t need this file. Start at the first unverified stage, even if blocked. Suite asks before running a full gate on this computer. Only a verified receipt unlocks the next stage.</p>
       <button key={'queue-' + scope} className="tb-btn" data-action="review-queue" disabled={disabled}
         onClick={() => reviewChain(true)}><Workflow size={14} /> Review saved queue</button>
     </div>
@@ -191,20 +220,22 @@ function Report({ run, children }) {
     return () => clearInterval(timer);
   }, [run.ended]);
   const elapsed = Math.max(0, (run.ended || Math.floor(now / 1000)) - run.started);
+  const progress = run.queueUnselected ? stageLabel(run) : `${run.results.length}/${run.labels.length} completed`;
   return <article className="chain-report" aria-label="Worker report">
-    <div className="chain-line" role="status"><h2>{statuses[run.status]} · {run.results.length}/{run.labels.length} completed</h2>
+    <div className="chain-line" role="status"><h2>{statuses[run.status]} · {progress}</h2>
       <span>{Math.floor(elapsed / 60)}m {elapsed % 60}s</span></div>
-    <progress value={run.results.length} max={run.labels.length} aria-label="Stages completed" />
+    {!run.queueUnselected && <progress value={run.results.length} max={run.labels.length} aria-label="Stages completed" />}
     <p>{run.provider} / {run.model} · {run.id.slice(0, 8)}</p>
-    {activeWorker(run) && <><p>{stageLabel(run)}{run.phase && ` · ${run.phase}`}</p>
+    {activeWorker(run) && <>
+      {!run.queueUnselected && <p>{stageLabel(run)}{run.phase && ` · ${run.phase}`}</p>}
       <Controls key={run.revision} run={run} /></>}
     {run.detail && <p className="chain-warning worker-text">{run.detail}</p>}
     {children}
     <WorkerChecklist key={`stage-${run.results.length}`} run={run} index={run.results.length} />
-    <ol className="chain-stages">{run.labels.map((label, i) => <li key={i} aria-current={activeWorker(run) && i === run.results.length ? 'step' : undefined}>
+    {!run.queueUnselected && <ol className="chain-stages">{run.labels.map((label, i) => <li key={i} aria-current={activeWorker(run) && i === run.results.length ? 'step' : undefined}>
       {run.results[i] ? <details><summary><Check size={13} /> {label}</summary><div className="worker-text">{run.results[i]}</div></details> : label}
       {run.results[i] && <WorkerChecklist run={run} index={i} showLabel={false} />}
-    </li>)}</ol>
+    </li>)}</ol>}
     {run.ended > 0 && <ReviewRun run={run.id} />}
     {run.files.length > 0 && <details><summary>Files edited by Suite tools ({run.files.length})</summary>
       {run.files.map(path => <div key={path}><code>{path}</code></div>)}
@@ -218,19 +249,32 @@ export default function Workers() {
   const { state: { project, workers }, workerId, openWorker, pick, open } = useStudio();
   const runs = workers?.error ? [] : workers?.runs || [];
   const run = workerId ? runs.find(item => item.id === workerId) : runs[0];
+  const live = activeWorker(runs[0]) ? runs[0] : null;
+  const scroll = useRef(null);
+  useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [run?.id]);
   return <div className="panel-body suite-workers">
     <header className="chain-line"><h2>Worker chains</h2>
       <button className="icon-action" onClick={() => open('chat')}>Open chat <ArrowUpRight size={14} /></button></header>
-    <div className="chain-scroll">
+    {project && workers && <div className="chain-current">
+      <div role="status">{workers.error ? 'Status unavailable' : !live ? 'No active chain in this project' : <>
+        <strong>Current chain · {live.id.slice(0, 8)}</strong>
+        <span title={liveLabel(live)}>{liveLabel(live)}</span>
+      </>}</div>
+      {live && run !== live && <button className="tb-btn" data-action="view-current" onClick={() => openWorker()}>
+        View current chain <ArrowUpRight size={13} /></button>}
+    </div>}
+    <div className="chain-scroll" ref={scroll}>
       {!project ? <button className="tb-btn" onClick={pick}>Open a trusted folder</button>
         : !workers ? <p role="alert">Workers unavailable in this build.</p> : <>
-          {runs.length > 0 && <label className="chain-history">Recent chains
+          {runs.length > 0 && <label className="chain-history">{run === live ? 'Recent chains' : 'Run history'}
             <select value={run?.id || ''} onChange={e => openWorker(e.target.value)}>
               {!run && <option disabled value="">Report no longer available</option>}
-              {runs.map(item => <option value={item.id} key={item.id}>{statuses[item.status]} · {item.labels[0]} · {item.id.slice(0, 8)}</option>)}
+              {runs.map(item => <option value={item.id} key={item.id}>
+                {statuses[item.status]} · {item.queueUnselected ? 'Saved queue' : item.labels[item === live ? item.results.length : 0]} · {item.id.slice(0, 8)}
+              </option>)}
             </select></label>}
           {!workers.error && workerId && !run && <p>This report is no longer in the project’s recent history.</p>}
-          <ChainPanel run={run} busy={activeWorker(runs[0])} error={workers.error} />
+          <ChainPanel run={run} busy={!!live} error={workers.error} />
         </>}
     </div>
   </div>;

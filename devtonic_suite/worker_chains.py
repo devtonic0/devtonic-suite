@@ -12,7 +12,8 @@ from . import home
 from .access_controls import approve_for
 from .profile import public_route
 from .project import ProjectError
-from .worker_store import ACTIVE, FINAL, RECOVERABLE, WorkerStore, journal_head, stage_labels, steps_for
+from .worker_queue import read_selector
+from .worker_store import ACTIVE, FINAL, RECOVERABLE, WorkerStore, journal_head, queue_unselected, stage_labels, steps_for
 
 
 _UNAVAILABLE = 'Worker chains unavailable. Check the saved profile and project folder.'
@@ -68,7 +69,9 @@ class Chains:
         previous = self.state
         self.next_poll = monotonic() + 1
         try:
-            runs = self.store.rows()
+            # The journal's compatibility label is not a stage or a title.
+            runs = [dict(row, labels=[], phase='', queueUnselected=True) if queue_unselected(row) else row
+                    for row in self.store.rows()]
             if self._recovery and not self._recovery.matches(self.store, runs, previous):
                 self._recovery = None
         except ProjectError as error:
@@ -99,6 +102,8 @@ class Chains:
                     if status == 'done':
                         text = '\n'.join(filter(None, (f'Completed {total} of {total} stages.',
                                                        row.get('detail'), row['results'][-1])))
+                    elif row.get('queueUnselected'):
+                        text = f'Chain {status}. No assignments selected. {row["detail"]}'.strip()
                     else:
                         text = f'Chain {status} after {n} of {total} stages. {row["detail"]}'.strip()
                 if studio.chat.worker_finished(run, status, text):
@@ -225,6 +230,11 @@ class Chains:
 
         check_recovery()
         previous = journal_head(rows) if plan is not None or recovery is not None else None
+        # Never replace a head Chat already saw with a newer, idle journal.
+        # This same precondition is checked again inside reserve's transaction.
+        observed = plan.worker_head() if plan is not None else None
+        if observed is not None and observed != previous:
+            raise ProjectError('Worker status changed since read_worker_status. Check Workers before trying again.')
 
         def current():
             check_recovery()
@@ -243,8 +253,12 @@ class Chains:
             if recovery is not None:
                 snapshot['expected_report'] = rows[0]
             with phone_admission if phone_admission is not None else nullcontext():
-                run = store.reserve(provider, model, steps or ['Read the project queue'],
-                                    check=check_reservation, **snapshot)
+                if steps is None:
+                    # Only after consent, before a new row can displace a recovery.
+                    # Discard the document; the child must pin its own checked read.
+                    check()
+                    read_selector(project)
+                run = store.reserve(provider, model, steps, check=check_reservation, **snapshot)
                 try:
                     if previous is not None and not current():
                         raise ProjectError(_STALE)

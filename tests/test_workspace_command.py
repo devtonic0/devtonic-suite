@@ -276,8 +276,8 @@ class WorkspaceCommandTests(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertEqual(result['exit_code'], 0)
         self.assertTrue(result['output_withheld'])
-        self.assertIn('password', result['warning'])
-        self.assertNotIn('fixture', str(result))
+        self.assertNotIn('warning', result)
+        self.assertNotRegex(str(result), '(?i)password|fixture|credential|revoke')
         def stop():
             end = monotonic() + 4
             while monotonic() < end and not self.marker.exists():

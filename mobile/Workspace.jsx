@@ -306,14 +306,16 @@ function Worker({ row, chat, phone, disabled, shared }) {
       <Heading>{view.title}</Heading>
     </View>
     <View style={{ gap: 6 }}>
-      <View style={[c.row, { justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 0 }]}>
-        <Detail style={{ color: p.fg, fontWeight: '600' }}>{view.stage}</Detail>
-        <Detail>{row.done} of {row.count} complete</Detail>
-      </View>
-      <View accessibilityRole="progressbar" accessibilityLabel="Stages completed"
-        accessibilityValue={{ min: 0, max: row.count, now: row.done }} style={[s.track, { backgroundColor: p.edge }]}>
-        <View style={{ height: '100%', width: `${100 * row.done / row.count}%`, backgroundColor: row.done === row.count ? p.green : p.accent }}/>
-      </View>
+      {!!view.stage && <>
+        <View style={[c.row, { justifyContent: 'space-between', flexWrap: 'wrap', rowGap: 0 }]}>
+          <Detail style={{ color: p.fg, fontWeight: '600' }}>{view.stage}</Detail>
+          <Detail>{row.done} of {row.count} complete</Detail>
+        </View>
+        <View accessibilityRole="progressbar" accessibilityLabel="Stages completed"
+          accessibilityValue={{ min: 0, max: row.count, now: row.done }} style={[s.track, { backgroundColor: p.edge }]}>
+          <View style={{ height: '100%', width: `${100 * row.done / row.count}%`, backgroundColor: row.done === row.count ? p.green : p.accent }}/>
+        </View>
+      </>}
       {!!view.stageTitle && <Text style={[c.body, { color: p.fg }]}>{view.stageTitle}</Text>}
       {!!view.note && <Detail>{view.note}</Detail>}
     </View>

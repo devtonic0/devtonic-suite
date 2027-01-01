@@ -189,6 +189,31 @@ class WorkerBudgetTests(unittest.TestCase):
                     self.assertTrue(self.plan.tool_failed)
                     self.assertFalse(self.plan.checklist_error)
 
+    def test_active_chat_or_incomplete_worker_binding_does_not_open_a_review(self):
+        for scope in ({}, dict(desktop_commands=True), dict(gated=True), dict(stage_id='01-auth')):
+            with self.subTest(scope=scope):
+                self.plan = TurnPlan()
+                self.plan.bind(self.project, self.approve, Event(), **scope)
+                self.call('todo_list', todos=[dict(id='a', content='Verify', status='in_progress')])
+                self.plan.rounds_left = 3
+                self.assertIsNone(self.plan.correction(_DONE))
+                self.assertFalse(self.plan.checks.reviewing)
+                self.assertTrue(self.plan.schemas)
+
+    def test_no_report_checklist_does_not_enable_separate_budgets_or_command_rechecks(self):
+        self.plan = TurnPlan()
+        self.plan.bind(self.project, self.approve, Event(), gated=True, stage_id='01-auth')
+        self.call('todo_list', todos=[dict(id='a', content='Verify', status='in_progress')])
+        self.plan.rounds_left = 3
+        with (patch.object(project_tools, 'MAX_ACTIONS', 2),
+              patch.object(project_command, 'run', return_value=(1, 'failed')) as run):
+            self.assertTrue(self.call('list_files')['ok'])
+            self.assertEqual(self.call('terminal', command='make check')['exit_code'], 1)
+            self.assertFalse(self.plan.checks.pending)
+            self.assertIsNone(self.plan.correction(_DONE))
+            self.assertIn('action limit', self.call('terminal', command='make check')['error'])
+            run.assert_called_once()
+
     def test_assigned_queue_can_correct_public_shape_only_with_a_nonempty_write(self):
         self.plan = TurnPlan()
         self.plan.bind(self.project, self.approve, Event(), gated=True, stage_id='01-baseline')

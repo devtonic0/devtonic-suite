@@ -9,6 +9,7 @@ from .project import ProjectError
 
 _RULES = {
     'read': 'read and share non-private project files',
+    'worker_status': 'share worker run status and queue script presence',
     'edit': 'edit and create project files without reviewing each diff',
     'terminal': 'run this exact command, even if the project scripts change',
     'shell': 'run this exact shell text, even if the tools, scripts or files it uses change',
@@ -57,6 +58,7 @@ class AccessControls:
         require_grant(provider, model, envelope, detail)
         title, label = {
             'read': ('Share project files with this model?', 'Allow reads this turn'),
+            'worker_status': ('Share worker status with this model?', 'Share status this turn'),
             'edit': ('Apply this change to disk?', 'Apply this change'),
             'remove_progress': ('Remove this saved project entry?', 'Remove entry'),
             'git_setup': ('Review this Git action', 'Confirm once'),
@@ -92,7 +94,7 @@ class AccessControls:
                     if config is not None:
                         config.check()
                         if config.state().get('suite.review_tools') is False:
-                            if kind in ('read', 'edit', 'output'):
+                            if kind in ('read', 'worker_status', 'edit', 'output'):
                                 return True
                             if kind == 'terminal' and routine_command(project, detail, queue=queue):
                                 return True
@@ -252,7 +254,8 @@ class AccessControls:
                     elif self.confirm(
                         f'Enable Full access for this window?\n\n{project.root}\n\n'
                         'All models in project-enabled chats can read and change files and share checked output '
-                        'and saved context without asking. Desktop chats and locally started custom workers can '
+                        'and saved context without asking. Desktop chats can also share this project’s worker status. '
+                        'Desktop chats and locally started custom workers can '
                         'run arbitrary shell commands as your OS user without asking. '
                         'Only enter a sudo password in the system prompt, never in chat. '
                         'Full gates and native Git setup still require a separate decision. '
@@ -291,6 +294,7 @@ class AccessControls:
 
     def queue_phone(self, owner, actions, name, args, result):
         from .phone_windows import WindowRequest
+        from .worker_queue import MissingQueueSelector
         mutation = name != 'state'
 
         def valid(action=name):
@@ -328,8 +332,11 @@ class AccessControls:
                 if getattr(self, 'code_dirty', False) and isinstance(data.get('work'), dict):
                     reason = 'Save your open edits on the computer before starting project work.'
                     data['work'].update(canPrompt=False, canStart=False, promptReason=reason, startReason=reason)
-            except Exception:
-                result.set_exception(ValueError('Action unavailable. Refresh and check the desktop.'))
+            except Exception as error:
+                if name == 'workerQueue' and type(error) is MissingQueueSelector and valid('state'):
+                    result.set_exception(MissingQueueSelector())
+                else:
+                    result.set_exception(ValueError('Action unavailable. Refresh and check the desktop.'))
             else:
                 result.set_result(data)
             finally:

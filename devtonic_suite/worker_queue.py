@@ -3,7 +3,7 @@ import re
 from threading import Event, Thread
 from time import monotonic
 
-from .project import ProjectError, check_private_text
+from .project import MissingFile, ProjectError, check_private_text
 from .project_command import QUEUE_SCRIPT
 from .project_tools import ProjectTools
 from .worker_store import MAX_STAGES
@@ -11,6 +11,21 @@ from .worker_store import MAX_STAGES
 
 _INVALID = 'Invalid project queue. Check the ordered --list and --next results.'
 _CHANGED = 'The project queue changed. Check the current assignment before starting again.'
+
+
+class MissingQueueSelector(ProjectError):
+    def __init__(self):
+        super().__init__(f'Saved queue unavailable: this project is missing {QUEUE_SCRIPT}. '
+                         'Use custom stages or ask the agent in Chat to recover unfinished work.')
+
+
+def read_selector(project):
+    # Only Project can confirm absence beneath the verified root. A link, a
+    # denial or an unsafe file must keep its own refusal, not look missing.
+    try:
+        return project.read(QUEUE_SCRIPT)
+    except MissingFile:
+        raise MissingQueueSelector() from None
 
 
 def selection(text):
@@ -86,6 +101,8 @@ class QueueCursor:
 
 def project_queue(project, approve, check, *, progress=lambda phase: None):
     """Pin the selector and use the same command, output and privacy gates as Chat."""
+    script = read_selector(project)
+
     from agent.redact import redact_sensitive_text
     from .worker_gate import GATE, _progress, check_gate_workspace, run_gate, supported
 
@@ -102,12 +119,11 @@ def project_queue(project, approve, check, *, progress=lambda phase: None):
                 return self.is_set_now()
             return super().is_set()
 
-    script = project.read(QUEUE_SCRIPT)
     gate = project.read(GATE, missing_ok=True) if supported() else None
 
     def verify():
         check()
-        if (project.read(QUEUE_SCRIPT) != script or
+        if (read_selector(project) != script or
                 gate is not None and project.read(GATE, missing_ok=True) != gate):
             raise ProjectError(_CHANGED)
 

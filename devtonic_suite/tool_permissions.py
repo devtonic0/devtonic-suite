@@ -13,7 +13,7 @@ from .profile import public_route
 from .project import Project, ProjectError
 
 
-_KINDS = ('read', 'edit', 'terminal', 'shell', 'output', 'context')
+_KINDS = ('read', 'worker_status', 'edit', 'terminal', 'shell', 'output', 'context')
 _BAD = 'Cannot verify tool permissions. Check the project, profile and permission files.'
 _LIMIT = 128 * 1024
 _HEX = re.compile('[0-9a-f]{64}')

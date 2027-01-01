@@ -235,6 +235,15 @@ class OpenWindowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.forward(target.id, args={'workerTitles': True})
 
+    def test_only_a_missing_selector_crosses_windows_as_a_queue_refusal(self):
+        from devtonic_suite.worker_queue import MissingQueueSelector
+        self.link.work = True
+        for error, expected in ((MissingQueueSelector(), MissingQueueSelector), (ValueError('local detail'), ValueError)):
+            with patch.object(self.remote, 'receive', side_effect=error), self.assertRaises(expected) as result:
+                self.forward(self.remote.id, 'workerQueue', {'id': 1, 'version': 2})
+            self.assertIs(type(result.exception), expected)
+            self.assertNotIn('local detail', str(result.exception))
+
     def test_current_binding_and_scope_required_at_source(self):
         for name, args in [('access.full', {}), ('unlink', {}), ('state', {'window': self.anchor.id}),
                            ('workerQueue', {'id': 1, 'version': 2})]:

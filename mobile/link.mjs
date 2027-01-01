@@ -4,6 +4,8 @@ import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/ciphers
 import { validMessage, validSteps } from './session.mjs';
 
 const STORE = 'devtonic.suite.link.v1';
+// Reserved v1 error from the pre-reservation check. Every other queue error is ambiguous.
+const noQueue = 'Queue not started. This project has no scripts/chain/queue.mjs. Use custom stages or recover in desktop Chat.';
 const MAX_FRAME = 524288;
 const string = value => typeof value === 'string';
 const integer = Number.isSafeInteger;
@@ -32,6 +34,12 @@ const workerTitle = value => string(value) && value.length <= 128 && value.trim(
 
 function workerProgress(row, shared) {
   if (!worker(row)) return false;
+  if (row.queueUnselected !== undefined) {
+    // A v1 placeholder cannot hide progress or carry a stage's disclosure.
+    return row.queueUnselected === true && row.count === 1 && row.done === 0 &&
+      !row.canPause && !row.canResume && row.title === undefined && row.stageTitle === undefined &&
+      row.checklist === undefined && ['starting', 'running', 'stopping', 'stopped', 'interrupted', 'failed'].includes(row.status);
+  }
   for (const key of ['title', 'stageTitle']) {
     if (row[key] !== undefined && (!shared || !workerTitle(row[key]))) return false;
   }
@@ -261,7 +269,8 @@ export function createLink({ WebSocket, randomBytes, storage, allowLoopback = fa
             reply.rejected === true && string(reply.error)) {
           operation.reject(failure('invalid', reply.error.slice(0, 300) || 'Check the worker stages.'));
         } else if (exact(reply, ['type', 'at', 'id', 'error']) && string(reply.error)) {
-          operation.reject(failure('desktop', reply.error.slice(0, 300) || 'Suite declined the request.'));
+          const refused = payload.name === 'workerQueue' && reply.error === noQueue;
+          operation.reject(failure(refused ? 'invalid' : 'desktop', reply.error.slice(0, 300) || 'Suite declined the request.'));
         } else if (exact(reply, ['type', 'at', 'id', 'data']) &&
             (payload.name === 'unlink' ? reply.data === true : isSnapshot(reply.data))) {
           operation.resolve(reply.data);

@@ -1,7 +1,8 @@
 """On-demand search of saved, editor-readable files. No index or Tk objects."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+import re
 from threading import Event
 
 from .project import MAX_ENTRIES, ProjectError, check_private_text
@@ -14,6 +15,7 @@ MAX_DEPTH = 12
 MAX_TEXT_BYTES = 32 * 1024 * 1024
 _GENERATED = {'build', 'dist', 'target', 'out', 'coverage', 'htmlcov', 'vendor', 'generated',
               '__generated__', 'obj', 'node_modules', '__pycache__', 'venv'}
+_JOINED = re.compile(r'[\w-]{2}')
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,7 @@ class Hit:
     line: int | None = None
     needle: str = ''
     preview: str = ''
+    whole_words: slice = field(default_factory=lambda: slice(None), repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,18 @@ def read_hit(hit, project):
     return document
 
 
+def _whole_words(text, left, right):
+    # Exclude only words crossing a window edge, never scan past the preview.
+    # Count from each end: whitespace stripped at one end cannot affect the
+    # opposite offset, and a stripped separator is already a word boundary.
+    start, stop = left, right
+    while start < stop and start and _JOINED.fullmatch(text, start - 1, start + 1):
+        start += 1
+    while stop > start and _JOINED.fullmatch(text, stop - 1, stop + 1):
+        stop -= 1
+    return slice(start - left, stop - right or None)
+
+
 def _lines(document, needle):
     # Use only the editor's normalized LF boundaries (not Unicode splitlines).
     text = document.text
@@ -51,9 +66,10 @@ def _lines(document, needle):
         if end == -1:
             end = len(text)
         left = max(start, text.rfind('\n', start, pos) + 1, pos - 24)
-        excerpt = text[left:min(end, left + 96)]
+        right = min(end, left + 96)
+        excerpt = text[left:right]
         preview = ''.join(c if c.isprintable() else ' ' for c in excerpt).strip()
-        yield Hit(document.path, number, needle, preview)
+        yield Hit(document.path, number, needle, preview, _whole_words(text, left, right))
         start = end + 1
 
 

@@ -46,14 +46,14 @@ class ToolPermissionsTests(unittest.TestCase):
 
     def test_nonterminal_grants_are_independent_and_exact_except_for_preview_text(self):
         p = self.project
-        for kind in ('read', 'edit', 'output', 'context'):
+        for kind in ('read', 'worker_status', 'edit', 'output', 'context'):
             self.assertFalse(self.rules.allows(p, *_ROUTE, kind))
             self.rules.remember(p, *_ROUTE, kind, 'sensitive preview')
             self.rules.remember(p, *_ROUTE, kind, 'different preview')
             self.assertTrue(ToolPermissions().allows(Project(p.root), *_ROUTE, kind))
             self.assertFalse(self.rules.allows(p, _ROUTE[0].upper(), _ROUTE[1], kind))
             self.assertFalse(self.rules.allows(p, _ROUTE[0], _ROUTE[1] + '-other', kind))
-        self.assertEqual(self.rules.count(p), 4)
+        self.assertEqual(self.rules.count(p), 5)
         self.assertFalse(self.rules.allows(p, *_ROUTE, 'terminal', json.dumps(_ARGV)))
         self.assertFalse((self.profile / 'workspaces').exists())
         self.assertEqual(list(p.root.iterdir()), [])
@@ -98,7 +98,7 @@ class ToolPermissionsTests(unittest.TestCase):
         self.assertTrue(self.rules.full_access(Project(p.root)))
         self.assertFalse(self.rules.full_access(other))
         self.assertFalse(ToolPermissions().full_access(p))
-        for kind in ('read', 'edit', 'terminal', 'output', 'context'):
+        for kind in ('read', 'worker_status', 'edit', 'terminal', 'output', 'context'):
             request = ('another', 'model', kind, json.dumps(_ARGV))
             self.assertTrue(self.rules.allows(p, *request))
             self.assertFalse(self.rules.allows(other, *request))

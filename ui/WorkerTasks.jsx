@@ -5,6 +5,7 @@ import './tasks.css';
 
 export const statuses = { starting: 'Dispatched', running: 'Running', pausing: 'Pausing after stage', paused: 'Paused',
   gate: 'Waiting for gate', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed', done: 'Completed', interrupted: 'Interrupted' };
+export const queueLabel = run => run.ended ? 'No assignments selected' : 'Reading saved queue…';
 const states = { completed: [CheckCircle2, 'Done'], in_progress: [CircleDashed, 'In progress'],
   pending: [Circle, 'Pending'], cancelled: [CircleMinus, 'Cancelled'] };
 
@@ -44,8 +45,9 @@ export function WorkerTasks({ run }) {
       </button>
     </header>
     <p>{statuses[run.status]} · {run.id.slice(0, 8)}</p>
-    {!run.ended && !run.tasks?.[current] && <p>No checklist reported for stage {current + 1} yet.</p>}
-    {!!run.ended && !run.tasks?.some(Boolean) && <p>No checklist reported for this chain.</p>}
+    {run.queueUnselected ? <p>{queueLabel(run)}</p> : run.ended
+      ? !run.tasks?.some(Boolean) && <p>No checklist reported for this chain.</p>
+      : !run.tasks?.[current] && <p>No checklist reported for stage {current + 1} yet.</p>}
     {run.labels.map((_, index) => <WorkerChecklist key={index} run={run} index={index} />).reverse()}
   </section>;
 }

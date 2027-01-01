@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppWindow, Bot, Boxes, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen, Folders, Mail,
+import { AppWindow, BookOpenText, Bot, Boxes, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, FileCode2, FileDiff, FolderOpen, Folders, Mail,
   FolderPlus, GitBranch, Globe, History, KeyRound, ListChecks, MessageSquare, Moon, NotebookPen, PanelLeft, PanelsTopLeft, ScanSearch, Search, Target,
   Settings2, SlidersHorizontal, SquareTerminal, Sun, Waypoints, Workflow, X } from 'lucide-react';
 import { DragDropDiv } from 'rc-dock';
@@ -8,12 +8,12 @@ import { preference } from './bridge.js';
 import { UpdateIndicator } from './AppUpdates.jsx';
 
 const icons = { chat: MessageSquare, code: FileCode2, review: FileDiff, tasks: Bot,
-  plan: ListChecks, workers: Workflow, browser: Globe, config: SlidersHorizontal, secrets: KeyRound,
+  plan: ListChecks, workers: Workflow, learning: BookOpenText, browser: Globe, config: SlidersHorizontal, secrets: KeyRound,
   mission: Target, history: History, workspaces: Folders, gmail: Mail, calendar: CalendarDays,
   progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, usage: Waypoints,
   git: GitBranch, settings: Settings2, help: CircleHelp };
 const groups = {
-  Workspace: ['chat', 'workspaces', 'history', 'plan', 'tasks', 'workers', 'code', 'git', 'review', 'browser'],
+  Workspace: ['chat', 'workspaces', 'history', 'plan', 'tasks', 'workers', 'learning', 'code', 'git', 'review', 'browser'],
   Google: ['gmail', 'calendar'],
   Project: ['mission', 'progress', 'notes', 'map', 'secrets'],
   Account: ['config', 'usage'],
@@ -83,7 +83,7 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
   useEffect(() => { preference('compact', compact ? '1' : '0'); }, [compact]);
   const items = [
     ...Object.entries(tabs).map(([id, tab]) => [icons[id], tab.label, () => open(id),
-      id === 'git' ? 'F8 · branches, commit, sync, GitHub, pull requests' : '']),
+      id === 'git' ? 'F8 · branches, commit, sync, GitHub, pull requests' : id === 'learning' ? 'Learning · memory · library' : '']),
     [Settings2, 'Set up a provider or model…', () => window.dispatchEvent(new Event('studio:setup')), 'Codex · API key · Local'],
     [SlidersHorizontal, 'Automatic model switching', actions.routing, 'Auto routing · tiers'],
     [Target, 'Project config, phases, architecture and features', () => open('mission'), 'devtonic.config.json'],

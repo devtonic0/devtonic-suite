@@ -105,7 +105,7 @@ class _Remote:
                   '--no-write-fetch-head', '--refmap=', 'origin', spec)
         self.verify()
 
-    def pull(self):
+    def pull(self, check_update=None):
         self.clean()
         self.fetch()
         target = self.tip()
@@ -114,6 +114,8 @@ class _Remote:
         if target == self.head or self.call('merge-base', '--is-ancestor', target, self.head, accept=(0, 1))[0] == 0:
             return
         self.call('merge-base', '--is-ancestor', self.head, target, failure=_DIVERGED)
+        if check_update:
+            check_update(self, target)
         self.clean()
         self.call('merge', '--ff-only', '--no-edit', '--no-stat', '--no-autostash', '--no-overwrite-ignore', target,
                   failure='Fast-forward failed. Check your saved files and local branch before retrying.')
@@ -145,11 +147,13 @@ class _Remote:
             raise ProjectError(message)
 
 
-def synchronize(repo, action, confirm, check, guard):
+def synchronize(repo, action, confirm, check, guard, *, stopped=None, check_update=None):
     if (action not in _LABEL or not repo.origin or action != 'fetch' and (
             not valid_branch(repo.branch) or not repo.head or repo.info['upstream'] not in ('', 'origin/' + repo.branch))):
         raise ProjectError('Select a committed branch with a matching origin branch, or publish a new one with Push.')
     remote = _Remote(repo, guard)
+    if stopped is not None:
+        remote.stop = stopped
     check()
     details = (f'Folder: {repo.project.root}\nOrigin: {repo.origin}\nBranch: {repo.branch or "Detached HEAD"}\n'
                f'Commit: {repo.head or "No commits yet"}\n\n'
@@ -167,9 +171,17 @@ def synchronize(repo, action, confirm, check, guard):
         remote.fetch(all_branches=True)
         return {'message': 'Fetched origin. Your working files were not changed.'}
     if action in ('pull', 'sync'):
-        remote.pull()
+        remote.pull(check_update)
     if action in ('push', 'sync'):
+        if check_update:
+            check_update(remote, remote.head)
         remote.push()
         remote.track()
     label = {'push': 'Pushed', 'pull': 'Pulled', 'sync': 'Synchronized'}[action]
-    return {'message': f'{label} origin/{repo.branch} · {remote.head[:10]}.'}
+    result = {'message': f'{label} origin/{repo.branch} · {remote.head[:10]}.'}
+    if check_update:
+        # Chat needs exact equality (a local branch ahead of origin is not synced).
+        if remote.tip() != remote.head:
+            raise ProjectError(_CHANGED)
+        result['head'] = remote.head
+    return result

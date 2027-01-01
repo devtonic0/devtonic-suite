@@ -47,6 +47,18 @@ class AccessControlTests(unittest.TestCase):
             self.assertIs(h.approve_project(*self.scope, 'edit', 'Edit', 'private diff'), answer is True)
             h.permissions.remember.assert_not_called()
 
+    def test_learning_worker_edits_and_git_are_never_inherited_from_file_or_full_access(self):
+        h = self.host
+        h.permissions.allows.return_value = True
+        for kind in ('learning', 'learning_global', 'steer', 'git_setup'):
+            for answer in (False, 'always', True):
+                h.decision.return_value = answer
+                self.assertIs(h.approve_project(*self.scope, kind, 'Library', 'Preview'), answer is True)
+                self.assertIsNone(h.decision.call_args.kwargs['always'])
+                self.assertIn('Preview', h.decision.call_args.args[1])
+        h.permissions.remember.assert_not_called()
+        h.permissions.allows.assert_not_called()
+
     def test_tracker_removal_is_always_a_single_local_decision(self):
         h = self.host
         h.permissions.allows.return_value = h.permissions.full_access.return_value = True

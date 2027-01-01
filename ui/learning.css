@@ -1,0 +1,72 @@
+.suite-learning { container:learning / inline-size; font-size:12px; overflow-wrap:anywhere }
+.suite-learning .studio-bar { flex:none; flex-wrap:nowrap }
+.suite-learning .studio-bar strong { font-weight:550; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-right:auto }
+.suite-learning .studio-bar > svg { flex:none; color:var(--dim) }
+.suite-learning .studio-bar > button:last-child { margin-left:0 }
+.suite-learning p { margin:0; color:var(--dim); line-height:1.5 }
+.suite-learning .editor-start p { margin:6px 0 14px; max-width:320px }
+.suite-learning .tb-btn { display:inline-flex; align-items:center; gap:5px; min-height:29px; white-space:nowrap }
+.suite-learning .learn-feedback { padding:8px 14px; color:var(--warn); border-bottom:1px solid var(--border); max-height:30%; overflow:auto }
+.suite-learning .learn-feedback[data-saved=true] { color:var(--ok) }
+.learn-scroll { flex:1; overflow:auto; padding:14px clamp(12px,3cqw,22px) 26px; scrollbar-width:thin }
+.learn-scroll > * { max-width:760px; margin-inline:auto }
+.learn-settings { border-radius:10px; background:var(--bg2); border:1px solid var(--border); padding:1px 14px }
+.learn-option { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; padding:11px 0 }
+.learn-option + .learn-option, .learn-item + .learn-item { border-top:1px solid var(--border) }
+.learn-option strong, .learn-summary strong { font-size:13px; font-weight:560 }
+.learn-option p { margin-top:2px }
+.learn-option button { flex:none; display:flex; align-items:center; gap:6px; border:1px solid var(--border2); padding:5px 9px; border-radius:14px; min-width:58px; font:500 11px Inter,sans-serif; background:var(--panel); color:var(--dim) }
+.learn-option button span { width:7px; height:7px; border-radius:50%; background:var(--dim) }
+.learn-option button[aria-checked=true] { color:var(--ink); background:var(--selected); border-color:var(--accent) }
+.learn-option button[aria-checked=true] span { background:var(--ok) }
+.learn-option button:enabled:hover { border-color:var(--ink) }
+.learn-toolbar, .learn-toolbar > div, .learn-actions, .learn-search, .learn-search label { display:flex; align-items:center; gap:7px }
+.learn-toolbar { margin-block:16px 9px; justify-content:space-between; flex-wrap:wrap; color:var(--dim) }
+.learn-toolbar > div { gap:3px; flex-wrap:wrap }
+.learn-toolbar button { border:0; border-radius:6px; padding:6px 10px; font:510 12px Inter,sans-serif; color:inherit; background:none }
+.learn-toolbar button:hover, .learn-summary:hover { background:var(--hover); color:var(--text) }
+.learn-toolbar button[aria-pressed=true] { color:var(--ink); background:var(--selected) }
+.learn-toolbar > span, .learn-meta, .learn-enabled, .learn-editor small { font-size:11px; color:var(--dim); font-weight:400 }
+.learn-search { margin-bottom:8px }
+.suite-learning :is(input:not([type=checkbox]),textarea,select), .learn-search label { min-width:0; padding:7px 9px; color:var(--text); font:inherit; border:1px solid var(--border2); border-radius:7px; background:var(--bg2) }
+.learn-search label { flex:1; color:var(--dim); padding-block:0; padding-right:0 }
+.learn-search svg { flex:none }
+.suite-learning .learn-search input[type=search] { flex:1; width:0; padding-left:0; background:none; border:0; outline:none }
+.learn-search label:focus-within { outline:2px solid var(--accent); outline-offset:-2px }
+.learn-search select { max-width:48%; height:34px }
+.learn-summary { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; gap:9px; align-items:start; text-align:left; width:100%; color:var(--text); background:none; border:0; border-radius:7px; padding:12px 7px; font:inherit; overflow-wrap:anywhere }
+.learn-summary > svg { margin-top:3px; color:var(--dim) }
+.learn-summary > svg:first-child { color:var(--accent) }
+.learn-summary[aria-expanded=true] > svg:last-child { transform:rotate(180deg) }
+.learn-desc, .learn-meta { display:block; color:var(--dim); margin-top:2px }
+.learn-enabled { margin-top:2px }
+.learn-enabled[data-enabled=true] { color:var(--ok) }
+.learn-detail { padding:0 7px 13px 32px }
+.learn-detail pre { margin:0 0 8px; white-space:pre-wrap; overflow-wrap:anywhere; tab-size:4; max-height:20em; overflow:auto; padding:10px; border:1px solid var(--border); border-radius:7px; background:var(--code-bg); font:12px/1.6 var(--mono) }
+.learn-actions { flex-wrap:wrap; margin-block:10px 4px }
+.learn-actions .learn-delete { color:var(--red); margin-left:auto }
+.learn-empty { padding-block:18px; color:var(--dim) }
+.learn-empty strong { display:block; font-size:14px; color:var(--text); font-weight:550; margin-bottom:5px }
+.learn-editor { display:grid; gap:14px; grid-template-columns:minmax(0,1fr) }
+.learn-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.learn-editor label { display:grid; gap:5px; font-weight:510; min-width:0 }
+.learn-editor label > span { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px }
+.learn-editor :is(input:not([type=checkbox]),textarea,select) { width:100%; font-weight:400 }
+.suite-learning .learn-editor textarea { resize:vertical; min-height:90px; font:12px/1.6 var(--mono); tab-size:4 }
+.learn-editor .learn-check { display:flex; gap:7px; align-items:center }
+.learn-check input { margin:0; accent-color:var(--press) }
+.learn-editor .learn-actions { justify-content:flex-end; margin:0 }
+.learn-conflict p, .learn-editor .learn-validation { color:var(--warn) }
+.learn-conflict button { margin-top:6px }
+@container learning (max-width:380px) {
+  .learn-settings { padding-inline:10px }
+  .learn-option { gap:5px 8px; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center }
+  .learn-option > div { display:contents }
+  .learn-option p { grid-column:1/-1; grid-row:2; margin:0 }
+  .learn-toolbar button { padding-inline:6px }
+  .learn-summary { grid-template-columns:auto minmax(0,1fr) auto; gap:5px 8px; padding-inline:2px }
+  .learn-enabled { grid-column:2; margin-top:0 }
+  .learn-summary > svg:last-child { grid-column:3; grid-row:1 }
+  .learn-detail { padding-inline:2px }
+  .learn-actions .learn-delete { margin-left:0 }
+}

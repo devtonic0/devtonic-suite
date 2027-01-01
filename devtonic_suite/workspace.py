@@ -49,6 +49,12 @@ class Workspace:
         self.launch_chain = None
         self.gated_worker = False
         self.worker_commands = False
+        self.worker_learning = False
+        self.worker_steer = None
+        self.worker_managed = False
+        self.worker_assignment = None
+        self.worker_repair = False
+        self.lesson_session = None
         self.worker_stage_id = None
         self.worker_check = None
         self.worker_preflight = None
@@ -364,21 +370,29 @@ class Workspace:
                     foreground = self.worker_check is None and self.worker_preflight is None
                     self.plan.bind(self.project, partial(self.approve, self.plan), self._stop,
                                    launch_chain=launch, gated=self.gated_worker, stage_id=self.worker_stage_id,
+                                   learning=(local and foreground or self.worker_learning is True
+                                             and not self.phone_turn and not self.phone_work),
+                                   strict_learning=self.options.get('suite.review_tools') is True,
+                                   managed=self.worker_managed,
                                    custom_worker=not self.gated_worker and self.worker_check is not None
                                    and self.worker_preflight is not None and not self.phone_turn,
                                    desktop_commands=local and (foreground or self.worker_commands is True),
                                    progress=local and foreground,
                                    git_setup=foreground and not self._queued_turn and not self.worker_commands
                                    and (local or self.phone_work is True))
+                    if not foreground and not self.phone_turn and self.worker_preflight and self.worker_check:
+                        self.plan.worker_steer = self.worker_steer
                 options = {**self.options, 'suite.env_prompts': False} if self.phone_turn else self.options
-            # One worker-only follow-up inside the original turn. Never use
-            # send/retry here: those would reset the plan, grants and budgets.
-            for attempt in range(2):
+            # Keep live updates and the single correction in the original turn.
+            # send/retry would reset the plan, grants and action budgets.
+            original = prompt
+            followup = correcting = False
+            while True:
                 if desktop:
                     session.configure(options, self.plan)
                 if self.worker_preflight is not None and not self._stop.is_set():
                     try:
-                        if attempt:
+                        if followup:
                             with self.project._folder(Path()):
                                 pass  # Also reject a replaced root before another paid request.
                         self.worker_preflight()
@@ -392,18 +406,45 @@ class Workspace:
                 if not isinstance(text, str) or not text.strip():
                     return
                 result = ('answer', text.strip())
-                if (attempt or not desktop or self.worker_check is None or self.worker_preflight is None
+                if (correcting or not desktop or self.worker_check is None or self.worker_preflight is None
                         or self._stop.is_set() or self.phone_turn):
                     break
+                # StudioSession keeps the old history when a reply is withheld.
+                # Never spend a late edit or correction against that stale history.
+                from .studio_chat import _message
+                try:
+                    _message(text)
+                except ProjectError:
+                    result = ('worker_blocked', 'Worker reply withheld. Check the saved work before restarting.')
+                    return
+                if self.plan.worker_steer:
+                    update = self.plan.checkpoint(seal=True)
+                    if update:
+                        left = self.plan.rounds_left
+                        if not left or not 0 < left < options['agent.max_turns']:
+                            result = ('worker_blocked', 'No model rounds left for the new instruction. Check the work and restart.')
+                            return
+                        followup = True
+                        prompt = update
+                        self.plan.phase = 'Applying updated instructions…'
+                        options = {**options, 'agent.max_turns': left}
+                        result = ('error', 'No handoff after the instruction changed.')
+                        continue
+                    self.plan.worker_steer = None
                 correction = self.plan.correction(text)
                 if not correction:
                     break
                 rounds, prompt = correction
+                followup = correcting = True
                 self.plan.phase = ('Reviewing the failed check…' if self.plan.checks.pending
                                    else 'Checking the project handoff…')
                 options = {**options, 'agent.max_turns': rounds}
                 # A missing second reply must never resurrect the first DONE.
                 result = ('error', 'No correction received. Check the stage report.')
+            if self.plan.learning and not self.worker_repair and result[0] == 'answer' and not self._stop.is_set():
+                from .learning_review import review
+                assignment = self.worker_assignment if self.worker_assignment is not None else original
+                review(self, (root, model, provider), assignment + ''.join(self.plan.worker_updates), result[1])
         except ImportError:
             result = ('error', 'Install Devtonic Agent in the same Python environment as Suite. See Agent setup (F1).')
         except PermissionError:
@@ -434,6 +475,8 @@ class Workspace:
             return
         self._stop.set()
         session = self._one_shot if self.reviewing or self.phone_work else self._session
+        if self.lesson_session is not None:
+            session = self.lesson_session
         if session is not None:
             try:
                 session.cancel()

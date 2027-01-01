@@ -284,7 +284,7 @@ async function mountChat(t, setup = {}, runs, profile) {
     workers: { runs: runs || [] }, chat: {}, dirty: {}, writing: {}, confirm: async () => true };
   const Control = react.forwardRef((props, ref) => {
     const [node] = react.useState(() => ({ clientHeight: 40, focus() { app.active = this; },
-      showModal() { app.dialog = this; }, close() { app.dialog = null; } }));
+      showModal() { app.dialog = this; }, close() { app.dialog = null; }, querySelector() { return null; } }));
     react.useImperativeHandle(ref, () => node, []);
     react.useLayoutEffect(() => {
       if (props.autoFocus) node.focus();
@@ -312,13 +312,13 @@ async function mountChat(t, setup = {}, runs, profile) {
   const client = { ...react, createElement: (type, ...args) =>
     createElement(typeof type === 'string' ? Control : type, ...args) };
   const mounted = {};
-  compileFunction(bundle.outputFiles[0].text, ['module', 'require', 'CSS', 'ResizeObserver'])(mounted,
+  compileFunction(bundle.outputFiles[0].text, ['module', 'require', 'CSS', 'ResizeObserver', 'document'])(mounted,
     id => id === 'react' ? client : id === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : require(id),
     { supports: () => true }, class {
       constructor(resize) { this.resize = resize; }
       observe(node) { node.resized = this.resize; }
       disconnect() {}
-    });
+    }, new EventTarget());
   const { StudioContext, Chat, Setup, Workers, Config, GitRunView } = mounted.exports;
   const drafts = { 1: 'other draft', 2: 'my draft' };
   const call = async (...args) => {
@@ -337,7 +337,8 @@ async function mountChat(t, setup = {}, runs, profile) {
     const config = profile && { ...profile.saved.values, revision: profile.saved.revision };
     const state = { config, project: 'demo', review: { locked: app.locked }, workspace: { view: { drafts } }, workers: app.workers,
       setup: { endpoint: 'http://localhost:8080/v1', keys: [], firstRun: false, ...app.setup },
-      chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1, ...app.chat } };
+      chat: { ...chat, id, version, chats, provider: 'custom', busy: false, pending, projectTools: id === 2, contextPairs: 1,
+        effort: config?.[effort], pins: {}, ...app.chat } };
     const value = { state, draft, setDraft, call, act: call, markDirty(id, dirty) { app.dirty[id] = dirty; },
       writing: app.writing, dirty: app.dirty, configPage: 'chat', markWriting(id, value) { app.writing[id] = value; },
       openWorker() {}, openGitReview: next => { app.review = next; }, access: app.access, open: panel => app.panels.push(panel),
@@ -400,30 +401,42 @@ function profileFixture() {
   };
 }
 
-test('composer saves only a host choice, keeps the draft, and refreshes an open clean Config', async t => {
+test('composer pins and resets effort without writing Config, losing drafts or conflating Default with inheritance', async t => {
   const profile = profileFixture();
   profile.open = true;
   const original = structuredClone(profile.saved);
   const app = await mountChat(t, {}, undefined, profile);
   assert.ok(app.effort, 'missing composer effort');
   const change = value => act(async () => app.effort.props.onChange({ target: { value } }));
-  assert.equal(app.effort.props.value, 'low');
+  assert.equal(app.effort.props.value, 'inherit');
   assert.equal(app.effort.props.title, 'Effort');
-  assert.deepEqual(react.Children.toArray(app.effort.props.children).map(option => option.props.value), ['', 'low', 'high']);
-  await change('low');
+  const [inherited, pins] = react.Children.toArray(app.effort.props.children);
+  assert.match(inherited.props.label, /profile default/i);
+  assert.equal(inherited.props.children.props.children, 'low');
+  assert.match(pins.props.label, /workspace/i);
+  assert.deepEqual(react.Children.toArray(pins.props.children).map(option => option.props.value), ['', 'low', 'high']);
+  await change('inherit');
   await change('ultra');
   assert.deepEqual(app.calls, []);
   await change('high');
-  assert.deepEqual(app.calls, [['config.save', { ...original, values: { ...original.values, [effort]: 'high' } }]]);
+  assert.deepEqual(app.calls, [['chat.effort', { id: 2, version: 4, effort: 'high' }]]);
+  app.chat = { effort: 'high', pins: { effort: 'high' } };
   await app.show(2, 5);
   assert.equal(app.effort.props.value, 'high');
   assert.equal(app.effort.props.title, 'Effort');
-  assert.equal(app[effort].value, 'high');
+  assert.equal(app[effort].value, 'low');
   assert.ok(!app.dirty.config);
   assert.equal(app['Message Devtonic'].props.value, 'my draft');
   await change('');
-  assert.equal(app.calls.at(-1)[1].revision, 'next');
-  assert.equal(app.calls.at(-1)[1].values[effort], '');
+  assert.deepEqual(app.calls.at(-1), ['chat.effort', { id: 2, version: 5, effort: '' }]);
+  assert.deepEqual(profile.saved, original);
+  app.chat = { effort: '', pins: { effort: '' } };
+  profile.saved = { ...original, revision: 'sibling', values: { ...original.values, [effort]: 'high' } };
+  await app.show(2, 6);
+  assert.equal(app[effort].value, 'high');
+  assert.equal(app.effort.props.value, '');
+  await change('inherit');
+  assert.deepEqual(app.calls.at(-1), ['chat.effort', { id: 2, version: 6, effort: null }]);
 });
 
 test('composer does not bypass review, queue, turn, write or dirty Config locks', async t => {
@@ -447,6 +460,10 @@ test('composer does not bypass review, queue, turn, write or dirty Config locks'
   app.writing.code = true;
   await blocked();
   app.writing.code = false;
+  app.workers.runs = [run];
+  await app.show(2, 4);
+  assert.equal(app.effort.props.disabled, false, 'the worker already has its own effort snapshot');
+  app.workers.runs = [];
   act(() => app['agent.max_turns'].onChange({ target: { value: '27' } }));
   await blocked();
   assert.match(app.effort.props.title, /Config/);
@@ -456,29 +473,71 @@ test('composer does not bypass review, queue, turn, write or dirty Config locks'
   assert.ok(app.dirty.config);
 });
 
-test('effort refuses stale reads and duplicate changes, reports host refusal without claiming the new value', async t => {
+test('effort sends one scoped change, reports host refusal without claiming the new value', async t => {
   const profile = profileFixture();
   const app = await mountChat(t, {}, undefined, profile);
   assert.ok(app.effort, 'missing composer effort');
   const change = () => app.effort.props.onChange({ target: { value: 'high' } });
-  profile.read = () => ({ ...profile.saved, revision: 'other' });
-  await act(change);
-  assert.deepEqual(app.calls, []);
-  assert.match(app.notices.at(-1), /changed/i);
-  const read = Promise.withResolvers();
-  profile.read = () => read.promise;
-  profile.save = () => { throw Error('Profile in use'); };
+  const reply = Promise.withResolvers();
+  app.allow = reply.promise;
   await act(async () => {
     const first = change();
     const second = change();
     assert.ok(Object.values(app.writing).some(Boolean));
-    read.resolve(profile.saved);
+    reply.reject(Error('Workspace changed'));
     await Promise.all([first, second]);
   });
-  assert.equal(app.calls.length, 1);
-  assert.match(app.notices.at(-1), /Profile in use/);
-  assert.equal(app.effort.props.value, 'low');
+  assert.deepEqual(app.calls, [['chat.effort', { id: 2, version: 4, effort: 'high' }]]);
+  assert.match(app.notices.at(-1), /Workspace changed/);
+  assert.equal(app.effort.props.value, 'inherit');
   assert.ok(!Object.values(app.writing).some(Boolean));
+});
+
+test('model picker exposes workspace pins, separate chat overrides and independent resets', async t => {
+  const app = await mountChat(t, { provider: 'custom', model: 'demo' });
+  const picker = () => act(() => app['Choose model'].props.onClick());
+  picker();
+  assert.match(app.actions.apply.props.children, /workspace/i);
+  assert.ok(!app.actions.save, 'the composer cannot write the profile');
+  act(() => app['Model ID'].props.onChange({ target: { value: 'pinned' } }));
+  await act(async () => app.click('apply'));
+  const pins = { provider: 'custom', model: 'pinned' };
+  assert.deepEqual(app.calls, [['chat.pinModel', { id: 2, version: 4, ...pins }]]);
+  app.chat = { ...pins, pins };
+  await app.show(2, 5);
+  picker();
+  assert.ok(app.actions['reset-model']);
+  act(() => app['Model ID'].props.onChange({ target: { value: 'override' } }));
+  await act(async () => app.click('chat-only'));
+  assert.deepEqual(app.calls.at(-1), ['chat.route', { id: 2, version: 5, provider: 'custom', model: 'override' }]);
+  app.chat = { ...app.chat, ownRoute: true, model: 'override' };
+  await app.show(2, 6);
+  picker();
+  assert.ok(app.actions['reset-model'], 'workspace pin remains independently editable from a chat override');
+  await act(async () => app.click('follow-model'));
+  assert.deepEqual(app.calls.at(-1), ['chat.followModel', { id: 2, version: 6 }]);
+  app.chat = { ...pins, pins };
+  await app.show(2, 7);
+  picker();
+  await act(async () => app.click('reset-model'));
+  assert.deepEqual(app.calls.at(-1), ['chat.resetModel', { id: 2, version: 7 }]);
+  assert.equal(app['Message Devtonic'].props.value, 'my draft');
+});
+
+test('Config still saves the profile effort while a workspace keeps its own choice', async t => {
+  const profile = profileFixture();
+  profile.open = true;
+  const app = await mountChat(t, {}, undefined, profile);
+  app.chat = { pins: { effort: '' }, effort: '' };
+  await app.show(2, 5);
+  const before = structuredClone(profile.saved);
+  act(() => app[effort].onChange({ target: { value: 'high' } }));
+  await act(async () => app.controls['panel-body suite-config'].props.onSubmit({ preventDefault() {} }));
+  assert.deepEqual(app.calls, [['config.save', { ...before, values: { ...before.values, [effort]: 'high' } }]]);
+  await app.show(2, 6);
+  assert.equal(app.effort.props.value, '');
+  assert.equal(app[effort].value, 'high');
+  assert.equal(app.effort.props.children[0].props.children.props.children, 'high');
 });
 
 test('chat follows growing content and a new turn, but preserves scrollback until the reader returns', async t => {
@@ -822,7 +881,7 @@ test('returning by phone does not autofocus a stale queue edit', async t => {
   assert.equal(app.active, 'editor');
 });
 
-test('access settings, Workers and review shortcuts navigate without granting, sharing or sending', async t => {
+test('access settings, Workers, Skills & Tools and review shortcuts navigate without granting, sharing or sending', async t => {
   const app = await mountChat(t);
   for (const full of [true, false]) {
     app.access = { full, count: 2 };
@@ -831,6 +890,10 @@ test('access settings, Workers and review shortcuts navigate without granting, s
     act(() => app.controls['access-settings'].props.onClick());
   }
   act(() => app.controls['chat-workers'].props.onClick());
+  const learning = app['Skills & Tools'];
+  assert.ok(learning, 'missing library shortcut in desktop Chat');
+  assert.match(learning.props.title, /Learn skills, tools & memory/);
+  act(() => learning.props.onClick());
   app.locked = true;
   await app.show(2, 5);
   assert.equal(app['Review saved context'].props.disabled, true);
@@ -839,7 +902,7 @@ test('access settings, Workers and review shortcuts navigate without granting, s
   act(() => app.click('open-review'));
   act(() => app['Review files'].props.onClick());
   await act(async () => app['Message Devtonic'].props.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} }));
-  assert.deepEqual(app.panels, ['settings', 'settings', 'workers', 'review', 'review']);
+  assert.deepEqual(app.panels, ['settings', 'settings', 'workers', 'learning', 'review', 'review']);
   assert.match(app.notices.at(-1), /cancel the file review/);
   assert.deepEqual(app.calls, []);
 });
@@ -929,7 +992,7 @@ test('a delayed apply acknowledgement cannot close a fresh setup dialog', async 
   const reply = Promise.withResolvers();
   app.allow = reply.promise;
   act(() => { app.click('apply'); });
-  assert.deepEqual(app.calls, [['chat.route', { id: 2, version: 4, provider: 'example', model: 'draft' }]]);
+  assert.deepEqual(app.calls, [['chat.pinModel', { id: 2, version: 4, provider: 'example', model: 'draft' }]]);
   await app.show(2, 5);
   app.openSetup();
   const fresh = app.dialog;
@@ -973,7 +1036,7 @@ test('first-run manual local setup saves its endpoint and completes on the route
   assert.deepEqual(app.calls, [['setup.save', { id: 2, version: 4, provider: 'custom', model: 'suite-loopback', endpoint }]]);
 });
 
-test('adding a key preserves the requested model and applies it in the opening chat only', async t => {
+test('adding a key can pin the requested model without saving a new profile default', async t => {
   const app = await mountChat(t);
   app.openSetup({ provider: 'example', model: 'requested' });
   await act(async () => app.click('add-key'));
@@ -982,6 +1045,6 @@ test('adding a key preserves the requested model and applies it in the opening c
   await app.show(2, 4);
   await act(async () => app.click('apply'));
   assert.equal(app.dialog, null);
-  assert.deepEqual(app.calls, [['setup.key', { provider: 'example' }], ['chat.route',
+  assert.deepEqual(app.calls, [['setup.key', { provider: 'example' }], ['chat.pinModel',
     { id: 2, version: 4, provider: 'example', model: 'requested' }]]);
 });

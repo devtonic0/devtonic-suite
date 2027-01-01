@@ -1,5 +1,11 @@
 ## Devtonic Suite developer preview
 
+**Edit an active chain:** In Workers or desktop Chat, add instructions to the current or remaining stages, or replace an unstarted custom stage. Confirm the exact change on the computer. New desktop workers pick it up at a checkpoint without restarting. Existing actions and saved-queue gates are unchanged.
+
+**Pull requests:** Desktop Chat can now work with feature branches and PRs in existing GitHub repositories. Opt into a branch and PR per stage at launch or from the next unstarted stage. Review and approve Git actions on the computer. Each stage waits for diff review, successful checks, required approvals and verified `main` before the next begins.
+
+**Skills & Tools:** Open Workspace → Skills & Tools and enable learning for a trusted project. Desktop Chat and locally started workers can reuse and improve procedures, remember preferences and save tested commands. Review or remove entries in the panel. Global sharing is separate. Automatic review may add a billed model request; turn it off to learn only during normal turns.
+
 **Project tabs:** Choose **+ New tab** above Chat to open another folder without closing your editor or interrupting a conversation. Switch with Ctrl+Tab or Ctrl+Shift+Tab. Return to a tab marked **Review** to answer its prompt. You can still open a separate window.
 
 **Workers on your phone:** The Android and browser apps show the current stage and checklist counts when available. On the linked computer, choose **Settings → Mobile companion → Share worker titles** to also see a short description and the current task. Sharing is off by default. Existing links with Workers don’t need a new pairing for this option.
@@ -20,7 +26,9 @@ Desktop Chat and custom workers started on the computer can run your own shell c
 
 In the phone menu, open **Workers → New worker**. Enter one prompt, add stages for a chain or choose a trusted project queue. Review and confirm on the phone. **Stop turn** in Chat also cancels a model’s pending request to start workers, even in a background tab. Once a chain starts, use **Workers** to pause, resume or stop it. **Tasks** shows the current checklist and saved project progress.
 
-Desktop Chat shows just the selected reasoning level beside the model. Hover for **Effort**. The sidebar starts with **Workspace** expanded and **Google** and **Project** collapsed. Toggle any heading to remember a different layout.
+**Workspace model and reasoning effort:** Set your profile model with **Save as default** and effort in **Config → Agent**. Choose a different model or effort in Chat to pin it to the current workspace. Saved workspaces restore pins on reopen. Each setting can follow the profile again independently. A running worker keeps its launch settings.
+
+The sidebar starts with **Workspace** expanded and **Google** and **Project** collapsed. Toggle any heading to remember a different layout.
 
 **Project access** now handles non-private reads, text edits, selected inspections and sharing checked output automatically. Commands that run project code or discard work still use desktop permissions. Enable **Config → Agent → Review routine tools** to ask first, or **Chat only** to disable tools.
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Pause, Play, Plus, RotateCcw, Square, Workflow, X } from 'lucide-react';
 import { useStudio } from './bridge.js';
+import WorkerSteering, { workflowHelp } from './WorkerSteering.jsx';
 import { queueLabel, statuses, WorkerChecklist } from './WorkerTasks.jsx';
 import './workers.css';
 
@@ -62,11 +63,15 @@ function ChainPanel({ run, busy, error }) {
   const scope = JSON.stringify([id, version, provider, model]);
   const [bound, setBound] = useState('');
   const [steps, setSteps] = useState(['']);
+  const [workflow, setWorkflow] = useState(false);
+  const [steering, setSteering] = useState({});
   const [pending, setPending] = useState(false);
   const [origin, setOrigin] = useState(null);
   const first = useRef(null);
   const generation = useRef(0);
   const latest = workers.runs?.[0];
+  const dirty = !!bound || workflow || !!steering.draft?.text;
+  useEffect(() => { markDirty('workers', dirty); }, [markDirty, dirty]);
   const previous = run && run === latest && !run.results.length && workers.runs.find(row =>
     row.results.length && ['failed', 'interrupted'].includes(row.status));
   const recovery = workers.recovery;
@@ -91,10 +96,10 @@ function ChainPanel({ run, busy, error }) {
     return () => { window.removeEventListener('studio:tab-closed', closed); generation.current++; };
   }, [scope, source, run?.id, reason, bound]);
   useEffect(() => { if (origin) first.current?.focus(); }, [origin]);
+  useEffect(() => { setWorkflow(false); }, [scope]);
   function edit(next) {
     const dirty = next.some(text => text.length > 0);
     if (!dirty) setOrigin(null);
-    markDirty('workers', dirty);
     setBound(dirty ? bound || scope : '');
     setSteps(next);
   }
@@ -115,18 +120,22 @@ function ChainPanel({ run, busy, error }) {
     if (disabled || (!queue && stale)) return;
     setPending(true);
     try {
-      const destination = { id, version, provider, model };
+      const destination = { ...(origin && !queue ? origin.request : { id, version, provider, model }),
+        ...(workflow ? { workflow: true } : {}) };
       const launched = queue ? await call('workers.queue', destination)
         : await call(origin ? 'workers.startRecovered' : 'workers.start', {
-          ...(origin ? origin.request : destination), steps: steps.map(text => text.trim()) });
+          ...destination, steps: steps.map(text => text.trim()) });
       if (launched) {
+        setWorkflow(false);
         if (!queue) edit(['']);
         openWorker(launched);
       }
     } catch (error) { notify(error.message); }
     finally { setPending(false); }
   }
+  const editor = <WorkerSteering run={run} state={steering} update={setSteering} />;
   const report = run && <Report key={run.id} run={run}>
+    {run === latest && editor}
     {!busy && ['failed', 'interrupted'].includes(run.status) && <>
       {previous && <button className="tb-btn" data-action="previous-progress" onClick={() => openWorker(previous.id)}>
         Previous progress · {previous.results.length}/{previous.labels.length} · {previous.id.slice(0, 8)}</button>}
@@ -150,10 +159,16 @@ function ChainPanel({ run, busy, error }) {
         Only if this project uses a saved queue, choose Review saved queue to start at the first unverified stage.</p>}
     </>}
   </Report>;
-  return <>{report}<section className="chain-launch">
+  return <>{report}{!run && (!latest || error) && editor}<section className="chain-launch">
     <h2>New chain</h2>
     <p>{chatName} · {provider || 'No provider'} / {model || 'No model'}</p>
     {reason && <p className="chain-warning" role={error ? 'alert' : undefined}>{reason}</p>}
+    <div>
+      <label className="chain-workflow"><input key={scope} type="checkbox" data-action="launch-workflow"
+        aria-describedby="launch-workflow-help" checked={workflow} disabled={pending}
+        onChange={event => setWorkflow(event.target.checked)} />Branch &amp; PR per stage</label>
+      <p id="launch-workflow-help">{workflowHelp}</p>
+    </div>
     <div className="chain-source">
       <h3>Saved project queue</h3>
       <p>Requires <code>scripts/chain/queue.mjs</code>. Custom stages don’t need this file. Start at the first unverified stage, even if blocked. Suite asks before running a full gate on this computer. Only a verified receipt unlocks the next stage.</p>
@@ -205,7 +220,7 @@ function Controls({ run }) {
     {['paused', 'pausing'].includes(run.status) && <button className="tb-btn" data-action="resume-chain" disabled={pending}
       onClick={() => control('resume')}><Play size={13} /> {run.status === 'paused' ? 'Resume' : 'Cancel pause'}</button>}
     {run.status === 'gate' && <button className="tb-btn active" data-action="recheck-chain" disabled={pending}
-      onClick={() => control('resume')}><RotateCcw size={13} /> Recheck gate</button>}
+      onClick={() => control('resume')}><RotateCcw size={13} /> {run.steering?.phase === 'waiting' ? 'Recheck PR verification' : 'Recheck gate'}</button>}
     <button className="tb-btn chain-stop" data-action="stop-chain" disabled={pending || run.status === 'stopping'}
       onClick={() => control('stop')}><Square size={12} /> Stop chain</button>
   </div>;

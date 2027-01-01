@@ -228,6 +228,11 @@ def probe(payload):
             for module in ('devtonic_suite.app', 'devtonic.session', 'run_agent', 'openai', '_tkinter'):
                 if not Path(sys.modules[module].__file__).resolve().is_relative_to(payload):
                     raise RuntimeError(f'Non-bundled module: {module}')
+            learning = home / 'learning fixture'
+            learning.mkdir()
+            check = runpy.run_path(str(Path(__file__).with_name('smoke_learning.py')))['check_learning']
+            check(learning, Loopback, MODEL)
+            print('Installed Skills & Tools passed: create, recall, worker update and isolation')
             print('Installed Tk', ui.root.tk.call('info', 'patchlevel'),
                   'passed profile, Agent revision, docked search/save, interleaved two-model chats,',
                   'in-process history, stop, follow-up and project isolation')

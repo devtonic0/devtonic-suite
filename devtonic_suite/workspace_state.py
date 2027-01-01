@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import profile
+from . import preferences, profile
 from .project import ProjectError, _relative, check_private_text
 from .studio_files import _path
 from .worker_store import FINAL, run_id
@@ -139,6 +139,11 @@ def restore(snapshot):
         return None, {}
     try:
         chat, view = snapshot['chat'], snapshot['view']
+        pins = chat.get('pins', {})
+        if (not isinstance(pins, dict) or pins.keys() - {'effort'} not in (set(), {'provider', 'model'})
+                or 'model' in pins and not profile.public_route(pins['provider'], pins['model'])
+                or 'effort' in pins and pins['effort'] not in preferences.LIVE['agent.reasoning_effort']):
+            raise ValueError
         items, active = chat['items'], chat['active']
         if not isinstance(items, list) or not 1 <= len(items) <= 8 or type(active) is not int:
             raise ValueError
@@ -150,6 +155,7 @@ def restore(snapshot):
             if (type(key) is not int or not 0 < key < 2**52 or key in ids or not title.strip()
                     or not title.isprintable() or len(title) > 80 or type(row['turn']) is not int
                     or not 0 <= row['turn'] < 2**52 or type(row['ask']) is not bool
+                    or type(row.get('ownRoute', False)) is not bool or row.get('ownRoute') and not route[0]
                     or route != ('', '') and not profile.public_route(*route)
                     or not isinstance(row['messages'], list) or messages_for_disk(row['messages']) != row['messages']):
                 raise ValueError

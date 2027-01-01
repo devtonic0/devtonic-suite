@@ -47,6 +47,7 @@ class Worker:
         self.google = google
         self.launch_window = launch_window
         self.lookups = {}
+        self.closing = self.steering = False
         self.jobs = Queue()
         self.thread = Thread(target=self.run, name='workspace', daemon=True)
         self.thread.start()
@@ -54,6 +55,7 @@ class Worker:
     def close(self):
         # The GUI has stopped accepting requests and approval prompts. Hold
         # on to this turn even if the dispatcher retires its session first.
+        self.closing = True
         tools = self.studio.chat.workspace.plan.project_tools
         self.jobs.put(None)
         self.thread.join(timeout=1)
@@ -79,6 +81,47 @@ class Worker:
         self.lookups[key] = Thread(target=lookup, daemon=True)
         self.lookups[key].start()
 
+    def _steer(self, studio, request, active):
+        # Keep the renderer request pending across the decision. Only the
+        # confirmation waits off-queue; admission and replies stay serialized.
+        if self.steering:
+            raise ProjectError('Finish the current worker change first.')
+        chains = studio.chains
+        if not chains:
+            raise ProjectError('Workers unavailable.')
+
+        def current():
+            return not self.closing and self.studio is studio and (active is None or active(self))
+
+        confirm = chains.prepare_steer(studio, request.args, current=current)
+        decision = Future()
+
+        def finish():
+            self.steering = False
+            if self.closing:
+                return
+            reply = {'id': request.id}
+            try:
+                admit = decision.result(timeout=0)
+                reply['data'] = admit()
+            except Exception as error:
+                reply['error'] = public_error(error)
+            if studio.chains is chains and studio.epoch == request.epoch:
+                chains.poll(studio, force=True)
+            self.deliver(**reply, state=studio.state())
+
+        def review():
+            try:
+                decision.set_result(confirm())
+            except Exception as error:
+                decision.set_exception(error)
+            # No waiting on the owner or on a wx callback after shutdown.
+            if not self.closing:
+                self.jobs.put(finish)
+
+        Thread(target=review, name='worker-change', daemon=True).start()
+        self.steering = True
+
     def run(self):
         studio = self.studio
         while True:
@@ -87,6 +130,7 @@ class Worker:
             except Empty:
                 job = ()
             if job is None:
+                self.closing = True
                 self.library.cancel()
                 if self.google:
                     self.google.cancel()
@@ -97,15 +141,18 @@ class Worker:
                 job()
                 continue
             if job:
-                request, path = job
+                request, target = job
                 reply = {'id': request.id}
                 warning = studio.warning if request.name == 'workspace.view' else None
                 try:
                     studio.check_epoch(request.epoch)
                     if request.name == 'project.pick':
-                        studio.pick(path)
+                        studio.pick(target)
                     elif request.name == 'project.create':
-                        reply['data'] = studio.create_project(path, request.args)
+                        reply['data'] = studio.create_project(target, request.args)
+                    elif request.name == 'workers.steer':
+                        self._steer(studio, request, target)
+                        continue
                     elif request.name == 'workspace.new':
                         self.background(request, self.launch_window, studio.window_key())
                         continue
@@ -270,7 +317,7 @@ class Desktop(AccessControls):
                 studio.config = config
             else:
                 studio.setup.use_defaults(settings)
-                studio.chat.default_route = studio.setup.default
+                studio.chat.use_defaults(studio.setup.default)
             self.deliver(state=studio.state())
         self.worker.jobs.put(update)
 
@@ -437,6 +484,11 @@ class Desktop(AccessControls):
             raise ProjectError('The workspace changed. Please try again.')
         if self.writing or self.code_dirty:
             raise ProjectError('Save your open edits before running a command or making a change.')
+
+    def _steer_current(self, worker):
+        # Local flags only: this is also the journal's last cancellation check.
+        return (self.worker is worker and self._active() and not self.closed and not self.restarting
+                and self.switching is None and self.signing_in is None and not self.writing and not self.code_dirty)
 
     def git_guard(self, project):
         def valid():
@@ -813,7 +865,7 @@ class Desktop(AccessControls):
             self.pending.add(request.id)
             if name in _PASSIVE_VIEWS:
                 self._pending_views.add(request.id)
-        self.worker.jobs.put((request, path))
+        self.worker.jobs.put((request, self._steer_current if name == 'workers.steer' else path))
 
     def _start_restart(self, operation):
         self.worker.jobs.put(operation)

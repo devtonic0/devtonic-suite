@@ -21,6 +21,11 @@ _BLOCKED = 'STATUS: BLOCKED\nThe map option was rejected. The check is unfinishe
 _BAD_MAP = 'blood map --deps --offline'
 _MAP = 'blood map --deps'
 _UNKNOWN = "unknown flag '--offline'\nusage: blood map [PATH|GLOB...] [--deps]\n"
+_SUITE = 'BLOOD_NO_VERDICT_CACHE=1 blood test --offline --engine native'
+_FOCUSED = _SUITE + " -k 'account store'"
+_SYNTAX = ('query-v2 test scope=workspace\nrefused request: [load] rejected syntax_error: `if` is a keyword\n'
+           'listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1\n')
+_PASSED = 'ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0\n'
 
 
 def _targets(prompt):
@@ -56,6 +61,137 @@ class WorkerRecheckTests(unittest.TestCase):
     def terminal(self, command, code, output='checked'):
         self.shell.return_value = self.restricted.return_value = code, output
         return self.batch(('terminal', {'command': command}))
+
+    def test_a_compiler_refusal_is_not_a_permission_denial_or_a_permanent_failure(self):
+        for check in (_FOCUSED, _SUITE, 'make -k check'):
+            with self.subTest(check=check):
+                self.bind()
+                failed = self.terminal(_FOCUSED, 2, _SYNTAX)
+                self.assertEqual(failed['exit_code'], 2)
+                self.assertIn('compiler', failed['worker_guidance'].lower())
+                self.assertNotIn('Do not retry', failed['worker_guidance'])
+                with self.assertRaisesRegex(ProjectError, 'exit 2'):
+                    worker_runner.stage_result(_DONE, self.plan)
+                result = self.terminal(check, 0, _PASSED)
+                self.assertIn('verified', result['worker_guidance'])
+                self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+                self.assertNotIn('account store', str((self.plan.activity, self.plan.tool_failure)))
+
+    def test_failed_focused_test_can_be_corrected_in_the_same_session(self):
+        for command in (_FOCUSED, 'blood test -k storage --offline', 'blood test --release -k "store writes"'):
+            with self.subTest(command=command):
+                self.shell.reset_mock()
+                def failed(ws):
+                    self.terminal(command, 2, _SYNTAX)
+
+                def repair(ws):
+                    self.assertIn('edit_file', [s['name'] for s in ws.plan.schemas])
+                    self.assertTrue(self.terminal(command, 0, _PASSED)['ok'])
+                    return _DONE
+
+                result, prompts, _ = self.run_worker(_BLOCKED, repair, on_first=failed)
+                self.assertEqual(len(prompts), 2)
+                self.assertEqual(_targets(prompts[1]), [dict(tool='terminal', command=command)])
+                self.assertNotIn('`if`', prompts[1])
+                self.assertNotIn('or run the full workspace suite', prompts[1])
+                self.assertEqual(self.shell.call_count, 2)
+                self.assertEqual(worker_runner.stage_result(result[1], self.plan), 'Verified.')
+
+    def offer_workspace_and_focused_checks(self):
+        self.bind()
+        self.terminal(_SUITE, 1, 'build failed')
+        self.terminal(_FOCUSED, 2, _SYNTAX)
+        self.plan.rounds_left = 5
+        _, prompt = self.plan.correction(_DONE)
+        self.assertEqual(_targets(prompt), [dict(tool='terminal', command=c) for c in (_SUITE, _FOCUSED)])
+        self.shell.reset_mock()
+
+    def test_offered_checks_can_run_in_either_order_even_in_one_batch(self):
+        for order in ((_SUITE, _FOCUSED), (_FOCUSED, _SUITE)):
+            for together in (True, False):
+                with self.subTest(order=order, together=together):
+                    self.offer_workspace_and_focused_checks()
+                    self.shell.return_value = 0, _PASSED
+                    if together:
+                        self.batch(*[('terminal', dict(command=c)) for c in order])
+                    else:
+                        for command in order:
+                            self.terminal(command, 0, _PASSED)
+                    self.assertEqual([call.args[1] for call in self.shell.call_args_list], list(order))
+                    self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+
+    def test_optional_focused_recheck_failure_blocks_completion_and_cannot_be_replayed(self):
+        self.offer_workspace_and_focused_checks()
+        self.terminal(_SUITE, 0, _PASSED)
+        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+        self.assertEqual(self.terminal(_FOCUSED, 1, 'assertion failed').get('exit_code'), 1)
+        with self.assertRaisesRegex(ProjectError, 'exit 1'):
+            worker_runner.stage_result(_DONE, self.plan)
+        self.assertIn('error', self.terminal(_FOCUSED, 0, _PASSED))
+        self.assertEqual(self.shell.call_count, 2)
+
+    def test_unused_focused_offer_does_not_allow_another_selector(self):
+        self.offer_workspace_and_focused_checks()
+        self.terminal(_SUITE, 0, _PASSED)
+        self.assertIn('error', self.terminal(_SUITE + ' -k other', 0, _PASSED))
+        self.assertEqual(self.shell.call_count, 1)
+        with self.assertRaises(ProjectError):
+            worker_runner.stage_result(_DONE, self.plan)
+
+    def test_repeated_target_keeps_the_stronger_failure_until_that_test_passes(self):
+        for failures in (('assertion failed', _SYNTAX), (_SYNTAX, 'assertion failed')):
+            self.bind()
+            for failure in failures:
+                self.terminal(_FOCUSED, 2, failure)
+            self.terminal(_SUITE, 0, _PASSED)
+            self.assertTrue(self.plan.tool_failed)
+            self.terminal(_FOCUSED, 0, _PASSED)
+            self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+
+    def test_a_passed_full_run_resolves_only_the_earlier_load_error(self):
+        self.terminal(_FOCUSED, 2, _SYNTAX)
+        self.terminal('make lint', 1, 'syntax')
+        self.terminal('make -k check', 0, _PASSED)
+        self.assertNotIn('exit 2', self.plan.tool_failure)
+        with self.assertRaisesRegex(ProjectError, 'exit 1'):
+            worker_runner.stage_result(_DONE, self.plan)
+        self.terminal('make lint', 0)
+        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+
+    def test_load_error_needs_later_workspace_verification_not_just_an_exit_or_text(self):
+        for command, output in (('blood --version', _PASSED), ('make lint', _PASSED),
+                                (_SUITE + ' -k other', _PASSED), ('make check', None),
+                                ('make check', 'passed'), ('make check', _PASSED.replace('refused=0', 'refused=1')),
+                                ('make check', _PASSED.replace('3', '0')), ('make check', _PASSED.replace('passed=3', 'passed=2')),
+                                ('make check', _PASSED + _SYNTAX), ('make check', _PASSED.replace('skipped=0', 'skipped=1'))):
+            with self.subTest(command=command, output=output):
+                self.bind()
+                self.terminal(_FOCUSED, 2, _SYNTAX)
+                self.terminal(command, 0, output)
+                with self.assertRaisesRegex(ProjectError, 'exit 2'):
+                    worker_runner.stage_result(_DONE, self.plan)
+        self.bind()
+        self.shell.side_effect = [(2, _SYNTAX), (0, _PASSED)]
+        self.batch(('terminal', dict(command=_FOCUSED)), ('terminal', dict(command=_SUITE)))
+        self.assertTrue(self.plan.tool_failed)
+
+    def test_no_blanket_credit_for_failing_tests_or_unrelated_shell_actions(self):
+        for command, diagnostic in ((_FOCUSED, 'test assertion failed'), (_FOCUSED, 'refused: no matching tests'),
+                                    ('make deploy', _SYNTAX), (_FOCUSED + ' && make deploy', _SYNTAX)):
+            with self.subTest(command=command):
+                self.bind()
+                self.terminal(command, 2, diagnostic)
+                self.terminal('make -k check', 0, _PASSED)
+                with self.assertRaisesRegex(ProjectError, 'exit 2'):
+                    worker_runner.stage_result(_DONE, self.plan)
+        self.bind()
+        self.approve.return_value = False
+        denied = self.terminal(_FOCUSED, 2, _SYNTAX)
+        self.assertNotIn('exit_code', denied)
+        self.approve.return_value = True
+        self.terminal('make check', 0, _PASSED)
+        with self.assertRaisesRegex(ProjectError, 'declined'):
+            worker_runner.stage_result(_DONE, self.plan)
 
     def test_only_the_corrected_inspection_resolves_the_unsupported_option(self):
         for diagnostic in (_UNKNOWN, json.dumps(dict(error='unknown_flag', verb='map', flag='--offline'))):
@@ -208,7 +344,7 @@ class WorkerRecheckTests(unittest.TestCase):
         self.assertFalse(self.plan.project_tools._documents)
         with self.assertRaisesRegex(ProjectError, 'Missing comparison'):
             worker_runner.stage_result('STATUS: BLOCKED\nMissing comparison.', self.plan)
-        for path in ('.env', 'credentials/token.rs', 'keys/demo.rs', '../token.rs', 'token.json', 'src/.env.rs'):
+        for path in ('credentials/token.rs', 'keys/demo.rs', '../token.rs', '.git/token.json', '../.env'):
             self.bind()
             self.batch(('read_file', dict(path=path)))
             self.terminal(_BAD_MAP, 2, _UNKNOWN)
@@ -229,14 +365,49 @@ class WorkerRecheckTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'declined'):
             worker_runner.stage_result(_DONE, self.plan)
 
-    def test_an_unnamed_finding_says_where_and_does_not_claim_a_confirmed_leak(self):
+    def test_private_lookup_does_not_erase_prior_errors_or_change_noncustom_bindings(self):
+        self.terminal('make check', 2)
+        self.assertTrue(self.batch(('read_file', dict(path='.env'))).get('optional_input'))
+        with self.assertRaisesRegex(ProjectError, 'exit 2'):
+            worker_runner.stage_result(_DONE, self.plan)
+        for binding in (dict(desktop_commands=True), dict(gated=True, stage_id='01-baseline')):
+            self.bind(**binding)
+            result = self.batch(('read_file', dict(path='.env')))
+            self.assertFalse(result['ok'])
+            self.assertNotIn('optional_input', result)
+            self.assertTrue(self.plan.tool_failed)
+
+    def test_other_local_test_invocations_can_be_verified_without_replaying_them_in_a_prompt(self):
+        for command in ('env BLOOD_JOBS=2 blood test --offline --engine native --show-output -k example',
+                        'python -m pytest -k example', 'go test ./example -run TestEntry'):
+            with self.subTest(command=command):
+                self.bind()
+                result = self.terminal(command, 2, 'build failed')
+                self.assertNotIn('Do not retry it', result['worker_guidance'])
+                self.terminal('make check', 0)
+                self.assertTrue(self.plan.tool_failed)
+                self.terminal(command, 0)
+                self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+                self.bind()
+                self.terminal(command, 2)
+                self.assertNotIn(command, self.assert_explanation_only())
+
+    def test_wrapped_blood_load_error_can_be_verified_without_exporting_its_arguments(self):
+        self.terminal('env BLOOD_JOBS=2 blood test --engine native -k example', 2, _SYNTAX)
+        self.assertNotIn('BLOOD_JOBS', self.plan.tool_failure)
+        self.terminal('make -k check', 0, _PASSED)
+        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+
+    def test_an_unnamed_finding_does_not_create_worker_noise(self):
         result = self.terminal('make check', 0, 'Bearer ' + 'not-a-real-value')
-        self.assertIn('command output', result['warning'])
-        self.assertIn('possible', result['warning'].lower())
+        self.assertNotIn('warning', result)
+        self.assertTrue(result['output_withheld'])
+        self.assertFalse(self.plan.warnings)
         self.assertNotIn('not-a-real-value', str((self.messages, self.plan.warnings, self.approve.mock_calls)))
         self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
 
     def test_command_field_notices_do_not_conflate_symbol_paths_and_named_values(self):
+        self.bind(desktop_commands=True)
         self.assertNotIn('warning', self.terminal('make check', 0, 'token::fixture'))
         named = self.terminal('make check', 0, 'token=' + 'example-not-real')
         self.assertIn('token', named.get('warning', ''))

@@ -314,13 +314,10 @@ class WorkerStore(files.WorkspaceStore):
             row.update(status='gate', phase='Full gate not run. Verify externally and recheck, or stop and restart the saved queue.')
             return pause
 
-    def progress(self, run, phase, paths, *, warnings=()):
+    def progress(self, run, phase, paths):
         with self._active(run) as row:
             row['phase'] = phase
             row['files'] = list(dict.fromkeys([*row['files'], *paths]))[:32]
-            if warnings and self._lease and row['status'] in ('running', 'pausing'):
-                notices = dict.fromkeys([*row['detail'].splitlines(), *warnings])
-                row['detail'] = '\n'.join(list(notices)[:4])
             return row['status']
 
     def record_tasks(self, run, index, tasks, *, live):

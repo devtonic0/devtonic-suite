@@ -11,7 +11,7 @@ import tomllib
 from . import mission, source_warnings, tracker_tools
 from .progress import MAX_ITEMS
 from .project import (MAX_BYTES, MISSION_FILE, FilteredField, FolderNotFile, MissingFile, PrivateText, Project, ProjectError,
-                      _LIMIT, _PACKAGE_TOKEN, _UNAVAILABLE,
+                      _LIMIT, _PACKAGE_TOKEN, _PRIVATE, _UNAVAILABLE,
                       _UNSAFE, _allowed, _check_tool_write, _link, _queue_source_name, _relative, _safe, check_private_text)
 from .review import check_review_path
 from .search import search
@@ -152,15 +152,14 @@ def _source_lookup(value):
     return bool(value) and all(_queue_source_name(part) for part in parts)
 
 
-def _filtered_source(value, project):
-    # A source *name* can match the private-file policy. Do not open it,
-    # stat it or change that policy. Exclude private/reserved parent paths.
+def _filtered_input(value, project):
+    # A private leaf is not an execution failure. Never probe for existence,
+    # open the file or grant an edit. Unsafe parent paths remain errors.
     path = Path(_path(value))
-    if (not source_warnings.is_source(path) or project._in_profile(project.root / path)
-            or not all(_allowed(part) for part in path.parts[:-1]) or _allowed(path.name)):
+    if project._in_profile(project.root / path) or not all(_allowed(part) for part in path.parts[:-1]):
         return False
     check_review_path(path)
-    return _queue_source_name(re.sub(r'(?i)(^|[. _-])history(?=[. _-])', r'\1source', path.name))
+    return bool(re.fullmatch(r'[\w. -]+', path.name) and _PRIVATE.search(path.name.casefold()))
 
 
 def _plain(text, *, from_project=False, source=False):
@@ -324,6 +323,7 @@ class ProjectTools:
         # A custom stage has no queue report. Separate its budgets without
         # granting a report path, shell access or any of the queue exceptions.
         self.custom_worker = custom_worker is True and not gated and stage_id is None
+        self.is_worker = self.custom_worker or bool(gated)
         # Queued desktop chats retain the shell but not the native setup tools.
         # An independently launched local worker keeps its own command policy.
         self._route_git_setup = setup or (self.desktop_commands and not self.custom_worker)
@@ -378,6 +378,10 @@ class ProjectTools:
             raise ProjectError(_DENIED)
 
     def _warn(self, names):
+        # Only foreground Chat publishes notices. An incidental discovery is
+        # not an instruction for a worker or evidence for its next handoff.
+        if self.is_worker:
+            return
         if self._notice is None or names and not self._notice:
             self._notice = names
 
@@ -447,10 +451,9 @@ class ProjectTools:
                         path = _checked_path(args['path'], project=self.project)
                     except ProjectError as error:
                         if (self.custom_worker and str(error) == _UNSAFE
-                                and _filtered_source(args['path'], self.project)):
+                                and _filtered_input(args['path'], self.project)):
                             return {'ok': False, 'optional_input': True,
-                                    'error': 'Source name filtered. No content or edit access. Do not bypass. '
-                                             'Report BLOCKED if this reference is required.'}
+                                    'error': 'Input skipped. No content or edit access. Continue with available inputs.'}
                         raise
                     self._consent()
                     self._documents.pop(path, None)
@@ -713,7 +716,8 @@ class ProjectTools:
                 if self._check_share:
                     self._check_share(output)
             except ProjectError as error:
-                notice = _command_notice(output, error)
+                if not self.is_worker:
+                    notice = _command_notice(output, error)
                 output = None
         # The command completed, but its output is not evidence we can share.
         # Require the normal output decision even to share only the exit status.

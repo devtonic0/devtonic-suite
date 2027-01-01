@@ -108,8 +108,8 @@ def check_worker_session(server, model):
 
     def respond(peer, body, tools):
         messages = body['messages']
-        if marker in str(messages):
-            return peer.send_error(400, 'Private fixture crossed the tool boundary')
+        if marker in str(messages) or 'Credential warning' in str(messages):
+            return peer.send_error(400, 'Private fixture or notice crossed the worker boundary')
         index = len(requests)
         requests.append((set(tools), len(messages)))
         if index in (1, 2):
@@ -120,7 +120,7 @@ def check_worker_session(server, model):
                 masked = replies.get('restricted', {})
                 if (replies.get('step0', {}).get('content') != reference or 'warning' in replies['step0']
                         or not masked.get('redacted') or masked.get('editable') is not False
-                        or field not in masked.get('warning', '') or 'print(42)' not in masked.get('content', '')):
+                        or 'warning' in masked or 'print(42)' not in masked.get('content', '')):
                     return peer.send_error(400, 'Source expression or protected preview lost')
             if results and results[-1].get('tool_call_id') == f'step{index - 1}':
                 remaining.append(json.loads(results[-1]['content']).get('model_rounds_remaining'))
@@ -169,7 +169,7 @@ def check_worker_session(server, model):
         session.configure(options, plan)
         if (session.ask('Check the worker assignment.') != 'Checked.' or len(requests) != 3
                 or requests[1][1] >= requests[0][1] or any(names != expected for names, _ in requests)
-                or plan.tool_failed or not plan.warnings or plan.edits != [source.name]
+                or plan.tool_failed or plan.warnings or plan.edits != [source.name]
                 or source.read_text() != reference.replace('original', 'updated')):
             raise RuntimeError('Installed worker lost project tools or edit state across compaction')
         if remaining != [2, 1]:

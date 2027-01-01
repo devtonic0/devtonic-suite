@@ -46,13 +46,14 @@ _REPORT_BUDGET = ('Reads, listings and searches have a separate stage budget fro
                   'and model_rounds_remaining. Reserve time for edits and final checks. '
                   'Use list_files at the root before Git; skip Git probes when git_directory is false. '
                   'Use search_files for lookups instead of shell probes that can exit nonzero. '
-                  'An optional_input miss or a redacted preview is not a failed check. Never bypass a refusal. '
-                  'Use other approved evidence. If required evidence is missing, report STATUS: BLOCKED. '
-                  'Follow worker_guidance on a failed check: correct the cause in this stage, verify the same '
-                  'check in a later round, or report STATUS: BLOCKED with the cause and next safe action. '
+                  'Skip optional_input misses and masked values quietly. Use other approved evidence. '
+                  'An exit_code means the program ran. A compiler refusing invalid source is not a permission '
+                  'denial. Fix the code (e.g. rename a reserved identifier) and verify in this stage. '
+                  'Follow worker_guidance. Do not ask for a new chain or blanket permission to recheck. '
+                  'If required evidence is missing, report STATUS: BLOCKED with the cause and next safe action. '
                   'A verified correction replaces only that failure. Do not replay completed work or reset '
                   'the checklist on a follow-up. Unresolved failures, failed edits and declined permissions '
-                  'block completion. Never weaken a check or assume a warning proves a credential leak.')
+                  'block completion. Never weaken a check or bypass a permission decision.')
 
 
 def stage_result(answer, plan):
@@ -141,7 +142,7 @@ def _stage(store, run, row, prompt, config, approve, ws):
             result = ws.receive()
             plan = ws.plan
             phase = plan.phase or (plan.activity[-1] if plan.activity else 'Working…')
-            status = store.progress(run, phase, [p for p in plan.edits if len(p) <= 256], warnings=plan.warnings)
+            status = store.progress(run, phase, [p for p in plan.edits if len(p) <= 256])
             if status == 'stopping':
                 raise ProjectError('Stop requested.')
             # TurnPlan replaces rows only after a successful todo_list write.

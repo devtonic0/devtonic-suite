@@ -399,10 +399,14 @@ class Studio:
             return self._workspace(name, args)
         locked = self.review.state(self.chat)['locked']
         if self.chains and worker_store.valid_request(name, args):
-            if name in ('workers.start', 'workers.queue'):
+            if name in ('workers.start', 'workers.queue', 'workers.recover', 'workers.startRecovered'):
                 self.chat.check_scope(args['id'], args['version'])
                 if (args['provider'], args['model']) != (self.chat.provider, self.chat.model):
                     raise ProjectError('The worker destination changed. Check the current model.')
+                if name == 'workers.recover':
+                    return self.chains.recover(self, args)
+                if name == 'workers.startRecovered':
+                    return self.chains.start(self, args['steps'], recovery=args)
                 return self.chains.start(self, args.get('steps'))
             return self.chains.control(self, args['run'], name.split('.')[1], args.get('revision'))
         if name == 'env.list' and project_env.valid_request(name, args):

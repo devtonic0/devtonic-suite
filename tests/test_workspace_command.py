@@ -273,7 +273,10 @@ class WorkspaceCommandTests(unittest.TestCase):
         result = self.run_tool("echo started > built.txt; printf '%s%s' pass word=fixture")
         self.assertEqual(self.marker.read_text().strip(), 'started')
         self.marker.unlink()
-        self.assertFalse(result['ok'])
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['exit_code'], 0)
+        self.assertTrue(result['output_withheld'])
+        self.assertIn('password', result['warning'])
         self.assertNotIn('fixture', str(result))
         def stop():
             end = monotonic() + 4

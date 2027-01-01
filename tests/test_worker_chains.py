@@ -996,6 +996,306 @@ class WorkerTests(unittest.TestCase):
         args = dict(id=chat['id'], version=chat['version'], provider=chat['provider'], model=chat['model'], steps=self.steps)
         return app.handle(app.epoch, 'workers.start', {**args, **changes})
 
+    def recover_args(self, app):
+        chat = app.chat.state()
+        row = app.state()['workers']['runs'][0]
+        return dict(id=chat['id'], version=chat['version'], provider=chat['provider'], model=chat['model'],
+                    run=row['id'], revision=row['revision'], status=row['status'])
+
+    def submit_recovery(self, app, args, steps):
+        return app.handle(app.epoch, 'workers.startRecovered', {**args, 'steps': steps})
+
+    def failed_chain(self, app):
+        self.steps = ['Inspect\nCompleted instructions', 'Fix ' + 'a' * 120 + '\nExact second step',
+                      'Verify\nThird step\n  Keep indentation']
+        run = self.start(app)
+        store = self.journal()
+        with store.claim(run):
+            store.complete_step(run, 'Previous handoff')
+            store.fail(run, 'Check failed')
+        app.chains.poll(app, force=True)
+        return self.recover_args(app)
+
+    def test_recovery_only_returns_exact_remaining_steps_for_a_fresh_review(self):
+        app = self.desk()
+        args = self.failed_chain(app)
+        self.assertEqual(app.state()['workers'].get('recovery'), {'run': args['run'], 'chat': args['id']})
+        before = app.state()
+        steps = app.handle(app.epoch, 'workers.recover', args)
+        self.assertEqual(steps, self.steps[1:])
+        self.assertEqual(app.state(), before)
+        self.assertNotIn('Exact second step', json.dumps(before))
+        self.assertNotIn('Third step', json.dumps(PhoneActions(app, controls=True).call('state', {}, worker_titles=True)))
+        for file in self.folder.rglob('*.json'):
+            self.assertNotIn(b'Exact second step', file.read_bytes())
+        self.assertEqual(len(self.launches), 1)
+        app.chains.confirm.assert_called_once()
+        steps[0] += '\nReview what remains'
+        app.chains.confirm.return_value = False
+        with self.assertRaisesRegex(ProjectError, 'declined'):
+            self.submit_recovery(app, args, steps)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', args), self.steps[1:])
+        self.assertEqual(len(self.launches), 1)
+        app.chains.confirm.return_value = True
+        new = self.submit_recovery(app, args, steps)
+        self.assertNotEqual(new, args['run'])
+        self.assertEqual(self.launches[-1][0][-1], steps)
+        self.assertNotIn('Previous handoff', app.chains.confirm.call_args.args[0])
+        self.assertEqual([row['status'] for row in self.journal().rows()], ['starting', 'failed'])
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        self.journal().fail(new, 'Initial check failed')
+        app.chains.poll(app, force=True)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', self.recover_args(app)), steps)
+
+    def test_recovery_validates_desktop_scope_and_exact_displayed_head(self):
+        app = self.desk()
+        args = self.failed_chain(app)
+
+        def decode(**changes):
+            return studio.decode(json.dumps(dict(token='t', id=1, epoch=app.epoch, name='workers.recover',
+                                                 args={**args, **changes})), 't')
+
+        self.assertIsNotNone(decode())
+        for bad in (dict(steps=[]), dict(index=1), dict(revision=True), dict(revision=-1), dict(status='stopped'),
+                    dict(run=args['run'][:8]), dict(id=True), dict(version=1.0)):
+            self.assertIsNone(decode(**bad))
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', args), self.steps[1:])
+        with patch.object(app.chat.workspace, 'project_access', False), self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        with patch.object(app.review, 'state', return_value={'locked': True}), self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        for bad in (dict(run='a' * 32), dict(revision=args['revision'] - 1), dict(status='interrupted'),
+                    dict(id=99), dict(version=args['version'] - 1), dict(model='other')):
+            with self.assertRaises(ProjectError):
+                app.handle(app.epoch, 'workers.recover', {**args, **bad})
+        with self.assertRaises(ProjectError):
+            app.phone_action('workers.recover', args, nullcontext())
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch - 1, 'workers.recover', args)
+        app.handle(app.epoch, 'chat.new', {'id': args['id']})
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', self.recover_args(app))
+        app.handle(app.epoch, 'chat.select', {'id': app.chat.active, 'target': args['id']})
+        app.handle(app.epoch, 'chat.route', dict(id=args['id'], provider='custom', model='other'))
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', self.recover_args(app))
+        app.handle(app.epoch, 'chat.route', dict(id=args['id'], provider='custom', model='demo'))
+        args = self.recover_args(app)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', args), self.steps[1:])
+        other = self.journal()
+        other.control(self.create(other), 'stop')  # Newer terminal record, not yet polled here.
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        self.assertEqual(len(self.launches), 1)
+
+    def test_recovery_rechecks_storage_even_with_same_run_and_revision(self):
+        app = self.desk()
+        args = self.failed_chain(app)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', args), self.steps[1:])
+        file, = (self.folder / 'workers').glob('*.json')
+        data = json.loads(file.read_text(encoding='utf-8'))
+        data['runs'][0]['results'] = []
+        file.write_text(json.dumps(data), encoding='utf-8')
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        self.assertNotIn('recovery', app.state()['workers'])
+
+    def test_recovery_cannot_fetch_an_unoffered_report(self):
+        app = self.desk()
+        run = self.start(app)
+        store = self.journal()
+        store.fail(run, 'Failed before poll')
+        row, = store.rows()
+        args = {**self.recover_args(app), 'status': row['status'], 'revision': row['revision']}
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        app.chains.poll(app, force=True)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', args), self.steps)
+
+    def test_recovery_start_cannot_race_a_profile_change_or_another_completed_run(self):
+        app = self.desk()
+        args = self.failed_chain(app)
+        draft = app.handle(app.epoch, 'workers.recover', args)
+        home.connection_changed()
+        with self.assertRaises(ProjectError):
+            self.submit_recovery(app, args, draft)
+        app.chains.confirm.assert_called_once()
+        self.assertNotIn('recovery', app.state()['workers'])
+        self.assertEqual(len(self.launches), 1)
+        args = self.failed_chain(app)
+        draft = app.handle(app.epoch, 'workers.recover', args)
+
+        def compete(description):
+            other = self.journal()
+            other.control(self.create(other), 'stop')
+            return True
+
+        app.chains.confirm.side_effect = compete
+        with self.assertRaises(ProjectError):
+            self.submit_recovery(app, args, draft)
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual(self.journal().rows()[0]['status'], 'stopped')
+
+    def test_recovery_submission_requires_the_desktop_draft_scope(self):
+        app = self.desk()
+        args = self.failed_chain(app)
+        request = {**args, 'steps': self.steps[1:]}
+
+        def decode(fields):
+            return studio.decode(json.dumps(dict(token='t', id=1, epoch=app.epoch, name='workers.startRecovered',
+                                                 args=fields)), 't')
+
+        self.assertIsNotNone(decode(request))
+        for key in request:
+            self.assertIsNone(decode({k: v for k, v in request.items() if k != key}))
+        for bad in (dict(revision=True), dict(status='done'), dict(run=''), dict(steps=None), dict(profile='other')):
+            self.assertIsNone(decode({**request, **bad}))
+        with self.assertRaises(ProjectError):
+            self.submit_recovery(app, args, self.steps)  # No draft fetched yet.
+        draft = app.handle(app.epoch, 'workers.recover', args)
+        with self.assertRaises(ProjectError):
+            app.phone_action('workers.startRecovered', request, nullcontext())
+        for bad in (dict(run='a' * 32), dict(status='interrupted'), dict(revision=args['revision'] + 1)):
+            with self.assertRaises(ProjectError):
+                self.submit_recovery(app, {**args, **bad}, draft)
+        app.handle(app.epoch, 'chat.new', {'id': args['id']})
+        with self.assertRaises(ProjectError):
+            self.submit_recovery(app, self.recover_args(app), draft)
+        app.handle(app.epoch, 'chat.select', {'id': app.chat.active, 'target': args['id']})
+        with self.assertRaises(ProjectError):
+            self.submit_recovery(app, self.recover_args(app), draft)  # Same chat, new version.
+        app.chains.confirm.assert_called_once()
+        self.assertEqual(len(self.launches), 1)
+
+    def test_recovery_submission_after_poll_retires_offer_never_becomes_manual(self):
+        app = self.desk()
+        other = self.journal()
+        for change in (home.connection_changed, lambda: other.control(self.create(other), 'stop')):
+            args = self.failed_chain(app)
+            draft = app.handle(app.epoch, 'workers.recover', args)
+            change()
+            app.chains.poll(app, force=True)
+            self.assertNotIn('recovery', app.state()['workers'])
+            before = other.rows()
+            app.chains.confirm.reset_mock()
+            with self.assertRaisesRegex(ProjectError, 'Remaining stages unavailable'):
+                self.submit_recovery(app, args, draft)
+            app.chains.confirm.assert_not_called()
+            self.assertEqual(other.rows(), before)
+        self.assertEqual(len(self.launches), 2)
+        self.start(app, steps=draft)  # A genuinely manual launch remains possible.
+        app.chains.confirm.assert_called_once()
+
+    def test_recovery_reservation_compares_the_reviewed_record_under_lock(self):
+        app = self.desk()
+        store, other = app.chains.store, self.journal()
+        reserve = store.reserve
+
+        def compete(*args, **kwargs):
+            if same_head:
+                file, = (self.folder / 'workers').glob('*.json')
+                data = json.loads(file.read_text(encoding='utf-8'))
+                data['runs'][0]['results'] = []  # Same ID, revision and status.
+                file.write_text(json.dumps(data), encoding='utf-8')
+            else:
+                other.control(self.create(other), 'stop')
+            return reserve(*args, **kwargs)
+
+        for same_head in (False, True):
+            args = self.failed_chain(app)
+            draft = app.handle(app.epoch, 'workers.recover', args)
+            app.chains.confirm.reset_mock()
+            with patch.object(store, 'reserve', compete), self.assertRaises(ProjectError):
+                self.submit_recovery(app, args, draft)
+            app.chains.confirm.assert_called_once()
+            self.assertEqual(other.rows()[0]['status'], 'failed' if same_head else 'stopped')
+        self.assertEqual(len(self.launches), 2)
+
+    def test_recovery_rechecks_scope_after_review_and_after_reservation(self):
+        app = self.desk()
+        args = self.failed_chain(app)
+        draft = app.handle(app.epoch, 'workers.recover', args)
+
+        def switch(description):
+            app.handle(app.epoch, 'chat.new', {'id': args['id']})
+            return True
+
+        app.chains.confirm.side_effect = switch
+        with self.assertRaises(ProjectError):
+            self.submit_recovery(app, args, draft)
+        self.assertNotEqual(app.chat.active, args['id'])
+        self.assertEqual(len(self.journal().rows()), 1)
+        app.chains.confirm.side_effect = None
+        app.handle(app.epoch, 'chat.select', {'id': app.chat.active, 'target': args['id']})
+        args = self.recover_args(app)
+        draft = app.handle(app.epoch, 'workers.recover', args)
+        store = app.chains.store
+        reserve = store.reserve
+
+        def replace(*args, **kwargs):
+            run = reserve(*args, **kwargs)
+            home.connection_changed()
+            return run
+
+        with patch.object(store, 'reserve', replace), self.assertRaises(ProjectError):
+            self.submit_recovery(app, args, draft)
+        self.assertEqual([row['status'] for row in store.rows()], ['failed', 'failed'])
+        self.assertEqual(len(self.launches), 1)
+        self.assertNotIn('recovery', app.state()['workers'])
+        self.assertFalse(app.chat.pending_workers())
+
+    def test_recovery_lost_on_profile_change_or_reopening_same_project(self):
+        app = self.desk()
+        for change in (home.connection_changed, lambda: app.choose(self.project, resume=True)):
+            args = self.failed_chain(app)
+            self.assertEqual(app.handle(app.epoch, 'workers.recover', args), self.steps[1:])
+            change()
+            with self.assertRaises(ProjectError):
+                app.handle(app.epoch, 'workers.recover', self.recover_args(app))
+            app.chains.poll(app, force=True)
+            self.assertNotIn('recovery', app.state()['workers'])
+
+    def test_interrupted_model_request_requires_its_actual_destination(self):
+        app = self.desk()
+        ws = app.chat.workspace
+        ws.busy, ws.actual_model = True, 'actual'
+        try:
+            run = app.chains.start(app, self.steps, plan=ws.plan)
+        finally:
+            ws.busy = False
+        store = self.journal()
+        with store.claim(run):
+            store.complete_step(run, 'One')
+            store.complete_step(run, 'Two')  # Lost lease before the last report.
+        app.chains.poll(app, force=True)
+        self.assertEqual(self.recover_args(app)['status'], 'interrupted')
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', self.recover_args(app))
+        app.handle(app.epoch, 'chat.route', dict(id=app.chat.active, provider='custom', model='actual'))
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', self.recover_args(app)), self.steps[2:])
+        self.assertEqual(len(self.launches), 1)
+
+    def test_phone_saved_queue_and_explicit_stop_never_offer_desktop_recovery(self):
+        app = self.desk()
+        self.failed_chain(app)
+        self.assertIn('recovery', app.state()['workers'])
+        for source in ('phone', 'queue', 'stop'):
+            if source == 'phone':
+                run = app.chains.start(app, self.steps, phone_admission=nullcontext())
+            else:
+                run = app.chains.start(app, None if source == 'queue' else self.steps)
+            self.assertNotIn('recovery', app.state()['workers'])
+            if source == 'stop':
+                app.handle(app.epoch, 'workers.stop', {'run': run})
+            else:
+                self.journal().fail(run, 'Not finished')
+            app.chains.poll(app, force=True)
+            self.assertNotIn('recovery', app.state()['workers'])
+            with self.assertRaises(ProjectError):
+                app.handle(app.epoch, 'workers.recover', self.recover_args(app))
+        self.assertEqual(self.command_scopes, [True, False, False, True])
+
     def test_decline_chat_only_and_stale_controls_cannot_dispatch(self):
         app = self.desk(allow=False)
         for changes in ({'model': 'other'}, {'version': -1}, {'id': 999}, {'steps': ['password=example']}):
@@ -1052,8 +1352,54 @@ class WorkerTests(unittest.TestCase):
             self.start(app)
         self.assertEqual(self.journal().rows()[0]['status'], 'failed')
         self.assertNotIn('private failure', repr(app.state()))
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', self.recover_args(app)), self.steps)
         app.tick()
         app.chains.spawn.assert_called_once()
+
+    def test_failed_model_spawn_retains_only_approved_in_memory_stages_until_scope_changes(self):
+        app = self.desk()
+        app.chains.spawn.side_effect = OSError('private failure')
+        steps = ['Inspect\nExact approved instructions', 'Verify\nCheck the fixture']
+        ws = app.chat.workspace
+        ws.busy, ws.actual_model = True, 'actual'
+        try:
+            with self.assertRaisesRegex(ProjectError, 'start'):
+                app.chains.start(app, steps, plan=ws.plan)
+        finally:
+            ws.busy = False
+        row, = self.journal().rows()
+        self.assertEqual((row['status'], row['model']), ('failed', 'actual'))
+        self.assertFalse(app.chat.pending_workers())
+        self.assertNotIn('Exact approved instructions', json.dumps(app.state()))
+        for file in self.folder.rglob('*.json'):
+            self.assertNotIn(b'Exact approved instructions', file.read_bytes())
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', self.recover_args(app))
+        app.handle(app.epoch, 'chat.route', dict(id=app.chat.active, provider='custom', model='actual'))
+        args = self.recover_args(app)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', args), steps)
+        home.connection_changed()
+        app.chains.poll(app, force=True)
+        self.assertNotIn('recovery', app.state()['workers'])
+        with self.assertRaises(ProjectError):
+            app.handle(app.epoch, 'workers.recover', args)
+        app.chains.confirm.assert_called_once()
+        app.chains.spawn.assert_called_once()
+
+    def test_failed_spawn_cannot_keep_an_offer_after_stop_wins_the_reservation(self):
+        app = self.desk()
+        self.failed_chain(app)
+
+        def stop(store, run, *args, **kwargs):
+            self.journal().control(run, 'stop')
+            raise OSError('private failure')
+
+        app.chains.spawn.side_effect = stop
+        with self.assertRaises(ProjectError):
+            self.start(app)
+        self.assertNotIn('recovery', app.state()['workers'])
+        self.assertEqual(app.state()['workers']['runs'][0]['status'], 'stopped')
+        self.assertFalse(app.chat.pending_workers())
 
     def test_desktop_forwards_the_displayed_revision_not_the_latest_one(self):
         app = self.desk()

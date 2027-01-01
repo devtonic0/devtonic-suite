@@ -1,9 +1,11 @@
 """Turn-local tools. Never dispatch names via the Agent's general tool registry."""
 import json
+from pathlib import Path
 import re
 
+from . import source_warnings
 from .profile import _unique
-from .project import ProjectError, check_private_text
+from .project import PrivateText, ProjectError, check_private_text
 from .worker_store import MAX_STAGES
 
 
@@ -53,17 +55,23 @@ def _row_shape(item, *, partial=False):
     return {key: value for key, value in item.items() if value is not None}
 
 
-def _check_share(value):
+def _check_share(value, *, source=False):
     # Check strings before JSON escaping can conceal sensitive spans.
     if isinstance(value, str):
         from agent.redact import redact_sensitive_text
-        check_private_text(value)
+        check_private_text(value, source=source)
         if redact_sensitive_text(value, force=True, redact_url_credentials=True) != value:
-            raise ProjectError('Tool result withheld because it may contain private information.')
+            # Require the Agent's source check on the original (including any
+            # registered values) AND the strict scan on all other assignments.
+            view = source_warnings.references(value) if source else value
+            if (view == value or redact_sensitive_text(value, code_file=True, force=True,
+                                                        redact_url_credentials=True) != value
+                    or redact_sensitive_text(view, force=True, redact_url_credentials=True) != view):
+                raise PrivateText(value, 'Tool result withheld because it may contain private information.')
     elif isinstance(value, dict):
         for key, item in value.items():
             _check_share(key)
-            _check_share(item)
+            _check_share(item, source=source and key == 'content' and isinstance(item, str))
     elif isinstance(value, (list, tuple)):
         for item in value:
             _check_share(item)
@@ -100,6 +108,7 @@ class TurnPlan:
         self.edits = []
         self.tool_failed = False
         self.tool_failure = ''
+        self.warnings = []
         self.checklist_error = ''
         self.unresolved_lookup = False
         self.launch_chain = None
@@ -274,16 +283,27 @@ class TurnPlan:
                 data = self.project_tools.call(name, args)
                 if self.stage_budgets and remaining <= 10:
                     data[f'{bucket}_calls_remaining'] = remaining
-            _check_share(data)
+            source = (name == 'read_file' and data.get('ok') is True and data.get('path') == args.get('path')
+                      and isinstance(data.get('path'), str) and source_warnings.is_source(Path(data['path'])))
+            _check_share(data, source=source)
             result = json.dumps(data, allow_nan=False, ensure_ascii=False)
             if len(result) > 400_000:
                 raise ProjectError('Tool result too large. Request a smaller range.')
+            warning = data.get('warning')
+            if (name in ('read_file', 'search_files', 'terminal') and isinstance(warning, str)
+                    and warning.startswith('Credential warning — ') and len(warning) <= 400
+                    and warning not in self.warnings and len(self.warnings) < 4):
+                self.warnings = [*self.warnings, warning]
             if 'error' not in data:
-                status = 'Done'
+                status = 'Exit 0 · output withheld' if data.get('output_withheld') else 'Done'
                 if name in ('edit_file', 'write_file') and data.get('ok') and data.get('path'):
                     self.edits = [*self.edits, data['path']]
                     if self.unresolved_lookup and data['path'] == self.project_tools.handoff:
                         self.unresolved_lookup = False
+            elif (name in ('read_file', 'list_files') and self.project_tools.custom_worker
+                  and data.get('optional_input') is True):
+                # No bytes or edit authority. Never clear a previous failure.
+                status = 'Unavailable'
             elif name in ('read_file', 'list_files') and data.get('lookup_unavailable') is True:
                 # Only a subsequent save of this stage's own report can resolve
                 # discovery. Never erase a failed action or a declined decision.

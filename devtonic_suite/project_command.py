@@ -575,13 +575,13 @@ def _run(project, command, argv, versions, stopped, job, *, probe=None, index=No
         text = raw.decode('utf-8')
         return code, text.replace('\r\n', '\n') if job else text
     except UnicodeError:
-        if queue_check:
+        if name == 'make' or queue_check_supported(command):
             return code, None
         raise ProjectError(_WITHHELD) from None
 
 
 def run(project, command, ask, stopped, *, consent_read, queue_check=False):
-    """Return (exit status, text); a completed noisy Make or queue check may withhold text as None."""
+    """Return (exit status, text); a completed check can withhold its log as None."""
     name, args, path = _arguments(command)
     options = {'queue_check': True} if queue_check is True and queue_check_supported(command) else {}
     target = index = source = pin = None

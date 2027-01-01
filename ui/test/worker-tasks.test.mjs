@@ -4,7 +4,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { buildSync } from 'esbuild';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const directory = fileURLToPath(new URL('../', import.meta.url));
@@ -115,4 +116,134 @@ test('the failure reason stays above a long checklist, and a stale report is not
   const missing = render(Workers, [run], {}, { workerId: 'c'.repeat(32) });
   assert.match(missing, /Report no longer available/);
   assert.doesNotMatch(missing, /worker-checklist|Earlier work|Check B/);
+});
+
+const failed = { ...run, ended: 2, status: 'failed' };
+const destination = { id: 4, version: 2, provider: 'custom', model: 'demo' };
+const remaining = ['Two\nExact instructions', 'Three\nVerify the result'];
+
+test('old reports explain how to enter only outstanding work, never replay labels', () => {
+  const html = render(Workers, [failed]).split('</article>')[0];
+  assert.match(html, /enter only the remaining.*stage 2/i);
+  assert.match(html, /Review saved queue.*first unverified/i);
+  assert.doesNotMatch(html, /Review remaining stages/);
+});
+
+test('a closed originating chat or a different head offers manual recovery only', () => {
+  const state = { project: 'Demo', review: {}, chat: { ...chat, ...destination, busy: false, pending: [] },
+    workers: { runs: [failed], recovery: { run: failed.id, chat: 5 } } };
+  render(Workers, [], {}, { state });
+  assert.ok(!buttons.has('recover-chain'));
+  state.workers = { runs: [run, { ...failed, id: 'b'.repeat(32) }], recovery: { run: 'b'.repeat(32), chat: 4 } };
+  render(Workers, [], {}, { state, workerId: 'b'.repeat(32) });
+  assert.ok(!buttons.has('recover-chain'));
+});
+
+// Mount the real panel with controlled native replies and no browser or Agent.
+function mount(t) {
+  globalThis.window = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(Object.assign(new EventTarget(), { nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget() }));
+  t.after(() => { act(() => root.unmount()); delete globalThis.window; delete globalThis.IS_REACT_ACT_ENVIRONMENT; });
+  const controls = new Map(), calls = [];
+  const Control = react.forwardRef((props, ref) => {
+    const key = props['data-action'] || props['aria-label'];
+    react.useLayoutEffect(() => { controls.set(key, props); return () => controls.delete(key); });
+    react.useImperativeHandle(ref, () => ({ focus() {} }), []);
+    return react.Children.toArray(props.children).filter(react.isValidElement);
+  });
+  const client = { ...react, createElement: (type, ...args) => createElement(typeof type === 'string' ? Control : type, ...args) };
+  const panel = {};
+  compileFunction(bundle.outputFiles[0].text, ['module', 'require'])(panel,
+    id => id === 'react' ? client : id === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : require(id));
+  const state = { epoch: 1, project: 'Fixture', review: {}, chat: { ...chat, ...destination, busy: false, pending: [] },
+    workers: { runs: [failed], recovery: { run: failed.id, chat: 4 } } };
+  const app = { state, calls, reply: remaining, markDirty: (_, value) => { app.dirty = value; },
+    call: async (...args) => { calls.push(args); return app.reply; }, openWorker() {}, notify() {},
+    get: key => controls.get(key),
+    show: () => act(() => root.render(createElement(panel.exports.StudioContext.Provider, { value: { ...app } },
+      createElement(panel.exports.Workers)))) };
+  app.show();
+  return app;
+}
+
+test('Review remaining stages fills a dirty editable draft; only Review chain asks to start', async t => {
+  const app = mount(t);
+  assert.deepEqual(app.calls, []);
+  const html = render(Workers, [], {}, { state: app.state });
+  assert.match(html.split('</article>')[0], /Review remaining stages/);
+  assert.match(html, /edits remain/i);
+  assert.match(html, /handoff/i);
+  await act(async () => app.get('recover-chain').onClick());
+  assert.deepEqual(app.calls, [['workers.recover', { ...destination, run: failed.id, revision: 2, status: 'failed' }]]);
+  assert.equal(app.dirty, true);
+  assert.deepEqual([1, 2].map(n => app.get(`Stage ${n}`).value), remaining);
+  act(() => app.get('Stage 1').onChange({ target: { value: 'Finish the edit' } }));
+  // Viewing a different report must not retarget the edited draft.
+  app.state.workers.runs.push({ ...failed, id: 'c'.repeat(32) });
+  app.workerId = 'c'.repeat(32);
+  app.show();
+  app.reply = 'b'.repeat(32);
+  await act(async () => app.get('review-chain').onClick());
+  assert.deepEqual(app.calls.slice(1), [['workers.startRecovered', { ...app.calls[0][1], steps: ['Finish the edit', remaining[1]] }]]);
+  assert.equal(app.dirty, false);
+});
+
+test('a stale recovery cannot be rebound or fall back to a manual start', async t => {
+  const app = mount(t);
+  await act(async () => app.get('recover-chain').onClick());
+  const held = app.get('review-chain');
+  app.state.chat.version++;
+  app.show();
+  assert.ok(app.get('review-chain').disabled);
+  assert.ok(!app.get('bind-chain'));
+  delete app.state.workers.recovery;
+  app.show();
+  app.reply = false;
+  await act(async () => held.onClick());
+  assert.deepEqual(app.calls.slice(1), [['workers.startRecovered', { ...app.calls[0][1], steps: remaining }]]);
+  assert.equal(app.dirty, true);
+});
+
+test('manual stages stay independent of a visible recovery offer', async t => {
+  const app = mount(t);
+  act(() => app.get('Stage 1').onChange({ target: { value: 'Separate task' } }));
+  app.reply = 'b'.repeat(32);
+  await act(async () => app.get('review-chain').onClick());
+  assert.deepEqual(app.calls, [['workers.start', { ...destination, steps: ['Separate task'] }]]);
+});
+
+test('recovery never replaces a separate draft or redirects a recovered draft to another model', async t => {
+  const app = mount(t);
+  assert.ok(app.get('recover-chain'));
+  const edit = value => act(() => app.get('Stage 1').onChange({ target: { value } }));
+  edit('Unrelated');
+  assert.ok(app.get('recover-chain').disabled);
+  await act(async () => app.get('recover-chain').onClick());
+  assert.equal(app.get('Stage 1').value, 'Unrelated');
+  assert.deepEqual(app.calls, []);
+  edit('');
+  await act(async () => app.get('recover-chain').onClick());
+  app.state.chat = { ...app.state.chat, model: 'another', version: 3 };
+  app.show();
+  assert.ok(app.get('review-chain').disabled);
+  assert.ok(!app.get('bind-chain'));
+});
+
+test('a late recovery after a new head, chat switch or panel close never dirties the draft', async t => {
+  const app = mount(t);
+  for (const change of [() => { app.state.chat.version++; },
+    () => window.dispatchEvent(new CustomEvent('studio:tab-closed', { detail: 'workers' })),
+    () => { app.state.workers.runs = [{ ...failed, revision: 3 }]; }]) {
+    assert.ok(app.get('recover-chain'));
+    let finish;
+    app.reply = new Promise(resolve => { finish = resolve; });
+    act(() => { app.get('recover-chain').onClick(); });
+    act(change);
+    app.show();
+    await act(async () => finish(remaining));
+    assert.equal(app.get('Stage 1').value, '');
+    assert.ok(!app.dirty);
+  }
+  assert.equal(app.calls.length, 3);
 });

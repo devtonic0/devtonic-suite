@@ -13,6 +13,7 @@ from .worker_profile import BUSY, profile_access
 
 ACTIVE = ('starting', 'running', 'pausing', 'paused', 'gate', 'stopping')
 FINAL = ('done', 'failed', 'stopped', 'interrupted')
+RECOVERABLE = ('failed', 'interrupted')
 MAX_STAGES = 32
 _LIMIT = 2 * 1024 * 1024
 _KEEP = 12
@@ -25,6 +26,14 @@ def run_id(value):
 
 
 def valid_request(name, args):
+    if name in ('workers.recover', 'workers.startRecovered'):
+        fields = {'id', 'version', 'provider', 'model', 'run', 'revision', 'status'}
+        if name == 'workers.startRecovered':
+            fields.add('steps')
+        return (args.keys() == fields and isinstance(args.get('steps', []), list)
+                and run_id(args['run']) and args['status'] in RECOVERABLE
+                and all(type(args[k]) is int and 0 <= args[k] < 2**53 for k in ('id', 'version', 'revision'))
+                and bool(public_route(args['provider'], args['model'])))
     if name in ('workers.start', 'workers.queue'):
         return (args.keys() == {'id', 'version', 'provider', 'model'} | ({'steps'} if name == 'workers.start' else set())
                 and type(args['id']) is int and type(args['version']) is int
@@ -65,6 +74,10 @@ def steps_for(steps):
     return [s.strip() for s in steps]
 
 
+def stage_labels(steps):
+    return [s.split('\n', 1)[0][:100] for s in steps]
+
+
 def _validate(rows):
     if not isinstance(rows, list) or len(rows) > _KEEP:
         raise ProjectError(_BAD)
@@ -93,6 +106,12 @@ def _validate(rows):
 
 
 def _finish(row, state, detail=''):
+    # Keep host notices separate from completed handoffs, which pass verbatim
+    # to the next stage. Never let a later empty detail erase a notice.
+    if row['detail']:
+        detail = '\n'.join(filter(None, (row['detail'], detail)))
+        if len(detail) > 4000:
+            detail = detail[:3999] + '…'
     row.update(status=state, detail=detail, ended=int(time()), phase='')
 
 
@@ -219,15 +238,17 @@ class WorkerStore(files.WorkspaceStore):
         with self._transaction() as (rows, _, __):
             return rows
 
-    def reserve(self, provider, model, steps, *, check=None, expected_head=None):
+    def reserve(self, provider, model, steps, *, check=None, expected_head=None, expected_report=None):
         steps = steps_for(steps)
-        labels = [s.split('\n', 1)[0][:100] for s in steps]
+        labels = stage_labels(steps)
         # Hand off from the final consent check to the durable starting row.
         with profile_access():
             if check is not None:
                 check()
             with self._transaction(start=True) as (rows, _, __):
-                if expected_head is not None and journal_head(rows) != expected_head:
+                # Recovery also depends on the exact handoffs, not just the control revision.
+                if (expected_head is not None and journal_head(rows) != expected_head
+                        or expected_report is not None and (not rows or rows[0] != expected_report)):
                     raise ProjectError(_STALE)
                 if rows and rows[0]['status'] in ACTIVE:
                     raise ProjectError('A worker chain is already active in this project. Open Workers.')
@@ -293,10 +314,13 @@ class WorkerStore(files.WorkspaceStore):
             row.update(status='gate', phase='Full gate not run. Verify externally and recheck, or stop and restart the saved queue.')
             return pause
 
-    def progress(self, run, phase, paths):
+    def progress(self, run, phase, paths, *, warnings=()):
         with self._active(run) as row:
             row['phase'] = phase
             row['files'] = list(dict.fromkeys([*row['files'], *paths]))[:32]
+            if warnings and self._lease and row['status'] in ('running', 'pausing'):
+                notices = dict.fromkeys([*row['detail'].splitlines(), *warnings])
+                row['detail'] = '\n'.join(list(notices)[:4])
             return row['status']
 
     def record_tasks(self, run, index, tasks, *, live):

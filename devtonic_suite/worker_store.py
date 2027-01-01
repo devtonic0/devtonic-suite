@@ -1,13 +1,15 @@
 """One active chain per verified folder and profile. Never execute a journal entry."""
 from contextlib import contextmanager, ExitStack
 import os
+from pathlib import Path
 import re
 from secrets import token_hex
+import stat
 from time import time
 
 from . import worker_tasks, workspace_store as files
 from .profile import public_route
-from .project import ProjectError, check_private_text
+from .project import MissingFile, ProjectError, _safe, check_private_text
 from .worker_profile import BUSY, profile_access
 
 
@@ -19,10 +21,50 @@ _LIMIT = 2 * 1024 * 1024
 _KEEP = 12
 _BAD = 'Cannot verify this worker record. Check the project and profile.'
 _STALE = 'Worker status changed. Check Workers before trying again.'
+# v2 readers require a nonempty label list and reject additional fields. Reserve
+# a host-only phase until queue_labels installs the actual assignments. Older
+# rows have no such marker; their labels alone cannot identify a queue.
+_QUEUE_SELECTION = 'Queue selection'
+
+
+def queue_unselected(row):
+    return row.get('phase') == _QUEUE_SELECTION
 
 
 def run_id(value):
     return isinstance(value, str) and bool(re.fullmatch('[0-9a-f]{32}', value))
+
+
+def _queue_presence(project):
+    from .project_command import QUEUE_SCRIPT
+    script = Path(QUEUE_SCRIPT)
+    try:
+        with project._folder(script.parent) as folder:
+            try:
+                info = folder.stat(script.name)
+            except FileNotFoundError:
+                return 'missing'
+            if _safe(info, project.identity[0]) and stat.S_ISREG(info.st_mode):
+                return 'present'
+    except MissingFile:
+        return 'missing'
+    except ProjectError:
+        pass  # An unverified path must never be described as missing.
+    return 'unavailable'
+
+
+def worker_status(project):
+    return worker_status_snapshot(project)[0]
+
+
+def worker_status_snapshot(project):
+    # Use the same lease reconciliation as Workers. Never return journal prose to Chat.
+    rows = WorkerStore(project).rows()
+    view = {'active_run': rows[0]['id'] if rows and rows[0]['status'] in ACTIVE else None,
+            'runs': [dict(id=row['id'], status=row['status'], completed=len(row['results']),
+                          total=None if queue_unselected(row) else len(row['labels'])) for row in rows],
+            'queue_script': _queue_presence(project)}
+    return view, journal_head(rows)
 
 
 def valid_request(name, args):
@@ -97,6 +139,8 @@ def _validate(rows):
                 or not isinstance(row['files'], list) or len(row['files']) > 32
                 or not all(_plain(path, 256) for path in row['files'])
                 or row['phase'] != '' and not _plain(row['phase'], 160)
+                or queue_unselected(row) and (len(row['labels']) != 1 or row['results'] or 'tasks' in row
+                                              or row['status'] in ('pausing', 'paused', 'gate'))
                 or row['detail'] != '' and not _plain(row['detail'], 4000)
                 or 'tasks' in row and not worker_tasks.valid(row)):
             raise ProjectError(_BAD)
@@ -112,7 +156,7 @@ def _finish(row, state, detail=''):
         detail = '\n'.join(filter(None, (row['detail'], detail)))
         if len(detail) > 4000:
             detail = detail[:3999] + '…'
-    row.update(status=state, detail=detail, ended=int(time()), phase='')
+    row.update(status=state, detail=detail, ended=int(time()), phase=_QUEUE_SELECTION if queue_unselected(row) else '')
 
 
 def _expire_start(row):
@@ -162,7 +206,7 @@ def check_reservations(area, folder):
 
 def _control_state(row):
     # A handoff can stay 'running'. Activity and edited files never change the target.
-    return row['status'], len(row['results']), tuple(row['labels'])
+    return row['status'], len(row['results']), tuple(row['labels']), queue_unselected(row)
 
 
 def journal_head(rows):
@@ -239,8 +283,8 @@ class WorkerStore(files.WorkspaceStore):
             return rows
 
     def reserve(self, provider, model, steps, *, check=None, expected_head=None, expected_report=None):
-        steps = steps_for(steps)
-        labels = stage_labels(steps)
+        labels = ['Read the project queue'] if steps is None else stage_labels(steps_for(steps))
+        phase = _QUEUE_SELECTION if steps is None else ''
         # Hand off from the final consent check to the durable starting row.
         with profile_access():
             if check is not None:
@@ -254,7 +298,7 @@ class WorkerStore(files.WorkspaceStore):
                     raise ProjectError('A worker chain is already active in this project. Open Workers.')
                 run = token_hex(16)
                 rows.insert(0, dict(id=run, revision=0, status='starting', started=int(time()), ended=0,
-                                    provider=provider, model=model, labels=labels, results=[], phase='', files=[], detail=''))
+                                    provider=provider, model=model, labels=labels, results=[], phase=phase, files=[], detail=''))
                 del rows[_KEEP:]
                 return run
 
@@ -277,9 +321,10 @@ class WorkerStore(files.WorkspaceStore):
                 self._lease = None
 
     @contextmanager
-    def _active(self, run):
+    def _active(self, run, *, stage=False):
         with self._transaction() as (rows, _, __):
-            if not rows or rows[0]['id'] != run or rows[0]['status'] not in ACTIVE:
+            if (not rows or rows[0]['id'] != run or rows[0]['status'] not in ACTIVE
+                    or stage and queue_unselected(rows[0])):
                 raise ProjectError(_STALE)
             yield rows[0]
 
@@ -304,10 +349,10 @@ class WorkerStore(files.WorkspaceStore):
         with self._active(run) as row:
             if not self._lease or row['status'] != 'running' or row['results'] or row.get('tasks'):
                 raise ProjectError(_STALE)
-            row['labels'] = [s[:100] for s in labels]
+            row.update(labels=[s[:100] for s in labels], phase='')
 
     def wait_for_gate(self, run):
-        with self._active(run) as row:
+        with self._active(run, stage=True) as row:
             if not self._lease or row['status'] not in ('running', 'pausing'):
                 raise ProjectError(_STALE)
             pause = row['status'] == 'pausing'
@@ -316,12 +361,14 @@ class WorkerStore(files.WorkspaceStore):
 
     def progress(self, run, phase, paths):
         with self._active(run) as row:
-            row['phase'] = phase
+            # Activity can neither mark nor resolve a queue reservation.
+            if not queue_unselected(row) and phase != _QUEUE_SELECTION:
+                row['phase'] = phase
             row['files'] = list(dict.fromkeys([*row['files'], *paths]))[:32]
             return row['status']
 
     def record_tasks(self, run, index, tasks, *, live):
-        with self._active(run) as row:
+        with self._active(run, stage=True) as row:
             if row['status'] == 'stopping':
                 return  # A late reply must not replace the last observed checklist.
             if not self._lease or type(index) is not int or not worker_tasks.can_report(row, index):
@@ -334,7 +381,7 @@ class WorkerStore(files.WorkspaceStore):
             stages[index] = worker_tasks.snapshot(tasks, live=live)
 
     def complete_step(self, run, result, *, pause=False):
-        with self._active(run) as row:
+        with self._active(run, stage=True) as row:
             if row['status'] == 'stopping':
                 _finish(row, 'stopped')
             elif not self._lease or row['status'] not in ('running', 'pausing'):

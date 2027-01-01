@@ -69,10 +69,9 @@ class FolderNotFile(ProjectError):
 
 
 class PrivateText(ProjectError):
-    def __init__(self, text, message='This looks like private data. Use a separate secure editor.'):
+    def __init__(self, text=None, message='This looks like private data. Use a separate secure editor.'):
+        # The sharing boundary can pass rejected text. Keep only the fixed message.
         super().__init__(message)
-        # A rejected preview carries only the validated names of omitted literals.
-        self.names = text.names if isinstance(text, source_warnings.Preview) else source_warnings.names_in(text)
 
 
 class FilteredField(PrivateText):
@@ -150,13 +149,13 @@ def check_private_text(text, *, for_tools=False, source=False):
     for form in forms:
         if (_CREDENTIAL.search(form) or for_tools and _PACKAGE_TOKEN.search(form)
                 or source and source_warnings.has_literal(form)):
-            raise PrivateText(form)
+            raise PrivateText()
         for field in _FIELD.finditer(form):
             if not _bare_field(field):
-                raise PrivateText(form)
+                raise PrivateText()
             bare = True
     if bare:
-        raise FilteredField(normalized)
+        raise FilteredField()
 
 
 def _allowed(name):

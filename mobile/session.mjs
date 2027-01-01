@@ -86,19 +86,25 @@ export function workerNotice(shared) {
 export function workerView(row, shared) {
   const { status, count, done, checklist } = row;
   const live = status === 'running' || status === 'pausing';
-  const stage = `Stage ${Math.min(done + 1, count)} of ${count}`;
-  const title = shared === true && row.title;
-  const active = live && checklist?.live;
-  const current = active && shared === true && checklist.current;
+  const tone = status === 'done' ? 'green' : status === 'failed' ? 'red' : live || status === 'starting' ? 'accent' : 'amber';
   const note = {
     gate: 'Verify on your computer, then recheck the gate. This stage hasn’t passed yet.',
     failed: 'Check Workers on your computer for the failure details.',
     interrupted: 'Check Workers on your computer before restarting.',
     stopping: 'Waiting for the worker to stop.',
   }[status];
+  // The positive count on a v1 reservation is not a selected stage.
+  if (row.queueUnselected === true) {
+    return { status: workerStatus[status], tone, note,
+      title: live || status === 'starting' ? 'Reading saved queue…' : 'No assignments selected' };
+  }
+  const stage = `Stage ${Math.min(done + 1, count)} of ${count}`;
+  const title = shared === true && row.title;
+  const active = live && checklist?.live;
+  const current = active && shared === true && checklist.current;
   return {
     status: workerStatus[status],
-    tone: status === 'done' ? 'green' : status === 'failed' ? 'red' : live || status === 'starting' ? 'accent' : 'amber',
+    tone,
     title: title || (shared === true ? 'Title unavailable' : count === 1 ? 'Single worker' : `${count}-stage chain`),
     stage: status === 'paused' ? `Next · ${stage}` : stage,
     stageTitle: shared === true && row.stageTitle !== title && row.stageTitle,

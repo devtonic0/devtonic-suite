@@ -66,7 +66,7 @@ class AccessControlTests(unittest.TestCase):
     def test_always_allow_is_explicit_and_kind_specific(self):
         h = self.host
         h.decision.return_value = 'always'
-        for kind in ('read', 'edit', 'terminal', 'output', 'context'):
+        for kind in ('read', 'worker_status', 'edit', 'terminal', 'output', 'context'):
             with self.subTest(kind=kind):
                 preview = '["git", "status"]' if kind == 'terminal' else 'preview'
                 self.assertTrue(h.approve_project(*self.scope, kind, 'Check details', preview))
@@ -83,6 +83,18 @@ class AccessControlTests(unittest.TestCase):
                 h.approve_project(*self.scope, kind, 'Action', 'detail')
         h.modal = True
         self.assertFalse(h.approve_project(*self.scope, 'read', 'Action', 'detail'))
+
+    def test_worker_status_is_routine_for_project_access_but_not_chat_only(self):
+        h = self.host
+        h.worker.studio.config = Mock()
+        h.worker.studio.config.state.return_value = {'suite.review_tools': False}
+        request = (*self.scope, 'worker_status', 'Check status', 'Recent runs')
+        self.assertTrue(h.approve_project(*request))
+        h.permissions.allows.assert_called_once_with(self.project, 'local', 'fixture', 'worker_status', 'Recent runs')
+        h.permissions.allows.return_value = True
+        self.assertFalse(h.approve_project(*request, project_access=False))
+        h.decision.assert_not_called()
+        h.permissions.remember.assert_not_called()
 
     def test_native_confirmation_and_idle_state_are_required_for_full_access(self):
         h = self.host
@@ -391,6 +403,21 @@ class AccessControlTests(unittest.TestCase):
                     h.reply.assert_called_once_with(state=h.state)
                 if outcome in ('cancelled', 'unlinked'):
                     actions.call.assert_not_called()
+
+    def test_phone_receives_only_the_specific_missing_queue_refusal(self):
+        from devtonic_suite.worker_queue import MissingQueueSelector
+        h = self.host
+        h.phone, h.wx = Mock(), Mock()
+        actions = Mock(epoch=33)
+        for name, failure, expected in (('workerQueue', MissingQueueSelector(), MissingQueueSelector),
+                                        ('workerQueue', ProjectError('local detail'), ValueError),
+                                        ('workerStart', MissingQueueSelector(), ValueError)):
+            actions.call.side_effect = failure
+            result = Future()
+            h.queue_phone(h.phone, actions, name, {}, result)
+            h.worker.jobs.get_nowait()()
+            self.assertIs(type(result.exception()), expected)
+            self.assertNotIn('local detail', str(result.exception()))
 
     def test_open_edits_block_project_work_in_the_snapshot_and_at_admission(self):
         h = self.host

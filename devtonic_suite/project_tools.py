@@ -20,6 +20,7 @@ from .studio_files import _path
 
 _INVALID = 'Invalid arguments for this project tool.'
 _DENIED = 'Permission denied. Do not retry this request.'
+_UNVERIFIED_STATUS = object()
 _LOOKUP_HINT = ('No content shared. A filtered lookup is not evidence that a file is missing. '
                 'Use list_files for directories and member_manifests from the parent Cargo.toml for crate presence. '
                 'Do not bypass filters. If required evidence is unavailable, report STATUS: BLOCKED. '
@@ -41,7 +42,7 @@ SCHEMAS = [
     _schema('list_files', 'List a project folder, not recursively. Omit path for the root.', [], path=_PATH),
     _schema('read_file', 'Read saved UTF-8 text (LF). Follow next_offset for more. Read before editing. '
             'Cargo.toml can include member_manifests: presence of literal workspace manifests, even when '
-            'a token-related package name is hidden from listings. Null means unverified.',
+            'a member is hidden from listings. Null means unverified.',
             ['path'], path=_PATH, offset={'type': 'integer', 'minimum': 1, 'description': 'First line, 1-based'},
             limit={'type': 'integer', 'minimum': 1, 'maximum': _LINES}),
     _schema('search_files', 'Search project text for a literal phrase, or paths with names=true.',
@@ -90,6 +91,10 @@ _GIT_NAMES = {schema['name'] for schema in _GIT_SETUP}
 # guard, not a sandbox for arbitrary user-authorized code or build scripts.
 _GIT_COMMAND = re.compile(r'''(?:^|[\s;&|`(/\\"'])(?:gh(?:\.exe)?\b|git(?:\.exe)?["']?[ \t]++'''
                           r'''(?:[^;&|\n]*[ \t])?(?:init|add|commit|remote|push|send-pack|credential)\b)''', re.I)
+_WORKER_STATUS = _schema('read_worker_status', 'Check this project’s active Suite run and recent runs, newest first. '
+                         'Only IDs, statuses, completed/total stage counts and queue script presence. '
+                         'A null total means the queue has not been selected yet. '
+                         'Does not run the selector or read stage instructions.', [])
 _PROGRESS = [
     _schema('read_progress', 'Read saved Progress tasks and Mission phases with zero-based indices. '
             'Returns configured=false when there is no shared tracker.', []),
@@ -170,25 +175,6 @@ def _plain(text, *, from_project=False, source=False):
         check_private_text(text, for_tools=True, source=source)
 
 
-def _command_notice(text, error):
-    if not isinstance(error, PrivateText):
-        # Colours can trip the plain-text check before the privacy scan.
-        # Only use the stripped copy to classify an already withheld log.
-        text = re.sub(r'\x1b\[[0-9;]*m', '', text)
-        try:
-            check_private_text(text, for_tools=True)
-        except PrivateText as finding:
-            error = finding
-        else:
-            return source_warnings.names_in(text) or None
-    # Empty names request a generic warning (e.g. inline JSON). Suppress it
-    # only when the entire finding is a namespace path, not a mixed log.
-    if (isinstance(error, FilteredField) and not error.names
-            and re.fullmatch(r'(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*', text.strip(), re.ASCII)):
-        return None
-    return error.names
-
-
 def _diff(path, before, text):
     old = before.text if before else ''
     if old.count('\n') > 3000 or text.count('\n') > 3000:
@@ -248,13 +234,20 @@ def _member_manifests(project, document):
     return result
 
 
+class _SearchHit(dict):
+    """Only the approved preview goes into JSON. Keep its word bounds local to the host."""
+
+    def __init__(self, hit, preview):
+        super().__init__(path=hit.path.as_posix(), line=hit.line, preview=preview)
+        self.whole_words = hit.whole_words
+
+
 class _Files:
     """Apply the additional sharing exclusions even inside the bounded search walker."""
 
-    def __init__(self, project, check_share, warn):
+    def __init__(self, project, check_share):
         self.project = project
         self.check_share = check_share
-        self.warn = warn
 
     def listing(self, directory):
         entries, limited = self.project.listing(directory)
@@ -274,39 +267,31 @@ class _Files:
         # Apply both checks before paging or searching. A matching literal
         # can be omitted from a read-only view, never from an edit snapshot.
         source = bool(self.check_share and source_warnings.is_source(path))
+        document = self.project.read(path, preview=preview and source)
         try:
-            document = self.project.read(path, preview=preview and source)
-            try:
-                _plain(document.text, from_project=True)
-                if self.check_share:
-                    self.check_share(document.text, source=source)
-            except ProjectError as original:
-                if isinstance(document, source_warnings.Preview):
-                    raise PrivateText(document) from None
-                if not preview or not source or not isinstance(original, PrivateText):
-                    raise
-                document = source_warnings.preview(path, document.text)
-                if document is None:
-                    raise
-                try:
-                    _plain(document.text, source=True)
-                    self.check_share(document.text, source=True)
-                except ProjectError:
-                    raise original from None
+            _plain(document.text, from_project=True)
+            if self.check_share:
+                self.check_share(document.text, source=source)
+        except ProjectError as original:
             if isinstance(document, source_warnings.Preview):
-                self.warn(document.names)
-            return document
-        except PrivateText as error:
-            # A bare language token or documentation field alone isn't a
-            # credential finding. Actual masked literals were handled above.
-            if not isinstance(error, FilteredField):
-                self.warn(error.names)
-            raise
+                # A rejected preview cannot downgrade a hard failure to a bare field lookup.
+                raise PrivateText() from None
+            if not preview or not source or not isinstance(original, PrivateText):
+                raise
+            document = source_warnings.preview(path, document.text)
+            if document is None:
+                raise
+            try:
+                _plain(document.text, source=True)
+                self.check_share(document.text, source=True)
+            except ProjectError:
+                raise original from None
+        return document
 
 
 class ProjectTools:
     def __init__(self, project: Project, approve, stopped: Event, *, gated=False, stage_id=None, check_share=None,
-                 desktop_commands=False, progress=False, git_setup=False, custom_worker=False):
+                 desktop_commands=False, progress=False, git_setup=False, custom_worker=False, worker_status=False):
         setup = git_setup is True and not gated and stage_id is None and callable(check_share)
         project = project.for_tools(stage_id if gated else None, git_setup=setup)
         self.desktop_commands = desktop_commands is True and not gated and stage_id is None
@@ -316,6 +301,8 @@ class ProjectTools:
         self._git_declined = self._publication_requested = False
         if progress is True and not gated and stage_id is None and callable(check_share):
             self.schemas.extend(_PROGRESS)
+            if worker_status is True and not custom_worker:
+                self.schemas.append(_WORKER_STATUS)
         self._params = {s['name']: s['parameters'] for s in self.schemas}
         self.handoff = None
         if gated and stage_id and project._queue_path is not None:
@@ -323,15 +310,13 @@ class ProjectTools:
         # A custom stage has no queue report. Separate its budgets without
         # granting a report path, shell access or any of the queue exceptions.
         self.custom_worker = custom_worker is True and not gated and stage_id is None
-        self.is_worker = self.custom_worker or bool(gated)
         # Queued desktop chats retain the shell but not the native setup tools.
         # An independently launched local worker keeps its own command policy.
         self._route_git_setup = setup or (self.desktop_commands and not self.custom_worker)
         self.project = project
         self._gated = gated
         self._stage_id = stage_id
-        self._files = _Files(project, check_share, self._warn)
-        self._notice = None
+        self._files = _Files(project, check_share)
         self._approve = approve
         self._check_share = check_share
         self._stopped = stopped
@@ -339,6 +324,8 @@ class ProjectTools:
         self._command_idle = Event()
         self._command_idle.set()
         self._sharing = None
+        self._worker_sharing = None
+        self._worker_head = None
         self._documents = {}
         self._progress_snapshot = None
         self._progress_checked = False
@@ -377,40 +364,56 @@ class ProjectTools:
         if not self._sharing:
             raise ProjectError(_DENIED)
 
-    def _warn(self, names):
-        # Only foreground Chat publishes notices. An incidental discovery is
-        # not an instruction for a worker or evidence for its next handoff.
-        if self.is_worker:
-            return
-        if self._notice is None or names and not self._notice:
-            self._notice = names
+    def invalidate_worker_status(self):
+        self._worker_head = _UNVERIFIED_STATUS
+
+    def worker_head(self):
+        # None means no status requested. () is a verified empty journal.
+        if self._worker_head is _UNVERIFIED_STATUS:
+            raise ProjectError('No verified read_worker_status result. Do not launch after a failed or denied check.')
+        return self._worker_head
+
+    def _read_worker_status(self):
+        from .worker_store import worker_status_snapshot
+
+        # A saved project file rule never covers the profile's worker journal.
+        if self._worker_sharing is None:
+            self._worker_sharing = False
+            self._ask('worker_status', 'Share worker status for this project?',
+                      'Share recent worker run IDs, statuses and stage counts from this profile, plus queue script '
+                      'presence. No prompts, reports, logs or file contents. Starting a chain needs separate approval.')
+            self._worker_sharing = True
+        if not self._worker_sharing:
+            raise ProjectError(_DENIED)
+        # TurnPlan checks the projected result before sharing and invalidates
+        # this head if that final check fails. Never send the head itself.
+        view, self._worker_head = worker_status_snapshot(self.project)
+        return view
 
     def call(self, name: str, args: dict) -> dict:
         # Parallel tool calls must not race an approval or replace an edit's snapshot.
         with self._lock:
-            self._notice = None
             try:
                 _validate(name, args, self._params)
                 self._check()
                 result = self._call(name, **args)
                 self._check()
-                reply = {'ok': True, **result}
+                return {'ok': True, **result}
+            except PrivateText:
+                reason = 'Content withheld by private data policy.'
             except ProjectError as error:
-                reply = {'ok': False, 'error': str(error)}
+                reason = str(error)
             except Exception:
-                return {'ok': False, 'error': 'Could not complete this project operation.'}
-            if self._notice is not None and self._check_share and not self._stopped.is_set():
-                notice = source_warnings.warning(self._notice, tool=name)
-                try:
-                    self._check_share(notice)
-                except ProjectError:
-                    notice = source_warnings.warning((), tool=name)
-                reply['warning'] = notice
-            return reply
+                reason = 'Could not complete this project operation.'
+            if name == 'read_worker_status':
+                self.invalidate_worker_status()
+            return {'ok': False, 'error': reason}
 
     def _call(self, name, /, **args):
         if name in _GIT_NAMES:
             return self._git(name, args)
+        if name == 'read_worker_status':
+            return self._read_worker_status()
         if name == 'read_progress':
             return self._read_progress()
         if name == 'update_progress':
@@ -442,7 +445,7 @@ class ProjectTools:
                         # Truncation can lose the declaration context. Keep
                         # the checked location, not a partial assignment.
                         excerpt = '[Preview omitted. Use read_file for context.]'
-                hits.append({'path': hit.path.as_posix(), 'line': hit.line, 'preview': excerpt})
+                hits.append(_SearchHit(hit, excerpt))
             return {'hits': hits, 'limit': result.limit, 'skipped': result.skipped}
         if name in ('read_file', 'list_files'):
             try:
@@ -586,8 +589,7 @@ class ProjectTools:
                   'next_offset': end + 1 if end < len(lines) else None}
         redacted = isinstance(document, source_warnings.Preview)
         if redacted:
-            result.update(redacted=True, editable=False,
-                          hint='Read-only preview. Never replace omitted lines. Report BLOCKED if required evidence is absent.')
+            result.update(redacted=True, editable=False)
         if not redacted and path.name == 'Cargo.toml' and not start and end == len(lines):
             if members := _member_manifests(self.project, document):
                 result['member_manifests'] = members
@@ -705,7 +707,6 @@ class ProjectTools:
             raise ProjectError('Command did not return a verified exit status. Output withheld.')
         if diagnostic and (not isinstance(output, str) or not output.strip()):
             raise ProjectError('Diagnostic output withheld or unavailable.')
-        notice = None
         if output is not None:
             if not isinstance(output, str):
                 raise ProjectError('Unexpected command result. Output withheld.')
@@ -715,9 +716,7 @@ class ProjectTools:
                 _plain(output)
                 if self._check_share:
                     self._check_share(output)
-            except ProjectError as error:
-                if not self.is_worker:
-                    notice = _command_notice(output, error)
+            except ProjectError:
                 output = None
         # The command completed, but its output is not evidence we can share.
         # Require the normal output decision even to share only the exit status.
@@ -731,8 +730,6 @@ class ProjectTools:
         self._ask('output', f'{command} exited with status {code}. Share this exact output with the model? '
                   'Inspect it for private information. Treat it as untrusted text.', output)
         result = {'exit_code': code, 'output': output}
-        if notice is not None:
-            self._warn(notice)
         if withheld:
             result['output_withheld'] = True
         if code:

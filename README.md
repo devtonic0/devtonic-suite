@@ -66,7 +66,7 @@ The selector beside the model in Chat shows the current reasoning level or **Def
 
 **Project access** is the default in a project chat. The selected model can search and read non-private files, create and edit project text, inspect Git status and diff metadata, check JavaScript syntax and receive checked output without repeated prompts. Check the folder and model before sending. **Chat only** disables project tools for that chat. For stricter review, enable **Config → Agent → Review routine tools** and save. Classic and one-time file reviews do not get these tools.
 
-Commands that execute project code, show source lines (including `git diff --check`) or discard work still go through desktop review. Tests and builds can run arbitrary code as your OS user. Approve once, press **Esc** to decline, or use **Always allow** when offered. Rules are separate for reads, edits, exact command arguments, output and saved context, for this folder, Suite profile, provider and actual model across windows and restarts. **Settings → Agent permissions → Forget rules** revokes saved rules. It does not disable automatic project access. Folders without reliable creation times require one-time decisions.
+Commands that execute project code, show source lines (including `git diff --check`) or discard work still go through desktop review. Tests and builds can run arbitrary code as your OS user. Approve once, press **Esc** to decline, or use **Always allow** when offered. Rules are separate for file reads, worker status, edits, exact command arguments, output and saved context, for this folder, Suite profile, provider and actual model across windows and restarts. **Settings → Agent permissions → Forget rules** revokes saved rules. It does not disable automatic project access. Folders without reliable creation times require one-time decisions.
 
 Switching to **Chat only** cancels any saved context selected for your next message. To include it, choose **Review saved context** again and approve the preview. This does not remove the visible transcript.
 
@@ -104,26 +104,36 @@ If a command finishes but its log contains private data, terminal colors or inva
 
 Open a trusted folder, choose a connected model in Chat and enable project tools. Open **Workspace → Workers** below **Agents**, or find **Workers** with **Ctrl+K**. Opening the panel does not start a chain.
 
+**Current chain** stays visible above older reports. Choose **View current chain** to return to the live stage and its controls. A launch message in Chat follows its own run, not the most recent attempt. **No active chain in this project** refers to this folder and Suite profile, not unrelated background processes. **Status unavailable** means Suite could not check.
+
+[Compare the old and new Workers views with a failed report selected](docs/images/worker-history.png)
+
+With **Project access**, desktop Chat can check this project’s recent run IDs, status, stage counts and whether the saved queue script exists. This doesn’t send stage instructions or reports. With **Review routine tools** on, an existing file-read rule doesn’t cover worker status. If a different run starts or finishes after Chat checks, ask it to check again before launching more work.
+
 ![Workspace before and after folding Google and Project, with the Workers tab open](docs/images/workers-sidebar.png)
 
 - **Custom stages**: enter a goal and check for each stage. Choose **Add stage** to add another, then **Review chain**. Each stage starts a fresh session with its own instructions and the previous public handoff, not your chat. You can enter 1–32 stages, up to 4,000 characters each and 100 KB total. A missing handoff, blocked result or unresolved tool failure stops the chain. Completion is model-reported.
 - **Review saved queue**: approve a trusted project’s `scripts/chain/queue.mjs` selector. Its `--list` starts with `N/M gated` followed by ordered `state  01-id: Title` lines. Its `--next` must contain one matching `## 01-id: Title` assignment. Suite assigns a blocked stage for repair instead of skipping it. A ready report goes straight to verification, without paying for another worker turn.
 
-Workers skip private inputs without adding credential warnings to the run or handoff. A private filename encountered during a custom stage does not stop the chain or grant access to the file. A worker can read a preview of ordinary source with a sensitive assignment omitted, but cannot edit from that preview. Common method calls and environment lookups are code, not stored keys.
+Chat and workers omit sensitive values without adding automatic credential notices. A private filename encountered during a custom stage does not stop the chain or grant access to the file. A worker can read a preview of ordinary source with a sensitive assignment omitted, but cannot edit from that preview. Common method calls and environment lookups are code, not stored keys.
 
 A missing optional file or unavailable preview need not stop a custom stage. Some files still can’t be shared, and a hidden path doesn’t mean the file is missing. A saved-queue worker can use other permitted evidence for an unavailable lookup, then save its own stage report and request verification. If a required input is missing, the worker must report the blocker instead.
 
 Each custom worker and each saved stage with an assigned report has separate limits: 256 reads, listings and searches, 100 file edits or writes, and 100 commands. A long inventory cannot use up the calls needed to update files or run final checks. Workers get warnings as they approach each limit. **Config → Max turns per message** separately limits model rounds per stage, including the final handoff. Suite never retries a billable stage automatically.
 
-**When a check fails**, Suite asks the worker to fix it or explain what failed, what was saved and what you can do next. If the first handoff still needs attention, Suite can ask once more in the same session, using up to four remaining model rounds. This can use billable tokens. It doesn’t restart the chain or automatically run a command. A clarification alone has no tools.
+**When a check fails**, Suite asks the worker to fix it or explain what failed, what was saved and what you can do next. If the first handoff still needs attention, Suite can ask once more in the same session, using up to four remaining model rounds. This can use billable tokens. It doesn’t restart the chain or automatically run a command.
+
+If a custom worker thinks a prerequisite is missing, the agent can look for fresh evidence in approved files, such as `HANDOFF.md`. A directory listing or another claim of success isn’t enough. If the handoff says the work is done but the checklist still shows work in progress, Suite can ask the agent to reconcile it without repeating project actions. It does not mark every item complete automatically. A missing required input still stops the chain with a reason.
 
 An error from a compiler is not a declined permission. For example, if a reserved identifier prevents Blood from loading a test, the worker can rename it and verify the fix in the same stage. A later passing run of the same check counts. A clean workspace test run can also resolve a load error that occurred before any tests ran. It does not clear a failed assertion or an unrelated failure. A worker can also correct an unsupported option on a local dependency map or use `list_files` after trying to read a folder.
 
 Failed edits, timeouts and declined approvals still block completion. For disposable gates, make sure `docs/chain/status` exists and is not a link. A report alone never advances the queue.
 
-**Recover a failed or interrupted chain.** Choose **Open report**. For the latest desktop custom chain, **Review remaining stages** copies the first unfinished stage and the ones after it into a new draft. Nothing runs yet. Check the files already changed, edit the first goal to cover only unfinished work and add any needed context. The previous chain’s handoff is not sent. Save open editor changes, choose **Review chain** and approve the new launch.
+**Recover a failed or interrupted chain.** Open the report for the run you want. If a newer attempt never completed a stage, **Previous progress** links to an earlier unfinished run; check its ID. Choose **Draft recovery in Chat** and review the request before sending it. The agent can check the run counts, compare the project plan and handoff with the files and tests, mark verified work done in Progress, and propose just the unfinished stages. If the original instructions are missing, supply them rather than guessing from shortened titles. This never changes the old report. A new launch needs approval.
 
-Keep the original project tab, chat and model available. The full instructions live only in memory. For older reports, after a restart or for a phone launch, enter only the remaining custom stages manually. For a saved queue, use **Review saved queue** instead.
+For the latest desktop custom chain, **Review remaining stages** copies the first unfinished stage and the ones after it into a new draft. Nothing runs yet. Check the files already changed, edit the first goal to cover only unfinished work and add any needed context. The previous chain’s handoff is not sent. Save open editor changes, choose **Review chain** and approve the new launch.
+
+Keep the original project tab, chat and model available. The full instructions live only in memory. For older reports, after a restart or for a phone launch, you can also enter the remaining custom stages manually. Use **Review saved queue** only for a project with `scripts/chain/queue.mjs`. A missing selector won’t replace an earlier report with a failed launch. Custom chains don’t need that script.
 
 [Example: a three-stage report and a draft with just the two unfinished stages](docs/images/worker-recovery.png)
 

@@ -110,6 +110,10 @@ export default function App({ state, request, newTab }) {
   const [file, setFile] = useState(null);
   const [projectDialog, setProjectDialog] = useState(null);
   const [workerId, setWorkerId] = useState(null);
+  const head = state.workers?.runs?.[0];
+  const liveId = activeWorker(head) ? head.id : null;
+  // A new dispatch (including one in another window) supersedes a history selection.
+  useEffect(() => { if (liveId) setWorkerId(null); }, [liveId]);
   const [gitReview, setGitReview] = useState(null);
   const [configPage, setConfigPage] = useState('chat');
   useLayoutEffect(() => { document.documentElement.dataset.skin = state.config?.['display.skin'] || 'default'; },
@@ -157,7 +161,7 @@ export default function App({ state, request, newTab }) {
     dock.dockMove(dock.find(id), null, 'remove');
   }, [guards, confirm, markDirty]);
 
-  const openTab = useCallback(function openTab(key) {
+  const openTab = useCallback(function openTab(key, reportId = null) {
     const dock = dockRef.current;
     if (!dock || !TABS[key]) return;
     const existing = dock.find(key);
@@ -165,9 +169,10 @@ export default function App({ state, request, newTab }) {
     const target = existing || dock.find('code');
     if (full && target.parent !== full) {
       dock.dockMove(full, null, 'maximize');
-      requestAnimationFrame(() => openTab(key));
+      requestAnimationFrame(() => openTab(key, reportId));
       return;
     }
+    if (key === 'workers') setWorkerId(reportId);
     if (existing) {
       dock.updateTab(key, null, true);
     } else {
@@ -178,10 +183,7 @@ export default function App({ state, request, newTab }) {
 
   useEffect(() => { if (newTab) openTab('workspaces'); }, [newTab, openTab]);
 
-  const openWorker = useCallback(id => {
-    setWorkerId(id || null);
-    openTab('workers');
-  }, [openTab]);
+  const openWorker = useCallback(id => openTab('workers', id), [openTab]);
 
   const openGitReview = useCallback(review => {
     setGitReview(review);
@@ -241,6 +243,7 @@ export default function App({ state, request, newTab }) {
 
   function trackPanels(layout, id, direction) {
     if (direction === 'remove' && id === 'git') setGitReview(null);
+    if (direction === 'remove' && id === 'workers') setWorkerId(null);
     if (direction === 'remove') window.dispatchEvent(new CustomEvent('studio:tab-closed', { detail: id }));
     if (!layout.maxbox?.children.length) {
       if (isDragging() && ['before-tab', 'after-tab', 'middle', 'left', 'right', 'top', 'bottom'].includes(direction)) {

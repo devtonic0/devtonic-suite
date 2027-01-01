@@ -548,6 +548,17 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(self.ask()['data'], self.result)
         self.assertEqual(self.actions, [('state', {})])
 
+    def test_queue_not_started_reason_is_fixed_and_exclusive_to_a_missing_selector(self):
+        from devtonic_suite.worker_queue import MissingQueueSelector
+        self.pair()
+        self.result = MissingQueueSelector()
+        self.result.args = ('local detail',)
+        message = 'Queue not started. This project has no scripts/chain/queue.mjs. Use custom stages or recover in desktop Chat.'
+        for route in ({}, {'window': 'ac' * 16}):
+            self.assertEqual(self.ask('workerQueue', dict(route, id=1, version=2))['error'], message)
+        self.result = ValueError(message)
+        self.assertEqual(self.ask('workerQueue', dict(id=1, version=2))['error'], phone_link._FAILURE)
+
     def test_worker_dispatch_error_is_not_a_definite_refusal(self):
         self.pair()
         for error in (RuntimeError, ValueError):

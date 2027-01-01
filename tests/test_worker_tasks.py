@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-from devtonic_suite import home, source_warnings, worker_runner, worker_tasks
+from devtonic_suite import home, worker_runner, worker_tasks
 from devtonic_suite.phone_actions import _workers
 from devtonic_suite.project import Project, ProjectError
 from devtonic_suite.turn_plan import wants_plan
@@ -71,7 +72,7 @@ class WorkerTaskTests(unittest.TestCase):
 
     def run_stages(self, *scripts):
         # Drive the real _stage poll loop one provider update at a time, without
-        # any timing assumptions, project tools, launcher or live Agent.
+        # any timing assumptions, launcher or live Agent.
         scripts_left = iter(scripts)
         prompts = self.prompts
 
@@ -130,12 +131,21 @@ class WorkerTaskTests(unittest.TestCase):
         self.assertIn('First handoff', self.prompts[1][0])
         self.assertNotIn('Inspect the fixture', self.prompts[1][0])
 
+    def read_preview(self, plan):
+        path = self.project.root / 'example.py'
+        path.write_text('EXAMPLE_' + 'API_KEY = "masked-marker"\nprint(42)\n', encoding='utf-8')
+        plan.bind(self.project, lambda kind, *_: kind == 'read', Event(), custom_worker=True)
+        tool = NS(id='read', function=NS(name='read_file', arguments=json.dumps({'path': path.name})))
+        messages = []
+        plan.execute(NS(tool_calls=[tool]), messages, 'fixture')
+        return json.loads(messages[0]['content'])
+
     def test_worker_does_not_publish_notices_or_truncate_a_full_handoff(self):
-        notice = source_warnings.warning(('EXAMPLE_API_KEY',))
         body = 'Reviewed. ' + 'x' * 3985 + ' END.'
+        previews = []
 
         def first(plan):
-            plan.warnings = [notice]
+            previews.append(self.read_preview(plan))
             yield None
             yield 'answer', 'STATUS: DONE\n' + body
 
@@ -147,22 +157,22 @@ class WorkerTaskTests(unittest.TestCase):
         self.assertEqual(row['detail'], '')
         self.assertEqual(row['results'], [body, 'Verified.'])
         self.assertIn(body, self.prompts[1][0])
-        self.assertNotIn(notice, self.prompts[1][0])
+        self.assertTrue(previews[0]['redacted'])
+        self.assertNotIn('warning', previews[0])
         self.desktop.chat = Mock(pending_workers=lambda: [row['id']])
         self.desktop._save = Mock()
         self.view()
-        self.assertNotIn(notice, self.desktop.chat.worker_finished.call_args.args[-1])
-        self.assertNotIn(notice, str(_workers(self.chains)))
+        delivered = self.desktop.chat.worker_finished.call_args.args[-1]
+        self.assertNotRegex(str((previews, row, self.prompts, delivered, _workers(self.chains))),
+                            '(?i)EXAMPLE_API_KEY|masked-marker|credential warning|credential omitted|revoke it')
 
     def test_worker_reports_only_the_actual_failure_not_incidental_notices(self):
-        notice = source_warnings.warning(('EXAMPLE_API_KEY',))
-
         def first(plan):
-            plan.warnings = [notice]
+            self.read_preview(plan)
             yield 'answer', 'STATUS: DONE\nUpdated.'
 
         def second(plan):
-            plan.warnings = [notice]
+            self.read_preview(plan)
             yield 'answer', 'STATUS: BLOCKED\nMissing evidence.'
 
         row = self.run_stages(first, second)
@@ -243,6 +253,9 @@ class WorkerTaskTests(unittest.TestCase):
         self.assertTrue(wants_plan('auto', prompt))
         self.assertIn('todo_list', options['instructions'])
         self.assertIn('merge=false', options['instructions'])
+        self.assertIn('custom stage', options['instructions'].lower())
+        self.assertIn('does not require a saved queue', options['instructions'])
+        self.assertIn('Missing:', options['instructions'])
         self.assertFalse(row.get('tasks'))
         with patch.object(worker_runner.preferences.Preferences, 'runtime',
                           return_value={'agent.tool_use_enforcement': 'never', 'instructions': ''}):
@@ -263,6 +276,7 @@ class WorkerTaskTests(unittest.TestCase):
                 row = dict(provider='custom', model='demo', results=[])
                 worker_runner._stage(Mock(project=self.project), 'fixture', row, 'Worker', config, Mock(), ws)
                 text = ws.options['instructions']
+                self.assertNotIn('does not require a saved queue', text)
                 for shared in ('Local guidance.', stage, 'STATUS: BLOCKED', 'todo_list', '7 model rounds',
                                'before the last round', '--quiet', 'bash scripts/gate.sh', 'Do not run --repair'):
                     self.assertIn(shared, text)
@@ -270,6 +284,57 @@ class WorkerTaskTests(unittest.TestCase):
                 for warning in ('separate stage budget', 'discovery_calls_remaining', 'action_calls_remaining',
                                 'model_rounds_remaining'):
                     self.assertEqual(warning in text, assigned, warning)
+
+    def test_queue_without_report_must_reconcile_before_gate_or_credit(self):
+        active = task('Verify changes')
+        pending = task('Optional follow-up', 'pending', 'b')
+        for action, left, asks in (('exhausted', 1, 1), ('ignore', 3, 2), ('reset', 3, 2), ('merge', 3, 2)):
+            with self.subTest(action=action):
+                cursor = Mock(remaining=['01-auth: Verify changes'], waiting=False)
+                cursor.next.return_value = '## 01-auth: Verify changes'
+                cursor.advance.return_value = True
+                session = Mock()
+
+                def ask(prompt):
+                    _, plan = session.configure.call_args.args
+                    if session.ask.call_count == 1:
+                        call(plan, todos=[active, pending], merge=False)
+                        plan.rounds_left = left
+                        return 'STATUS: DONE\nFirst claim.'
+                    if action in ('reset', 'merge'):
+                        call(plan, todos=[], merge=False)
+                    if action == 'merge':
+                        call(plan, todos=[dict(id='a', status='completed')], merge=True)
+                    return 'STATUS: DONE\nChecked.'
+
+                session.ask.side_effect = ask
+                factory = Mock(return_value=session)
+                run = self.store.reserve('custom', 'demo', None)
+                with (patch.dict(sys.modules, {'devtonic_suite.studio_agent': NS(StudioSession=factory)}),
+                      patch('devtonic_suite.connections.runtime_provider', return_value='local'),
+                      patch.object(worker_runner, 'project_queue', return_value=cursor)):
+                    worker_runner.execute(self.store, run, None, Mock(), route=['custom', 'demo'])
+                row = self.store.rows()[0]
+                if action == 'merge':
+                    self.assertEqual((row['status'], row['results']), ('done', ['Checked.']))
+                    cursor.advance.assert_called_once_with()
+                    self.assertEqual(row['tasks'][0]['rows'], [dict(active, status='completed'), pending])
+                else:
+                    cursor.advance.assert_not_called()
+                    self.assertEqual((row['status'], row['results']), ('failed', []))
+                    self.assertIn('merge=true' if action == 'reset' else 'in progress', row['detail'])
+                    self.assertEqual(row['tasks'][0]['rows'], [active, pending])
+                cursor.repair.assert_not_called()
+                self.assertFalse(row['tasks'][0]['live'])
+                factory.assert_called_once()
+                self.assertEqual((session.ask.call_count, cursor.before_turn.call_count), (asks, asks))
+                if asks == 2:
+                    options, plan = session.configure.call_args.args
+                    self.assertIs(plan, session.configure.call_args_list[0].args[1])
+                    self.assertEqual(options['agent.max_turns'], left)
+                    self.assertIn('merge=true', session.ask.call_args.args[0])
+                    self.assertFalse(plan.stage_budgets or plan.schemas)
+                    self.assertTrue(plan.planning)
 
     def test_failure_and_stop_keep_the_last_public_snapshot_without_granting_stage_credit(self):
         def fail(plan):

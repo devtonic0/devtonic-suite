@@ -18,10 +18,11 @@ _LABELS = {'list_files': 'List files', 'read_file': 'Read a file', 'search_files
            'git_status': 'Check local Git', 'git_init': 'Initialize Git', 'git_stage': 'Stage selected files',
            'git_commit': 'Commit staged changes', 'github_status': 'Check GitHub sign-in',
            'github_publish_private': 'Publish a private GitHub repository',
-           'start_worker_chain': 'Request a background chain'}
+           'read_worker_status': 'Check worker status', 'start_worker_chain': 'Request a background chain'}
 _CHAIN = {'name': 'start_worker_chain',
           'description': 'Request native approval for background workers in order, each with a fresh session. '
-                         'Only when explicitly asked. Supply either steps with self-contained goals and checks, '
+                         'Only when explicitly asked. Review read_worker_status in a prior response when available. '
+                         'Supply either steps with self-contained goals and checks, '
                          'or queue=true for a saved scripts/chain/queue.mjs gated project queue, never both. '
                          'A blocked stage is assigned for repair. Suite handles full gate verification. '
                          'Return immediately after dispatch; the app delivers the outcome separately.',
@@ -101,6 +102,7 @@ class TurnPlan:
         self.received = 0
         self._store = None
         self.project_tools = None
+        self._queue_assignment = False
         self.schemas = []
         self.planning = True
         self.tool_attempted = False
@@ -110,7 +112,6 @@ class TurnPlan:
         self.tool_failed = False
         self._permanent = ''
         self.checks = WorkerChecks()
-        self.warnings = []
         self.checklist_error = ''
         self.unresolved_lookup = False
         self.launch_chain = None
@@ -134,13 +135,25 @@ class TurnPlan:
             finally:
                 self.phase = previous
 
+        if gated or stage_id is not None or custom_worker:
+            launch_chain = None
         self.project_tools = ProjectTools(project, ask, stopped, gated=gated, stage_id=stage_id,
                                           check_share=_check_share, desktop_commands=desktop_commands,
-                                          progress=progress, git_setup=git_setup, custom_worker=custom_worker)
+                                          progress=progress, git_setup=git_setup, custom_worker=custom_worker,
+                                          worker_status=bool(launch_chain))
+        # Binding validates the stage ID even when it cannot grant a report path.
+        self._queue_assignment = gated is True and bool(stage_id)
         self.launch_chain = launch_chain
         self.schemas = list(self.project_tools.schemas)
         if launch_chain:
             self.schemas.append(_CHAIN)
+
+    def worker_head(self):
+        return self.project_tools.worker_head() if self.project_tools else None
+
+    @property
+    def worker_stage(self):
+        return self._queue_assignment or self.stage_budgets
 
     @property
     def stage_budgets(self):
@@ -167,7 +180,9 @@ class TurnPlan:
             raise ValueError
         args = json.loads(function.arguments, object_pairs_hook=_unique)
         _checklist_privacy(args)
-        worker = self.stage_budgets
+        # Keep strict initial validation without a report, but allow the same
+        # merge-only checklist repair during the worker's single follow-up.
+        worker = self.stage_budgets or (self._queue_assignment and self.checks.reviewing)
         try:
             if (not isinstance(args, dict) or not args.keys() <= {'todos', 'merge'}
                     or type(args.get('merge', False)) is not bool):
@@ -175,6 +190,8 @@ class TurnPlan:
             todos = args.get('todos', [])
             if not isinstance(todos, list) or len(todos) > 100:
                 raise _ChecklistShape('Use a list of at most 100 public checklist items.')
+            if worker and self.checks.reviewing and self.rows and 'todos' in args and not args.get('merge'):
+                raise _ChecklistShape('Keep the existing stage checklist. Update verified items by ID with merge=true.')
             for item in todos:
                 # During merge an empty parent means detach, not leave unchanged.
                 if worker and isinstance(item, dict) and item.get('parent') == '':
@@ -206,10 +223,13 @@ class TurnPlan:
         return '\n'.join(dict.fromkeys([*self._permanent.splitlines(), *entries]))[:1400]
 
     def correction(self, answer):
-        if self.stage_budgets and (not self._permanent or self.checks.explain) and self.tool_attempted:
+        if self.worker_stage and (not self._permanent or self.checks.explain) and self.tool_attempted:
             return self.checks.feedback(self, answer, _check_share)
 
     def _failure(self, name, reason, *, args=None, data=None):
+        if name == 'read_worker_status' and self.project_tools:
+            # Rejections outside ProjectTools (malformed IDs, JSON, withheld results) also retire the old head.
+            self.project_tools.invalidate_worker_status()
         # Show distinct, fixed tool errors rather than letting one early
         # lookup hide later refusals. Never put arguments or output in the public error.
         label = _LABELS.get(name, 'Project tool') if isinstance(name, str) else 'Project tool'
@@ -290,6 +310,7 @@ class TurnPlan:
                 from .worker_store import steps_for
                 if not self.launch_chain:
                     raise ValueError
+                self.worker_head()  # Reject failed checks before consuming the turn's one chain decision.
                 if args.keys() == {'steps'}:
                     steps = steps_for(args['steps'])
                 elif args.keys() == {'queue'} and args['queue'] is True:
@@ -316,11 +337,6 @@ class TurnPlan:
             result = json.dumps(data, allow_nan=False, ensure_ascii=False)
             if len(result) > 400_000:
                 raise ProjectError('Tool result too large. Request a smaller range.')
-            warning = data.get('warning')
-            if (name in ('read_file', 'search_files', 'terminal') and isinstance(warning, str)
-                    and warning.startswith('Credential warning — ') and len(warning) <= 400
-                    and warning not in self.warnings and len(self.warnings) < 4):
-                self.warnings = [*self.warnings, warning]
             if 'error' not in data:
                 status = 'Exit 0 · output withheld' if data.get('output_withheld') else 'Done'
                 if self.stage_budgets and self.checks.verify(name, args, data):
@@ -369,7 +385,11 @@ class TurnPlan:
             self.rounds_left = max(0, self.round_limit - api_call_count)
         # Pair every result with its originating call, including invalid names.
         refreshed_tracker = False
-        for tool in message.tool_calls:
+        calls = tuple(message.tool_calls)
+        # All arguments in this response predate the status result, in either order.
+        checking_workers = any(getattr(getattr(t, 'function', None), 'name', None) == 'read_worker_status'
+                               for t in calls)
+        for tool in calls:
             # Even a call rejected before it produces activity is in Agent history.
             self.tool_attempted = True
             call_id = getattr(tool, 'id', None)
@@ -377,6 +397,8 @@ class TurnPlan:
             name = getattr(function, 'name', None)
             try:
                 self._claim_id(call_id)
+                if name == 'start_worker_chain' and checking_workers:
+                    raise ProjectError('Review the read_worker_status result before launching in a separate response.')
                 # One assistant response chooses all its arguments before it sees
                 # any result. A refresh must not reauthorize an old row index.
                 if name == 'read_progress':
@@ -398,7 +420,7 @@ class TurnPlan:
                               else 'Checklist updates are disabled for this turn.')
                 self._failure(name, reason)
                 result = json.dumps({'error': reason})
-            if self.rounds_left is not None and self.rounds_left <= 3:
+            if self.rounds_left is not None and self.rounds_left <= 3 and self.stage_budgets:
                 data = json.loads(result)
                 if isinstance(data, dict):
                     data['model_rounds_remaining'] = self.rounds_left

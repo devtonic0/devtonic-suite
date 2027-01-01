@@ -560,9 +560,6 @@ class ChatController:
         if chat.activity:
             chat.append('system', '  ·  '.join(chat.activity))
             chat.messages[-1]['activity'] = True
-        for notice in ws.plan.warnings:
-            chat.append('system', notice)
-            chat.messages[-1]['activity'] = True
         kind, value = result
         self.review_result = None
         if kind == 'answer':

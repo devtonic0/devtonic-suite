@@ -524,6 +524,27 @@ test('Settings only reveals unavailable drafts on request and discards exactly t
   expect(link.request.mock.calls.every(([name]) => name === 'state')).toBe(true);
 });
 
+test('Workers hides the v1 reservation count until the saved queue has assignments', async () => {
+  const row = { id: 'a'.repeat(32), revision: 1, status: 'running', phase: '', done: 0, count: 1,
+    canStop: true, canPause: false, canResume: false };
+  const queue = { ...row, queueUnselected: true };
+  const data = { ...snapshot, workerTitles: false, workers: [queue] };
+  const { phone, link } = await mount(data);
+  await visit('Workers');
+  expect(screen.getByText(/Reading saved queue/)).toBeOnTheScreen();
+  expect(screen.getByLabelText('Stop chain')).toBeEnabled();
+  expect(screen.queryByText(/Stage 1 of 1|0 of 1 complete|Single worker|No checklist/)).toBeNull();
+  expect(screen.queryByLabelText('Stages completed')).toBeNull();
+  link.request.mockResolvedValueOnce({ ...data, workers: [{ ...queue, status: 'failed', canStop: false }] });
+  await act(async () => phone.poll());
+  expect(screen.getByText('No assignments selected')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Stages completed')).toBeNull();
+  link.request.mockResolvedValueOnce({ ...data, workers: [{ ...row, id: 'b'.repeat(32) }] });
+  await act(async () => phone.poll());
+  expect(screen.getByText('Stage 1 of 1')).toBeOnTheScreen();
+  expect(screen.getByText('0 of 1 complete')).toBeOnTheScreen();
+});
+
 test('Workers shows purpose and live stage progress, drops the current task and retires titles on revoke', async () => {
   const run = { id: 'a'.repeat(32), status: 'running', done: 1, count: 4, phase: 'Read a file…',
     revision: 5, canStop: true, canPause: true, canResume: false };

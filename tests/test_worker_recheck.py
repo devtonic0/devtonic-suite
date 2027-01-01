@@ -402,16 +402,16 @@ class WorkerRecheckTests(unittest.TestCase):
         result = self.terminal('make check', 0, 'Bearer ' + 'not-a-real-value')
         self.assertNotIn('warning', result)
         self.assertTrue(result['output_withheld'])
-        self.assertFalse(self.plan.warnings)
-        self.assertNotIn('not-a-real-value', str((self.messages, self.plan.warnings, self.approve.mock_calls)))
+        self.assertNotIn('not-a-real-value', str((self.messages, self.plan.activity, self.approve.mock_calls)))
         self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
 
-    def test_command_field_notices_do_not_conflate_symbol_paths_and_named_values(self):
+    def test_foreground_command_withholds_symbol_paths_and_named_values_without_hints(self):
         self.bind(desktop_commands=True)
-        self.assertNotIn('warning', self.terminal('make check', 0, 'token::fixture'))
-        named = self.terminal('make check', 0, 'token=' + 'example-not-real')
-        self.assertIn('token', named.get('warning', ''))
-        self.assertNotIn('example-not-real', repr(self.messages))
+        for output in ('token::fixture', 'token=' + 'example-not-real'):
+            result = self.terminal('make check', 0, output)
+            self.assertTrue(result['output_withheld'])
+            self.assertNotIn('warning', result)
+        self.assertNotRegex(repr(self.messages), '(?i)token|example-not-real|credential')
 
     def test_no_followup_success_claim_can_hide_the_pending_cause(self):
         self.terminal(_BAD_MAP, 2, _UNKNOWN)
@@ -586,6 +586,129 @@ class WorkerRecheckTests(unittest.TestCase):
         result, prompts, _ = self.run_worker(_DONE, lambda ws: _BLOCKED, on_first=corrected)
         self.assertEqual(len(prompts), 1)
         self.assertEqual(result, ('answer', _DONE))
+
+    def test_stale_refusal_reassurance_needs_a_matching_current_correction(self):
+        load = 'STATUS: BLOCKED\nThe full run passed but I thought the prior refusal needed authorization.'
+        stale = 'STATUS: BLOCKED\nI thought the earlier error was terminal.'
+        for command, output, passed, reason in ((_FOCUSED, _SYNTAX, 'make verify', load),
+                                                (_BAD_MAP, _UNKNOWN, _MAP, stale)):
+            with self.subTest(command=command):
+                self.bind()
+                self.terminal(command, 2, output)
+                self.terminal(passed, 0, _PASSED)
+                self.plan.rounds_left = 5
+                rounds, prompt = self.plan.correction(reason)
+                self.assertEqual(rounds, 1)
+                self.assertFalse(self.plan.schemas or self.plan.planning)
+                self.assertIn('already verified', prompt)
+                self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
+
+        for reason, intervening in ((load, False), (_BLOCKED, True), (_BLOCKED + ' Missing required comparison.', False),
+                                    ('STATUS: BLOCKED\nThe release artifact is unavailable.', False)):
+            with self.subTest(reason=reason, intervening=intervening):
+                self.bind()
+                self.terminal(_BAD_MAP, 2, _UNKNOWN)
+                self.terminal(_MAP, 0)
+                if intervening:
+                    self.batch(('read_file', dict(path='absent.md')))
+                self.plan.rounds_left = 5
+                self.plan.correction(reason)
+                with self.assertRaises(ProjectError) as failure:
+                    worker_runner.stage_result(_DONE, self.plan)
+                self.assertIn(reason.splitlines()[1], str(failure.exception))
+                self.assertNotRegex(str(failure.exception), 'Verified\\.|--offline|blood map')
+
+    def test_pending_map_and_inline_prerequisite_require_separate_verification(self):
+        (self.root / 'HANDOFF.md').write_text('The comparison confirmed the release notes.')
+        resolved = 'STATUS: DONE\nVerified the comparison and release notes.'
+        command = _BLOCKED.splitlines()[1]
+        for reason in ('Missing the comparison needed to confirm the release notes. ' + command,
+                       command + ' Missing: release notes.',
+                       'Missing: release notes; ' + command,
+                       'The map failed; also missing required comparison.'):
+            with self.subTest(reason=reason):
+                self.bind()
+                self.shell.reset_mock()
+                self.terminal(_BAD_MAP, 2, _UNKNOWN)
+                self.plan.rounds_left = 5
+                _, prompt = self.plan.correction('STATUS: BLOCKED\n' + reason)
+                self.assertEqual(_targets(prompt), [dict(tool='terminal', command=_MAP)])
+                self.assertTrue(self.batch(('search_files', dict(query='confirmed')))['hits'])
+                with self.assertRaisesRegex(ProjectError, 'exit 2') as failure:
+                    worker_runner.stage_result(resolved, self.plan)
+                self.assertIn(reason, str(failure.exception))
+                self.assertTrue(self.terminal(_MAP, 0)['ok'])
+                with self.assertRaises(ProjectError):
+                    worker_runner.stage_result(_DONE, self.plan)
+                self.assertEqual(worker_runner.stage_result(resolved, self.plan), resolved.splitlines()[1])
+                self.assertEqual(self.shell.call_count, 2)
+
+    def test_inline_comparison_requires_fresh_handoff_before_or_after_map_repair(self):
+        (self.root / 'HANDOFF.md').write_text('The comparison confirms that the saved results match.')
+        blocked = _BLOCKED + ' Missing required comparison.'
+        resolved = 'STATUS: DONE\nThe map and comparison were checked.'
+        for corrected in (True, False):
+            with self.subTest(corrected=corrected):
+                self.bind()
+                self.shell.reset_mock()
+                self.terminal(_BAD_MAP, 2, _UNKNOWN)
+                if corrected:
+                    self.assertTrue(self.terminal(_MAP, 0)['ok'])
+                self.plan.rounds_left = 5
+                _, prompt = self.plan.correction(blocked)
+                self.assertEqual(_targets(prompt), [] if corrected else [dict(tool='terminal', command=_MAP)])
+                if not corrected:
+                    self.assertTrue(self.terminal(_MAP, 0)['ok'])
+                with self.assertRaises(ProjectError) as failure:
+                    worker_runner.stage_result(resolved, self.plan)
+                self.assertIn(blocked.splitlines()[1], str(failure.exception))
+                self.assertTrue(self.batch(('read_file', dict(path='HANDOFF.md')))['ok'])
+                self.assertEqual(worker_runner.stage_result(resolved, self.plan), resolved.splitlines()[1])
+                self.assertEqual(self.shell.call_count, 2)
+
+    def test_ambiguous_or_malformed_missing_clauses_cannot_be_partially_resolved(self):
+        (self.root / 'HANDOFF.md').write_text('The comparison confirmed the release notes and approved baseline.')
+        resolved = 'STATUS: DONE\nVerified the comparison, release notes and approved baseline.'
+        for reason in ('Missing comparison. Missing: release notes.',
+                       'The map failed; missing: release notes; missing: approved baseline.',
+                       'Missing comparison. The check failed. Missing:',
+                       'The map failed. A missing comparison still prevents verification.',
+                       'The map failed. Missing: comparison.', 'The map failed. Missing.',
+                       'The map failed. Missing: release notes and approved baseline.'):
+            with self.subTest(reason=reason):
+                self.bind()
+                self.terminal(_BAD_MAP, 2, _UNKNOWN)
+                self.plan.rounds_left = 5
+                self.assertIsNotNone(self.plan.correction('STATUS: BLOCKED\n' + reason))
+                self.assertTrue(self.batch(('read_file', dict(path='HANDOFF.md')))['ok'])
+                self.assertTrue(self.terminal(_MAP, 0)['ok'])
+                with self.assertRaises(ProjectError) as failure:
+                    worker_runner.stage_result(resolved, self.plan)
+                self.assertIn(reason, str(failure.exception))
+
+    def test_a_missing_prerequisite_in_a_compound_sentence_needs_its_own_evidence(self):
+        for reason in ('The map failed and a missing comparison still prevents verification.',
+                       'The map failed, as did the missing comparison.',
+                       'The compiler reported a missing semicolon and a failed comparison.',
+                       'The compiler reported a missing semicolon. The comparison is still unavailable.'):
+            with self.subTest(reason=reason):
+                self.bind()
+                compile_error = reason.startswith('The compiler')
+                self.terminal(_FOCUSED if compile_error else _BAD_MAP, 2, _SYNTAX if compile_error else _UNKNOWN)
+                self.plan.rounds_left = 5
+                self.assertIsNotNone(self.plan.correction('STATUS: BLOCKED\n' + reason))
+                self.assertTrue(self.terminal(_FOCUSED if compile_error else _MAP, 0, _PASSED)['ok'])
+                self.assertFalse(self.plan.tool_failed)
+                with self.assertRaises(ProjectError) as error:
+                    worker_runner.stage_result(_DONE, self.plan)
+                self.assertIn(reason, str(error.exception))
+
+    def test_compiler_diagnostic_is_not_a_separate_missing_declaration(self):
+        self.terminal(_FOCUSED, 2, _SYNTAX)
+        self.plan.rounds_left = 5
+        self.assertIsNotNone(self.plan.correction('STATUS: BLOCKED\nThe compiler reported a missing semicolon.'))
+        self.assertTrue(self.terminal(_FOCUSED, 0, _PASSED)['ok'])
+        self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Verified.')
 
     def test_unknown_failure_gets_only_an_explanation_when_the_model_ignores_it(self):
         def failed(ws):

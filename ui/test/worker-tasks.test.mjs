@@ -42,6 +42,7 @@ const checklist = (html, stage) => html.match(new RegExp(`<details[^>]*class="wo
 
 test('Workers shows live, nested tasks and retained counts without moving or replacing chain controls', () => {
   const html = render(Workers, [run]);
+  assert.match(html, /<option[^>]*>Running · Two · aaaaaaaa<\/option>/);
   const current = checklist(html, 2);
   assert.ok(current, 'missing stage 2 checklist');
   assert.match(current, /open=""/);
@@ -121,6 +122,93 @@ test('the failure reason stays above a long checklist, and a stale report is not
 const failed = { ...run, ended: 2, status: 'failed' };
 const destination = { id: 4, version: 2, provider: 'custom', model: 'demo' };
 const remaining = ['Two\nExact instructions', 'Three\nVerify the result'];
+
+test('Tasks waits for an actual queue assignment before describing its checklist', () => {
+  const queue = { ...run, labels: [], results: [], tasks: undefined, queueUnselected: true };
+  for (const ended of [0, 2]) {
+    const html = render(Tasks, [{ ...queue, ended, status: ended ? 'failed' : 'running' }]);
+    assert.doesNotMatch(html, /No checklist reported|stage 1/i);
+    assert.match(html, ended ? /No assignments selected/ : /Reading saved queue/);
+  }
+  const assigned = render(Tasks, [{ ...run, labels: ['One'], results: [], tasks: undefined }]);
+  assert.match(assigned, /No checklist reported for stage 1 yet/);
+});
+
+test('a queue reservation has no progress bar, numbered stage or count in the recovery draft', () => {
+  const queue = { ...run, labels: [], results: [], tasks: undefined, queueUnselected: true };
+  for (const status of ['starting', 'running', 'stopping']) {
+    const html = render(Workers, [{ ...queue, status }]).split('</article>')[0];
+    assert.match(html, /Current chain.*Reading saved queue/);
+    assert.doesNotMatch(html, /Stage \d|\d+\/\d+ completed|<progress|chain-stages|pause-chain/);
+    assert.equal(buttons.get('stop-chain').disabled, status === 'stopping');
+  }
+  let draft;
+  const html = render(Workers, [{ ...queue, status: 'failed', ended: 2, detail: 'Selector unavailable' }],
+    { ...destination, busy: false, pending: [] }, { setDraft: fn => { draft = fn(''); }, open() {} }).split('</article>')[0];
+  assert.match(html, /No assignments selected.*Selector unavailable/);
+  assert.doesNotMatch(html, /stage \d|\d+\/\d+ completed|<progress|chain-stages/i);
+  buttons.get('recover-in-chat').onClick();
+  assert.match(draft, /no assignments selected/i);
+  assert.match(draft, /read_worker_status/);
+  assert.doesNotMatch(draft, /\d+\/\d+|Selector unavailable/);
+  const custom = render(Workers, [{ ...run, labels: ['Read the project queue'], results: [], tasks: undefined }]);
+  assert.match(custom, /Stage 1 of 1/);
+  assert.match(custom, /0\/1 completed/);
+});
+
+test('the current chain stays pinned above history even when an old report has expired', () => {
+  const old = { ...failed, id: 'b'.repeat(32), tasks: [], detail: 'Earlier error' };
+  const opened = [];
+  for (const workerId of [old.id, 'c'.repeat(32)]) {
+    const html = render(Workers, [{ ...run, phase: 'Checking…' }, old], {}, { workerId, openWorker: id => opened.push(id) });
+    assert.match(html.split('class="chain-scroll"')[0], /Current chain.*aaaaaaaa.*Running.*Stage 2 of 3.*Checking…/);
+    assert.match(html, workerId === old.id ? /Earlier error/ : /Report no longer available/);
+    assert.doesNotMatch(html, /stop-chain|Check B|recover-in-chat/);
+    buttons.get('view-current').onClick();
+  }
+  assert.deepEqual(opened, [undefined, undefined]);
+  for (const [status, label] of [['paused', 'Paused'], ['gate', 'Waiting for gate'], ['stopping', 'Stopping']]) {
+    const bar = render(Workers, [{ ...run, status }]).split('class="chain-scroll"')[0];
+    assert.ok(bar.includes(label));
+    assert.ok(!buttons.has('view-current'));
+  }
+});
+
+test('idle and unavailable are distinct; a failed start links to earlier progress without replaying it', () => {
+  const empty = { ...failed, id: 'b'.repeat(32), results: [], labels: ['Read queue'], tasks: [] };
+  const opened = [];
+  const html = render(Workers, [empty, failed], {}, { openWorker: id => opened.push(id) });
+  assert.match(html, /No active chain in this project/);
+  assert.match(html, /Previous progress.*1\/3/);
+  buttons.get('previous-progress').onClick();
+  assert.deepEqual(opened, [failed.id]);
+  const error = render(Workers, [], {}, { state: { project: 'Fixture', review: {}, chat,
+    workers: { error: 'Could not check', runs: [run] } } });
+  assert.match(error, /Status unavailable/);
+  assert.doesNotMatch(error, /No active chain|Current chain|stop-chain/);
+});
+
+test('agent recovery drafts a request for verification only, not a dispatch or a replay of report text', () => {
+  const chatState = { ...destination, busy: false, pending: [] };
+  const opened = [];
+  let message = '';
+  const context = { setDraft: fn => { message = fn(message); }, open: key => opened.push(key) };
+  render(Workers, [failed], chatState, context);
+  buttons.get('recover-in-chat').onClick();
+  assert.deepEqual(opened, ['chat']);
+  for (const part of [failed.id, '1/3', 'read_worker_status', 'HANDOFF.md', 'update_progress', 'start_worker_chain']) {
+    assert.ok(message.includes(part), part);
+  }
+  assert.doesNotMatch(message, /First report|Check B|Earlier work|One|Two|Three/);
+  assert.match(message, /approval/i);
+  assert.match(message, /missing/i);
+  for (const [changes, draft] of [[{}, 'Not empty'], [{ busy: true }, ''], [{ projectTools: false }, '']]) {
+    render(Workers, [failed], { ...chatState, ...changes }, { ...context, draft });
+    assert.ok(buttons.get('recover-in-chat').disabled);
+  }
+  render(Workers, [{ ...failed, status: 'stopped' }], chatState, context);
+  assert.ok(!buttons.has('recover-in-chat'));
+});
 
 test('old reports explain how to enter only outstanding work, never replay labels', () => {
   const html = render(Workers, [failed]).split('</article>')[0];

@@ -21,6 +21,8 @@ _MAX_IDS = 4096
 _SKEW = 60
 _FAILURE = 'Could not complete that action. Check the desktop.'
 _PRIVATE_STAGES = 'Worker not started. Remove private data from the stages and try again.'
+# Fixed v1 error, also understood by older companions that only display the message.
+_NO_QUEUE = 'Queue not started. This project has no scripts/chain/queue.mjs. Use custom stages or recover in desktop Chat.'
 WORKER_CONTROLS = {'workerStop': 'stop', 'workerPause': 'pause', 'workerResume': 'resume'}
 
 
@@ -469,7 +471,11 @@ class PhoneLink:
             try:
                 payload = {'data': self._dispatch(body['name'], body['args'])}
             except Exception as exc:
-                public = str(exc) if type(exc) is ValueError and body['name'] != 'workerStart' else ''
+                from .worker_queue import MissingQueueSelector
+                if body['name'] == 'workerQueue':
+                    public = _NO_QUEUE if type(exc) is MissingQueueSelector else ''
+                else:
+                    public = str(exc) if type(exc) is ValueError and body['name'] != 'workerStart' else ''
                 payload = {'error': public or _FAILURE}
         try:
             with self._lock:

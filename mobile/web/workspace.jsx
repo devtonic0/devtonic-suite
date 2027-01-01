@@ -178,8 +178,10 @@ function Worker({ row, chat, phone, disabled, shared }) {
       <h2><bdi>{view.title}</bdi></h2>
     </div>
     <div className="worker-summary">
-      <div className="row worker-stage"><strong>{view.stage}</strong><span>{row.done} of {row.count} complete</span></div>
-      <progress aria-label="Stages completed" max={row.count} value={row.done}/>
+      {view.stage && <>
+        <div className="row worker-stage"><strong>{view.stage}</strong><span>{row.done} of {row.count} complete</span></div>
+        <progress aria-label="Stages completed" max={row.count} value={row.done}/>
+      </>}
       {view.stageTitle && <bdi>{view.stageTitle}</bdi>}
       {view.note && <p>{view.note}</p>}
     </div>

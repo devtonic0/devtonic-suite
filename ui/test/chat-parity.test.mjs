@@ -129,6 +129,33 @@ test('Agents tracks workers independently without exposing stage content or the 
   assert.doesNotMatch(html, /A private stage report|agent-stop|private follow-up/);
 });
 
+test('Chat and Agents distinguish queue selection from the first actual assignment', () => {
+  const queue = { ...run, labels: [], results: [], phase: '', queueUnselected: true };
+  const messages = [{ who: 'worker', run: run.id, status: 'starting', text: 'Dispatched.' }];
+  for (const panel of [Chat, Agents]) {
+    const display = row => show(panel, { busy: false, pending: [], messages }, { workers: { runs: [row] } });
+    assert.match(display(queue), /Reading saved queue/);
+    assert.doesNotMatch(display(queue), /Stage \d|0 of \d/);
+    assert.match(display({ ...run, labels: ['Read the project queue'], results: [] }), /Stage 1 of 1/);
+  }
+  const failed = show(Agents, {}, { workers: { runs: [{ ...queue, status: 'failed', ended: 20 }] } });
+  assert.match(failed, /Failed.*No assignments selected/);
+  assert.doesNotMatch(failed, /Stage \d|0 of \d/);
+});
+
+test('launch receipts show only their own live phase, final status or unavailable history', () => {
+  const messages = [{ who: 'worker', run: run.id, status: 'starting', text: 'Dispatched. Wait for results.' }];
+  const receipt = runs => show(Chat, { busy: false, pending: [], messages }, { workers: { runs } })
+    .match(/<div class="msg worker-message[\s\S]*?class="worker-text">.*?<\/div>/)?.[0] || '';
+  assert.match(receipt([run]), /Running.*Stage 2 of 3.*Read a file…/);
+  const newer = { ...run, id: 'e'.repeat(32) };
+  const history = receipt([newer, { ...run, status: 'failed', ended: 20 }]);
+  assert.match(history, /Failed/);
+  assert.doesNotMatch(history, /Dispatched|Wait for results|Read a file|private stage report/);
+  assert.match(receipt([newer]), /Status unavailable/);
+  assert.doesNotMatch(receipt([newer]), /Running|Wait for results|Read a file/);
+});
+
 test('worker reports are inert, individually linked and distinguishable from agent answers', () => {
   const html = show(Chat, { busy: false, pending: [], messages: [
     { who: 'worker', run: run.id, status: 'failed', text: 'A **failure** <img src="https://example.org/">' },

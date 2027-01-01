@@ -1,4 +1,4 @@
-"""Worker evidence, credential notices and exit codes are independent of log visibility."""
+"""Chat and worker tools withhold private content without publishing findings."""
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from devtonic_suite import project_command, worker_runner, workspace_command
-from devtonic_suite.project import Project, ProjectError
+from devtonic_suite.project import PrivateText, Project, ProjectError
+from devtonic_suite.studio_chat import ChatController
 from devtonic_suite.turn_plan import TurnPlan
 
 
@@ -52,6 +53,17 @@ class WorkerInputTests(unittest.TestCase):
         self.plan.execute(NS(tool_calls=[request]), self.messages, 'test')
         return json.loads(self.messages[-1]['content'])
 
+    def finish_chat(self, question, answer):
+        chat = ChatController(factory=Mock())
+        self.addCleanup(chat.close)
+        ws = chat.workspace
+        ws.plan = self.plan
+        ws.busy = True
+        chat._started(question)
+        ws._results.put(('answer', answer))
+        self.assertTrue(chat.tick())
+        return [(row['who'], row['text']) for row in chat.state()['messages']]
+
     def test_rust_method_call_is_readable_and_editable_in_each_scope(self):
         text = 'fn demo() { ' + _REFERENCE + ' }\n'
         self.path.write_text(text, encoding='utf-8')
@@ -67,17 +79,70 @@ class WorkerInputTests(unittest.TestCase):
                 self.assertEqual(worker_runner.stage_result(_DONE, self.plan), 'Checked the public files.')
                 self.path.write_text(text, encoding='utf-8')
 
-    def test_worker_discovery_omits_private_values_without_notices_or_edit_authority(self):
+    def test_foreground_search_skips_private_files_without_reporting_them_to_the_model_or_chat(self):
+        self.bind(desktop_commands=True)
+        (self.root / 'public.rs').write_bytes(b'fn kept() {}\n')
+        self.path.write_text(f'fn kept() {{}}\nconst {_FIELD} = "{_MARKER}";\n', encoding='utf-8')
+        (self.root / 'other.txt').write_text('Bearer ' + _MARKER, encoding='utf-8')
+        found = self.call('search_files', query='kept')
+        messages = self.finish_chat('Find kept.', 'Found it in public.rs.')
+        self.assertEqual(messages, [('user', 'Find kept.'), ('system', 'Search files · Done'),
+                                    ('hermes', 'Found it in public.rs.')])
+        self.assertEqual(found, {'ok': True, 'skipped': True, 'limit': '',
+                                 'hits': [{'path': 'public.rs', 'line': 1, 'preview': 'fn kept() {}'}]})
+        self.assertFalse(self.plan.tool_failed)
+        self.assertNotIn(_MARKER, str((self.messages, self.approve.mock_calls)))
+
+    def test_user_requested_credential_advice_still_reaches_chat(self):
+        self.bind(desktop_commands=True)
+        question = 'How do I rotate a credential?'
+        answer = 'Create a replacement, switch the application to it, then revoke the old credential.'
+        self.assertEqual(self.finish_chat(question, answer), [('user', question), ('hermes', answer)])
+
+    def test_private_read_does_not_retain_the_rejected_field_name_or_value(self):
+        self.path.write_text(f'const {_FIELD} = "{_MARKER}";\n', encoding='utf-8')
+        project = self.plan.project_tools.project
+        with self.assertRaises(PrivateText) as rejected:
+            project.read(self.path.name)
+        preview = project.read(self.path.name, preview=True)
+        for item in (rejected.exception, preview):
+            self.assertNotIn(_FIELD, repr(vars(item)))
+            self.assertNotIn(_MARKER, repr((item, vars(item))))
+
+    def test_unavailable_foreground_read_stays_an_error_without_advice_or_field_hints(self):
+        self.bind(desktop_commands=True)
+        for text in (_FIELD + '=' + _MARKER, _MARKER):
+            self.path.write_text(text, encoding='utf-8')
+            result = self.call('read_file', path=self.path.name)
+            self.assertFalse(result['ok'])
+            self.assertIn('withheld', result['error'])
+            self.assertTrue(self.plan.tool_failed)
+            self.assertFalse(self.plan.project_tools._documents)
+            self.assertTrue({'content', 'warning', 'hint'}.isdisjoint(result))
+            self.assertNotRegex(str(result), '(?i)credential|revoke|secure editor')
+            for item in (_FIELD, _MARKER):
+                self.assertNotIn(item, str((self.messages, self.approve.mock_calls, self.plan.tool_failure)))
+
+    def test_discovery_omits_private_values_without_notices_or_edit_authority(self):
         source = 'fn kept() {}\nconst ' + _FIELD + ' = "' + _MARKER + '";\nfn after() {}\n'
-        self.path.write_text(source, encoding='utf-8')
-        for scope in (dict(custom_worker=True), dict(custom_worker=True, desktop_commands=True),
+        for scope in (dict(desktop_commands=True), dict(custom_worker=False),
+                      dict(custom_worker=True), dict(custom_worker=True, desktop_commands=True),
                       dict(gated=True, stage_id='01-baseline'), dict(gated=True, stage_id='01-auth')):
             with self.subTest(scope=scope):
                 self.bind(**scope)
+                self.path.write_bytes(b'fn kept() {}\n')
+                self.assertTrue(self.call('read_file', path=self.path.name)['ok'])
+                self.path.write_text(source, encoding='utf-8')
                 self.assertNotIn('warning', self.call('search_files', query='kept'))
-                self.assertNotIn('warning', self.call('read_file', path=self.path.name))
-                self.assertFalse(self.plan.warnings or self.plan.tool_failed)
-                self.assertNotIn(_MARKER, str(self.messages))
+                reply = self.call('read_file', path=self.path.name)
+                self.assertEqual(reply.get('content'), 'fn kept() {}\n[omitted]\nfn after() {}\n')
+                self.assertTrue(reply['redacted'])
+                self.assertIs(reply['editable'], False)
+                self.assertNotIn('warning', reply)
+                self.assertNotIn('hint', reply)
+                self.assertFalse(self.plan.tool_failed or self.plan.project_tools._documents)
+                for item in (_FIELD, _MARKER):
+                    self.assertNotIn(item, str((self.messages, self.approve.mock_calls, self.plan.activity)))
         self.bind()
         reply = self.call('read_file', path=self.path.name)
         self.assertIn('fn kept()', reply.get('content', ''))
@@ -88,7 +153,6 @@ class WorkerInputTests(unittest.TestCase):
         self.assertTrue(self.call('write_file', path='HANDOFF.md', content='Public result')['ok'])
         report = worker_runner.stage_result(_DONE, self.plan)
         self.assertEqual(report, 'Checked the public files.')
-        self.assertFalse(self.plan.warnings)
         with self.assertRaisesRegex(ProjectError, 'Missing evidence'):
             worker_runner.stage_result('STATUS: BLOCKED\nMissing evidence.', self.plan)
         self.assertFalse(self.call('write_file', path=self.path.name, content='replacement')['ok'])
@@ -117,7 +181,6 @@ class WorkerInputTests(unittest.TestCase):
                     self.assertTrue(reply.get('optional_input'))
                     self.assertFalse(self.plan.tool_failed)
                 self.assertNotIn('warning', reply)
-                self.assertFalse(self.plan.warnings)
                 self.assertNotIn(_MARKER, str((self.messages, self.plan.activity, self.approve.call_args_list)))
 
     def test_agent_rejection_of_either_preview_does_not_interrupt_discovery(self):
@@ -135,7 +198,7 @@ class WorkerInputTests(unittest.TestCase):
                 self.assertTrue(reply.get('optional_input'))
                 self.assertFalse(self.plan.tool_failed)
                 for marker in ('unshared', _MARKER):
-                    self.assertNotIn(marker, str((self.messages, self.plan.warnings, self.approve.call_args_list)))
+                    self.assertNotIn(marker, str((self.messages, self.approve.call_args_list)))
 
     def test_source_references_are_not_literal_credentials(self):
         for name, code in (('binding.rs', 'let signing_' + 'key = SigningKey::from_bytes(&seed);'),
@@ -191,15 +254,17 @@ class WorkerInputTests(unittest.TestCase):
                 self.assertFalse(self.call('write_file', path='new.rs', content=reference + other)['ok'])
                 self.assertFalse((self.root / 'new.rs').exists())
                 for marker in (_MARKER, 'unshared'):
-                    self.assertNotIn(marker, str((self.messages, self.approve.call_args_list, self.plan.warnings)))
+                    self.assertNotIn(marker, str((self.messages, self.approve.call_args_list)))
 
-    def test_chat_warning_does_not_treat_part_of_a_value_as_another_name(self):
+    def test_chat_does_not_disclose_outer_or_nested_command_fields(self):
         self.bind(custom_worker=False)
         hidden = 'IN_VALUE_' + 'API_KEY'
         with patch.object(project_command, 'run', return_value=(0, _FIELD + '="' + hidden + '=nested"')):
             reply = self.call('terminal', command='make check')
-        self.assertIn(_FIELD, reply['warning'])
-        self.assertNotIn(hidden, str((self.messages, self.approve.call_args_list, self.plan.warnings)))
+        self.assertTrue(reply['output_withheld'])
+        self.assertNotIn('warning', reply)
+        for item in (_FIELD, hidden, 'nested'):
+            self.assertNotIn(item, str((self.messages, self.approve.call_args_list)))
 
     def test_literal_field_is_checked_even_if_agent_does_not_recognize_its_value(self):
         name = 'CLIENT_CREDENTIAL'
@@ -220,10 +285,13 @@ class WorkerInputTests(unittest.TestCase):
     def test_unlabelled_repetition_cannot_disclose_an_omitted_value(self):
         # The project filter normally has no way to recognise a repeated bare value.
         hidden = 'repeated-opaque-fixture'
-        self.path.write_text('const ' + _FIELD + ' = "' + hidden + '";\n// ' + hidden, encoding='utf-8')
-        self.call('read_file', path=self.path.name)
-        self.assertNotIn(hidden, str(self.messages))
-        self.assertFalse(self.plan.project_tools._documents)
+        for quote in ('"', "'"):
+            with self.subTest(quote=quote):
+                self.path.write_text(f'const {_FIELD} = {quote}{hidden}{quote};\n// {hidden}', encoding='utf-8')
+                reply = self.call('read_file', path=self.path.name)
+                self.assertNotIn('content', reply)
+                self.assertNotIn(hidden, str(self.messages))
+                self.assertFalse(self.plan.project_tools._documents)
 
     def test_agent_only_literal_does_not_leak_through_pagination_search_or_an_edit(self):
         self.path.write_text('fn kept() {}\nlet signing_' + 'key = "' + _MARKER + '";\n', encoding='utf-8')
@@ -302,12 +370,8 @@ class WorkerInputTests(unittest.TestCase):
                     run.assert_called_once()
                     self.assertEqual(result.get('exit_code'), code)
                     self.assertTrue(result['output_withheld'])
-                    if scope.get('custom_worker') or scope.get('gated'):
-                        self.assertNotIn('warning', result)
-                        self.assertFalse(self.plan.warnings)
-                    else:
-                        self.assertIn(_FIELD, result['warning'])
-                        self.assertIn(_FIELD, self.plan.warnings[0])
+                    self.assertNotIn('warning', result)
+                    self.assertNotIn(_FIELD, repr((self.messages, self.approve.call_args_list, self.plan.activity)))
                     self.assertEqual(self.approve.call_args.args[0], 'output')
                     self.assertEqual(result['ok'], not code)
                     self.assertEqual(self.plan.tool_failed, bool(code))
@@ -443,15 +507,16 @@ class WorkerInputTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertIn('exit 7', self.plan.tool_failure)
 
-    def test_hidden_control_codes_do_not_suppress_a_name_only_warning(self):
+    def test_hidden_control_codes_do_not_trigger_a_field_hint(self):
         self.bind(custom_worker=False)
         with patch.object(project_command, 'run', return_value=(0, '\x1b[32m' + _FIELD + '=' + _MARKER)):
             result = self.call('terminal', command='make check')
-        self.assertIn(_FIELD, result.get('warning', ''))
+        self.assertNotIn('warning', result)
+        self.assertNotIn(_FIELD, str((result, self.approve.call_args_list)))
         self.assertTrue(result['output_withheld'])
         self.assertNotIn(_MARKER, str((result, self.approve.call_args_list)))
 
-    def test_unnamed_command_fields_warn_only_in_foreground_chat_without_sharing_the_log(self):
+    def test_unnamed_command_fields_are_withheld_quietly_in_chat_and_workers(self):
         # This value is deliberately unknown to the Agent redactor.
         token = json.dumps({'token': 'synthetic-only'})
         secret = json.dumps({'secret': 'synthetic-only'})
@@ -460,20 +525,16 @@ class WorkerInputTests(unittest.TestCase):
                                         r'{"tok\u0065n": "synthetic-only"}',
                                         '\x1b[32m' + token + '\x1b[0m',
                                         secret.replace('secret', 'se\x1b[0mcret'))):
-            with self.subTest(index=index):
-                self.bind()
-                with patch.object(project_command, 'run', return_value=(0, output)):
-                    reply = self.call('terminal', command='make check')
+            for worker in (False, True):
+                with self.subTest(index=index, worker=worker):
+                    self.bind(custom_worker=worker)
+                    with patch.object(project_command, 'run', return_value=(0, output)):
+                        reply = self.call('terminal', command='make check')
+                    self.assertEqual(reply.get('exit_code'), 0)
                     self.assertNotIn('warning', reply)
                     self.assertTrue(reply.get('output_withheld'))
-                    self.assertNotIn('synthetic-only', repr((self.messages, self.approve.mock_calls)))
-                    self.bind(custom_worker=False)
-                    reply = self.call('terminal', command='make check')
-                self.assertEqual(reply.get('exit_code'), 0)
-                self.assertTrue(reply.get('output_withheld'))
-                self.assertIn('possible credential in command output', reply.get('warning', ''))
-                self.assertEqual(self.plan.warnings, [reply['warning']])
-                self.assertNotIn('synthetic-only', repr((self.messages, self.approve.mock_calls, self.plan.activity)))
+                    self.assertNotRegex(repr((self.messages, self.approve.mock_calls, self.plan.activity)),
+                                        '(?i)synthetic-only|credential|revoke|field name')
 
     def test_only_a_symbol_or_color_has_no_warning_and_stays_withheld(self):
         for output in ('token::fixture\n', 'crate::secret::fixture', '\x1b[32mtoken::fixture\x1b[0m',
@@ -484,33 +545,26 @@ class WorkerInputTests(unittest.TestCase):
                     reply = self.call('terminal', command='make check')
                 self.assertTrue(reply.get('output_withheld'))
                 self.assertNotIn('warning', reply)
-                self.assertFalse(self.plan.warnings)
                 self.assertNotIn('fixture', repr((self.messages, self.approve.mock_calls)))
 
-    def test_symbol_does_not_hide_named_or_agent_only_command_findings(self):
-        for prefix, label in (('secret=', 'secret'), ('', 'command output')):
-            with self.subTest(label=label):
+    def test_symbol_and_private_output_are_withheld_without_diagnostics(self):
+        for prefix in ('secret=', ''):
+            with self.subTest(prefix=prefix):
                 self.bind(custom_worker=False)
                 with patch.object(project_command, 'run', return_value=(0, 'token::fixture\n' + prefix + _MARKER)):
                     reply = self.call('terminal', command='make check')
                 self.assertTrue(reply.get('output_withheld'))
-                self.assertIn(label, reply.get('warning', ''))
-                self.assertNotIn(_MARKER, repr((self.messages, self.approve.mock_calls, self.plan.warnings)))
+                self.assertNotIn('warning', reply)
+                self.assertNotIn(_MARKER, repr((self.messages, self.approve.mock_calls)))
 
-    def test_name_only_notice_survives_a_failed_stage_and_foreground_delivery(self):
-        from devtonic_suite.studio_chat import ChatController
+    def test_failed_command_keeps_its_exit_without_a_foreground_notice(self):
         self.bind(desktop_commands=True)
         with patch.object(workspace_command, 'run', return_value=(5, _FIELD + '=' + _MARKER)):
             self.call('terminal', command='make check')
         with self.assertRaisesRegex(ProjectError, 'exit 5') as failed:
             worker_runner.stage_result(_DONE, self.plan)
-        chat = ChatController(factory=Mock())
-        ws = chat.workspace
-        ws.plan = self.plan
-        ws.busy = True
-        ws._results.put(('answer', 'See checks.'))
-        chat.tick()
-        messages = chat.state()['messages']
-        self.assertTrue(any(_FIELD in row['text'] and 'revoke' in row['text'] for row in messages))
-        self.assertIn(_FIELD, self.plan.warnings[0])
-        self.assertNotIn(_MARKER, str((messages, failed.exception, self.messages, self.approve.call_args_list)))
+        messages = self.finish_chat('Run checks.', 'The check failed.')
+        self.assertEqual(messages, [('user', 'Run checks.'), ('system', 'Run a command · Exit 5'),
+                                    ('hermes', 'The check failed.')])
+        for item in (_FIELD, _MARKER):
+            self.assertNotIn(item, str((messages, failed.exception, self.messages, self.approve.call_args_list)))

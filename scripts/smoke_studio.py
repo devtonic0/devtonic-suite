@@ -108,7 +108,7 @@ def check_worker_session(server, model):
 
     def respond(peer, body, tools):
         messages = body['messages']
-        if marker in str(messages) or 'Credential warning' in str(messages):
+        if marker in str(messages) or 'credential warning' in str(messages).lower():
             return peer.send_error(400, 'Private fixture or notice crossed the worker boundary')
         index = len(requests)
         requests.append((set(tools), len(messages)))
@@ -120,7 +120,8 @@ def check_worker_session(server, model):
                 masked = replies.get('restricted', {})
                 if (replies.get('step0', {}).get('content') != reference or 'warning' in replies['step0']
                         or not masked.get('redacted') or masked.get('editable') is not False
-                        or 'warning' in masked or 'print(42)' not in masked.get('content', '')):
+                        or 'warning' in masked or field in str(masked)
+                        or masked.get('content') != '[omitted]\nprint(42)\n'):
                     return peer.send_error(400, 'Source expression or protected preview lost')
             if results and results[-1].get('tool_call_id') == f'step{index - 1}':
                 remaining.append(json.loads(results[-1]['content']).get('model_rounds_remaining'))
@@ -169,7 +170,7 @@ def check_worker_session(server, model):
         session.configure(options, plan)
         if (session.ask('Check the worker assignment.') != 'Checked.' or len(requests) != 3
                 or requests[1][1] >= requests[0][1] or any(names != expected for names, _ in requests)
-                or plan.tool_failed or plan.warnings or plan.edits != [source.name]
+                or plan.tool_failed or plan.edits != [source.name]
                 or source.read_text() != reference.replace('original', 'updated')):
             raise RuntimeError('Installed worker lost project tools or edit state across compaction')
         if remaining != [2, 1]:
@@ -264,10 +265,17 @@ def probe(payload):
             expected = ['Update the greeting.'] + (['Read again.'] if followup else [])
             if (users != expected or body['model'] != helpers['MODEL'] or index > 9 or set(tools) != {
                     'list_files', 'search_files', 'read_file', 'edit_file', 'write_file', 'terminal',
-                    'start_worker_chain', 'read_progress', 'update_progress', 'git_status', 'git_init',
+                    'start_worker_chain', 'read_worker_status', 'read_progress', 'update_progress', 'git_status', 'git_init',
                     'git_stage', 'git_commit', 'github_status', 'github_publish_private'}):
                 return self.send_error(400, 'Wrong project tools, conversation or model')
             results = [json.loads(m['content']) for m in body['messages'] if m['role'] == 'tool']
+            if index not in (0, 8):
+                status = results.pop(0) if results else {}
+                if followup:
+                    if 'denied' not in status.get('error', '').lower() or 'runs' in status:
+                        return self.send_error(400, 'Strict worker status review was bypassed')
+                elif status != {'ok': True, 'active_run': None, 'runs': [], 'queue_script': 'missing'}:
+                    return self.send_error(400, 'Wrong project worker status')
             if (len(results) != (index - 8 if followup else index)
                     or 1 <= index <= 7 and not results[-1].get('ok')
                     or index == 1 and (results[0].get('tasks') != [
@@ -296,7 +304,11 @@ def probe(payload):
             }.get(index, ('read_file', {'path': 'hello.py'}))
             call = {'id': f'file_{index}', 'type': 'function', 'function': {
                 'name': name, 'arguments': json.dumps(args)}}
-            self.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': [call]}, 'tool_calls', f'access{index}')
+            calls = [call]
+            if index in (0, 8):
+                calls.insert(0, {'id': f'worker_status_{index}', 'type': 'function', 'function': {
+                    'name': 'read_worker_status', 'arguments': '{}'}})
+            self.respond(body, {'role': 'assistant', 'content': '', 'tool_calls': calls}, 'tool_calls', f'access{index}')
 
         def respond(self, body, message, reason, identifier):
             response = {'id': 'chatcmpl-' + identifier, 'model': body['model'], 'created': 1}
@@ -371,12 +383,14 @@ def probe(payload):
                                       and 'scripts/chain/queue.mjs' in description and str(project) in description
                                       and helpers['MODEL'] in description)
                 return False
-            # No dialog for the initial read + edit. The later turn explicitly
-            # enables strict review and declines the read in the same chat.
+            # Strict review separates run metadata from non-private file reads.
             if (always != 'Always allow' or str(project) not in description or helpers['MODEL'] not in description
-                    or len(access_rounds) != 9 or label != 'Allow reads this turn'):
+                    or len(access_rounds) != 9):
                 raise AssertionError('Unexpected permission prompt')
-            decisions.append(label)
+            if 'worker' in title.lower() and 'worker' in description.lower():
+                decisions.append('worker status')
+            else:
+                decisions.append(label)
             return False
         window.decision = decide  # Only for this isolated fixture, never the installed launcher.
         if not window.state['agent']:
@@ -477,7 +491,8 @@ def probe(payload):
         totals = read_usage(usage_path()).report(7).total
         if not (project / 'example').read_text(encoding='utf-8').endswith('value = greeting_label'):
             raise RuntimeError('Editor did not save the accepted prediction')
-        if access_rounds != list(range(10)) or decisions != ['Allow reads this turn'] or 'Welcome' not in (project / 'hello.py').read_text():
+        if (access_rounds != list(range(10)) or decisions != ['worker status', 'Allow reads this turn']
+                or 'Welcome' not in (project / 'hello.py').read_text()):
             raise RuntimeError('Project tools/turn consent failed')
         calls = 1 + len(rounds) + len(access_rounds)
         if rounds != [0, 1, 2] or totals.buckets != (17 * calls, 4 * calls, 0, 0) or totals.calls != calls:

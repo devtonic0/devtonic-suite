@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -411,6 +412,98 @@ class WorkerTests(unittest.TestCase):
         finally:
             ws.busy = False
 
+    def model_chain_turn(self):
+        app = self.desk()
+        ws = app.chat.workspace
+        ws.busy, ws.actual_model = True, 'actual'
+        self.addCleanup(setattr, ws, 'busy', False)
+        plan = ws.plan
+        plan.bind(self.project, lambda *args: ws.approve(plan, *args), Event(), progress=True,
+                  launch_chain=lambda steps: app.chains.start(app, steps, plan=plan, on_owner=lambda fn: fn()))
+        redact = SimpleNamespace(redact_sensitive_text=lambda text, **kw: text)
+        self.enterContext(patch.dict(sys.modules, {'agent.redact': redact}))
+
+        def call(ident, name, **args):
+            function = SimpleNamespace(name=name, arguments=json.dumps(args))
+            messages = []
+            plan.execute(SimpleNamespace(tool_calls=[SimpleNamespace(id=ident, function=function)]), messages, 'fixture')
+            return json.loads(messages[0]['content'])
+        return app, call
+
+    def test_model_chain_rejects_a_completed_competitor_after_an_empty_status_read(self):
+        app, call = self.model_chain_turn()
+        other = self.journal()
+
+        def compete(project):
+            # The projection already has its rows. A second journal read for the
+            # precondition would silently authorize a head Chat never saw.
+            run = self.create(other)
+            other.control(run, 'stop')
+            return 'missing'
+
+        with patch('devtonic_suite.worker_store._queue_presence', side_effect=compete):
+            self.assertEqual(call('status', 'read_worker_status')['runs'], [])
+        refused = call('start', 'start_worker_chain', steps=self.steps)
+        app.chains.confirm.assert_not_called()
+        app.chains.spawn.assert_not_called()
+        self.assertIn('changed', refused.get('error', '').lower())
+        self.assertEqual([row['status'] for row in other.rows()], ['stopped'])
+        self.assertFalse(app.chat.pending_workers())
+
+    def test_model_queue_rejects_the_same_run_finishing_after_status(self):
+        app, call = self.model_chain_turn()
+        self.inert_selector()
+        other = self.journal()
+        run = other.reserve('custom', 'demo', ['Finish work'])
+        with other.claim(run):
+            self.assertEqual(call('status', 'read_worker_status')['active_run'], run)
+            other.complete_step(run, 'Done')
+        with patch('devtonic_suite.worker_chains.read_selector') as selector:
+            refused = call('start', 'start_worker_chain', queue=True)
+            app.chains.confirm.assert_not_called()
+            selector.assert_not_called()
+        app.chains.spawn.assert_not_called()
+        self.assertIn('changed', refused.get('error', '').lower())
+        self.assertEqual([row['status'] for row in other.rows()], ['done'])
+
+    def test_model_chain_refresh_binds_the_latest_seen_head_through_reservation(self):
+        app, call = self.model_chain_turn()
+        store, other = app.chains.store, self.journal()
+        self.assertEqual(call('initial', 'read_worker_status')['runs'], [])
+        run = self.create(other)
+        other.control(run, 'stop')
+        row, = other.rows()
+        report = call('refresh', 'read_worker_status')['runs'][0]
+        self.assertEqual(report['id'], run)
+        self.assertNotIn('revision', report)
+        with patch.object(store, 'reserve', wraps=store.reserve) as reserve:
+            result = call('start', 'start_worker_chain', steps=self.steps)
+            self.assertEqual(result.get('status'), 'dispatched', result)
+            self.assertEqual(reserve.call_args.kwargs['expected_head'], (run, row['revision'], 'stopped'))
+        app.chains.confirm.assert_called_once()
+        app.chains.spawn.assert_called_once()
+        self.assertEqual([item['id'] for item in other.rows()], [result['run'], run])
+
+    def test_model_chain_competing_finished_run_at_reservation_invalidates_reviewed_status(self):
+        app, call = self.model_chain_turn()
+        store, other = app.chains.store, self.journal()
+        run = self.create(other)
+        other.control(run, 'stop')
+        self.assertEqual(call('status', 'read_worker_status')['runs'][0]['id'], run)
+        reserve = store.reserve
+
+        def compete(*args, **kwargs):
+            other.control(self.create(other), 'stop')
+            return reserve(*args, **kwargs)
+
+        with patch.object(store, 'reserve', compete):
+            refused = call('start', 'start_worker_chain', steps=self.steps)
+        self.assertIn('changed', refused.get('error', '').lower())
+        app.chains.confirm.assert_called_once()
+        app.chains.spawn.assert_not_called()
+        self.assertFalse(app.chat.pending_workers())
+        self.assertEqual([row['status'] for row in other.rows()], ['stopped', 'stopped'])
+
     def test_model_chain_consent_cannot_outlive_an_intervening_launch(self):
         app = self.desk()
         ws, other = app.chat.workspace, self.journal()
@@ -473,19 +566,203 @@ class WorkerTests(unittest.TestCase):
         text = '0/29 gated\nblocked  ' + '\nwaiting  '.join(titles)
         self.assertEqual(selection(text), (0, titles))
 
-    def test_saved_queue_requires_explicit_native_consent_before_even_selecting(self):
-        app = self.desk(allow=False)
+    @staticmethod
+    def queue_args(app):
         state = app.chat.state()
-        args = {k: state[k] for k in ('id', 'version', 'provider', 'model')}
-        with patch('subprocess.Popen', side_effect=AssertionError) as popen:
+        return {k: state[k] for k in ('id', 'version', 'provider', 'model')}
+
+    def inert_selector(self):
+        path = self.root / 'scripts/chain/queue.mjs'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('// inert file', encoding='utf-8')
+        return path
+
+    @contextmanager
+    def no_queue_dispatch(self, app):
+        store = app.chains.store
+        with (patch.object(store, 'reserve', wraps=store.reserve) as reserve,
+              patch.object(app.chat, 'worker_started', wraps=app.chat.worker_started) as receipt,
+              patch('devtonic_suite.project_command.run', side_effect=AssertionError) as command,
+              patch('subprocess.Popen', side_effect=AssertionError) as popen):
+            yield
+            reserve.assert_not_called()
+            receipt.assert_not_called()
+            app.chains.spawn.assert_not_called()
+            command.assert_not_called()
+            popen.assert_not_called()
+
+    def test_saved_queue_requires_explicit_native_consent_before_even_selecting(self):
+        read = self.enterContext(patch.object(Project, 'read', autospec=True, side_effect=Project.read))
+        app = self.desk(allow=False)
+        app.chains.poll(app, force=True)
+        PhoneActions(app, controls=True, work=True).call('state', {})
+        args = self.queue_args(app)
+        with self.no_queue_dispatch(app):
             with self.assertRaisesRegex(ProjectError, 'declined'):
                 app.handle(app.epoch, 'workers.queue', args)
             self.assertIn('scripts/chain/queue.mjs', app.chains.confirm.call_args.args[0])
             self.assertIn('gate', app.chains.confirm.call_args.args[0])
             with self.assertRaises(ProjectError):
                 app.handle(app.epoch, 'workers.queue', {**args, 'path': 'scripts/chain/driver.py'})
-            self.assertFalse(self.launches)
+        self.assertFalse(any(Path(call.args[1]) == Path('scripts/chain/queue.mjs') for call in read.call_args_list))
+        self.assertEqual(self.journal().rows(), [])
+
+    def test_paused_chain_or_expired_consent_blocks_even_the_selector_read(self):
+        app = self.desk()
+        args = self.queue_args(app)
+        store = self.journal()
+        run = self.create(store)
+        with self.no_queue_dispatch(app), patch.object(self.project, 'read', wraps=self.project.read) as read:
+            with store.claim(run):
+                store.complete_step(run, 'Previous handoff', pause=True)
+                with self.assertRaisesRegex(ProjectError, 'already active'):
+                    app.handle(app.epoch, 'workers.queue', args)
+                app.chains.confirm.assert_not_called()
+                self.assertEqual(store.rows()[0]['status'], 'paused')
+                store.control(run, 'stop')
+                store.fail(run, 'Stopped')
+            app.chains.confirm.side_effect = lambda description: home.connection_changed() or True
+            with self.assertRaisesRegex(ProjectError, 'Profile changed'):
+                app.handle(app.epoch, 'workers.queue', args)
+            read.assert_not_called()
+
+    def test_missing_queue_cannot_displace_a_recoverable_custom_chain(self):
+        app = self.desk()
+        recovery = self.failed_chain(app)
+        args = self.queue_args(app)
+        before = app.state()['workers']
+        app.chains.spawn.reset_mock()
+        app.chains.confirm.reset_mock()
+        with self.no_queue_dispatch(app):
+            for parent in (self.root, self.root / 'scripts', self.root / 'scripts/chain'):
+                parent.mkdir(exist_ok=True)
+                with self.subTest(parent=parent):
+                    with self.assertRaises(ProjectError) as caught:
+                        app.handle(app.epoch, 'workers.queue', args)
+                    self.assert_missing_selector(studio.public_error(caught.exception))
+        self.assertEqual(app.chains.confirm.call_count, 3)
+        self.assertEqual(self.journal().rows(), before['runs'])
+        self.assertEqual(app.state()['workers'], before)
+        self.assertEqual(app.handle(app.epoch, 'workers.recover', recovery), self.steps[1:])
+
+    def assert_missing_selector(self, text):
+        self.assertIn('scripts/chain/queue.mjs', text)
+        for word in ('missing', 'custom stages', 'agent', 'recover'):
+            self.assertIn(word, text.lower())
+        self.assertNotIn('permission', text.lower())
+        self.assertNotIn(str(self.root), text)
+
+    def test_missing_queue_returns_a_refusal_not_a_dispatch_to_chat(self):
+        app = self.desk()
+        ws = app.chat.workspace
+        ws.busy, ws.actual_model = True, 'actual'
+        self.addCleanup(setattr, ws, 'busy', False)
+        ws.plan.bind(self.project, Mock(), Event(), launch_chain=lambda steps: app.chains.start(
+            app, steps, plan=ws.plan, on_owner=lambda action: action()))
+        function = SimpleNamespace(name='start_worker_chain', arguments='{"queue":true}')
+        call = SimpleNamespace(id='start', function=function)
+        messages = []
+        with self.no_queue_dispatch(app), patch.dict(sys.modules, {'agent.redact': Mock()}):
+            ws.plan.execute(SimpleNamespace(tool_calls=[call]), messages, 'fixture')
+        result = json.loads(messages[0]['content'])
+        self.assertEqual(result.keys(), {'error'})
+        self.assert_missing_selector(result['error'])
+        self.assertTrue(ws.plan.chain_requested)
+        app.chains.confirm.assert_called_once()
+        self.assertEqual(self.journal().rows(), [])
+
+    def test_missing_queue_is_checked_inside_phone_admission(self):
+        from devtonic_suite.worker_queue import MissingQueueSelector
+        app = self.desk(allow=False)
+        channel = PhoneActions(app, controls=True, work=True)
+        args = self.phone_scope(channel.call('state', {}))
+        refused = []
+
+        @contextmanager
+        def admit():
+            try:
+                yield
+            except ProjectError as error:
+                refused.append(str(error))
+                raise
+
+        with self.no_queue_dispatch(app), self.assertRaises(MissingQueueSelector):
+            channel.call('workerQueue', args, admission=admit())
+        self.assert_missing_selector(refused[0])
+        app.chains.confirm.assert_not_called()
+        self.assertEqual(self.journal().rows(), [])
+
+    def test_selector_missing_at_worker_pin_cannot_run_or_credit_a_stage(self):
+        from devtonic_suite import worker_runner
+        app = self.desk()
+        selector = self.inert_selector()
+        session, approve = Mock(side_effect=AssertionError), Mock(side_effect=AssertionError)
+        with (patch.dict(sys.modules, {'agent.redact': None}),
+              patch.object(worker_runner.git_runs, 'Capture'),
+              patch('devtonic_suite.project_command.run', side_effect=AssertionError) as command,
+              patch('subprocess.Popen', side_effect=AssertionError) as popen):
+            run = app.handle(app.epoch, 'workers.queue', self.queue_args(app))
+            app.chains.spawn.assert_called_once()
+            selector.unlink()  # The parent saw a file. The child must not reuse it.
+            worker_runner.execute(self.journal(), run, None, approve, route=['custom', 'demo'], workspace=session)
+            command.assert_not_called()
             popen.assert_not_called()
+        session.assert_not_called()
+        approve.assert_not_called()
+        row, = self.journal().rows()
+        self.assertEqual((row['status'], row['results']), ('failed', []))
+        self.assert_missing_selector(row['detail'])
+        app.chains.poll(app, force=True)
+        report, = app.state()['workers']['runs']
+        self.assertEqual(report['labels'], [])
+        self.assertIs(report['queueUnselected'], True)
+        delivery = app.chat.state()['messages'][-1]['text']
+        self.assertIn('No assignments selected', delivery)
+        self.assertNotIn('0 of 1', delivery)
+        self.assert_missing_selector(delivery)
+        phone, = PhoneActions(app, controls=True).call('state', {})['workers']
+        self.assertIs(phone['queueUnselected'], True)
+        self.assertNotIn('queue.mjs', str(phone))
+
+    def test_unsafe_or_denied_selector_is_not_a_missing_queue(self):
+        from devtonic_suite.project import _Folder
+        app = self.desk()
+        script = self.inert_selector()
+        stat = _Folder.stat
+
+        def deny(folder, name):
+            if name == script.name:
+                raise PermissionError('private marker')
+            return stat(folder, name)
+
+        def refuse():
+            with self.assertRaises(ProjectError) as caught:
+                app.handle(app.epoch, 'workers.queue', self.queue_args(app))
+            reason = studio.public_error(caught.exception)
+            self.assertNotIn('missing', reason.lower())
+            self.assertNotIn('private marker', reason)
+            self.assertNotIn(str(self.root), reason)
+            return reason
+
+        with self.no_queue_dispatch(app):
+            with patch.object(_Folder, 'stat', deny):
+                self.assertIn('permissions', refuse())
+            script.write_text('password=private marker', encoding='utf-8')
+            refuse()
+            script.unlink()
+            script.mkdir()
+            refuse()
+            if os.name == 'posix':
+                script.rmdir()
+                outside = self.user / 'other.mjs'
+                script.symlink_to(outside)
+                refuse()
+                outside.write_text('// private marker', encoding='utf-8')
+                refuse()
+                script.unlink()
+                script.parent.rmdir()
+                script.parent.symlink_to('absent', target_is_directory=True)
+                refuse()
         self.assertEqual(self.journal().rows(), [])
 
     def test_selector_accepts_only_one_contiguous_gated_prefix_and_current_assignment(self):
@@ -529,9 +806,7 @@ class WorkerTests(unittest.TestCase):
         from devtonic_suite import worker_runner
         store = self.journal()
         run = store.reserve('custom', 'demo', ['Read the project queue'])
-        path = self.root / 'scripts/chain/queue.mjs'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('// inert file', encoding='utf-8')
+        path = self.inert_selector()
         commands, prompts, requests = [], [], []
         stages = []
         def command(project, cmd, ask, stopped, *, consent_read):
@@ -563,6 +838,13 @@ class WorkerTests(unittest.TestCase):
             popen.assert_not_called()
         self.assertEqual(stages, [prompt.split('## ')[1].split(':')[0] for prompt in prompts])
         return store.rows()[0], prompts, commands, requests
+
+    def test_selector_lost_before_recheck_cannot_credit_a_handoff(self):
+        row, _, commands, _ = self.queue_fixture(['0/1 gated\npartial  01-one: One', '## 01-one: One'],
+                                                  during_stage=lambda path, approve: path.unlink())
+        self.assertEqual((row['status'], row['results']), ('failed', []))
+        self.assert_missing_selector(row['detail'])
+        self.assertEqual(len(commands), 2)
 
     def test_worker_cannot_approve_a_readiness_command_against_a_replaced_selector(self):
         decisions = []
@@ -622,6 +904,8 @@ class WorkerTests(unittest.TestCase):
         view = channel.call('state', {})
         store = app.chains.store
         for steps in (['First'], self.steps, ['Stage'] * 32, None):
+            if steps is None:
+                self.inert_selector()
             name = 'workerQueue' if steps is None else 'workerStart'
             args = self.phone_scope(view, **({} if steps is None else {'steps': steps}))
             self.assertEqual(view['work'], dict(canPrompt=True, promptReason='', canStart=True, startReason=''))
@@ -1283,8 +1567,11 @@ class WorkerTests(unittest.TestCase):
         for source in ('phone', 'queue', 'stop'):
             if source == 'phone':
                 run = app.chains.start(app, self.steps, phone_admission=nullcontext())
+            elif source == 'queue':
+                self.inert_selector()
+                run = app.chains.start(app, None)
             else:
-                run = app.chains.start(app, None if source == 'queue' else self.steps)
+                run = app.chains.start(app, self.steps)
             self.assertNotIn('recovery', app.state()['workers'])
             if source == 'stop':
                 app.handle(app.epoch, 'workers.stop', {'run': run})

@@ -90,8 +90,10 @@ _BRANCH = dict(branch=_STRING, head=_STRING)
 _PR = dict(login=_STRING, head=_STRING, base={'type': 'string', 'enum': ['main']})
 _NUMBERED = dict(_PR, number={'type': 'integer', 'minimum': 1, 'maximum': 2**31 - 1})
 _WORKFLOW = [
-    _schema('git_create_branch', 'Create a feature branch at the exact clean main head and switch to it.',
-            list(_BRANCH), **_BRANCH),
+    _schema('git_create_branch', 'Create and switch to a new branch at the full HEAD from git_status. Keeps staged, '
+            'unstaged and untracked changes. By default verifies main and the new name on origin. Never pushes.',
+            list(_BRANCH), **_BRANCH, localOnly={'type': 'boolean', 'description':
+                'For local recovery from the current branch or detached HEAD without contacting origin.'}),
     _schema('git_switch_branch', 'Switch to a local branch from the exact current head. Requires a clean tree.',
             list(_BRANCH), **_BRANCH),
     _schema('git_pull', 'Fast-forward clean main to verified origin/main. Supply the current branch and full HEAD.',

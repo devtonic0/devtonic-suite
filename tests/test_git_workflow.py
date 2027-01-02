@@ -66,6 +66,117 @@ class Checkout(unittest.TestCase):
 
 
 class BranchTests(Checkout):
+    def test_create_branch_keeps_dirty_main_then_commit_and_push_the_recovered_work(self):
+        from devtonic_suite import git_setup
+
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        sibling = self.home / 'other checkout'
+        self.git('worktree', 'add', '-b', 'separate', str(sibling), 'HEAD')
+        (sibling / 'note.txt').write_bytes(b'other work\n')
+        note = self.root / 'note.txt'
+        note.write_bytes(b'staged\n')
+        self.git('add', note.name)
+        note.write_bytes(b'still editing\n')
+        files = [self.root / f'change-{i}.txt' for i in range(62)]
+        for path in files:
+            path.write_bytes(path.name.encode() + b'\n')
+        index = self.root / '.git/index'
+        before = [p.read_bytes() for p in [index, note, *files]]
+        branch = 'recovery/stages-01-07'
+        result = self.tool('git_create_branch', branch=branch, head=self.base)
+        self.assertEqual((result['branch'], result['head']), (branch, self.base))
+        self.assertIn('staged, unstaged and untracked', self.confirm.call_args.args[1])
+        self.assertIn('origin', self.confirm.call_args.args[1])
+        self.assertEqual([p.read_bytes() for p in [index, note, *files]], before)
+        self.assertFalse(self.git('branch', '--list', branch, cwd=self.origin))
+        self.assertEqual(self.git('show', ':note.txt'), 'staged')
+        self.assertEqual(self.git('rev-parse', 'main'), self.base)
+        with self.assertRaisesRegex(ProjectError, 'clean'):
+            self.tool('git_push', branch=branch, head=self.base)
+        self.confirm.assert_called_once()
+        paths = [p.name for p in [note, *files]]
+        git_setup.perform(self.project, 'git_stage', dict(paths=paths), self.confirm, self.stopped, self.share)
+        head = git_setup.perform(self.project, 'git_commit', dict(message='Recover the reviewed changes'),
+                                 self.confirm, self.stopped, self.share)['head']
+        self.assertEqual(self.git('rev-parse', 'HEAD^'), self.base)
+        self.assertEqual(self.tool('git_push', branch=branch, head=head)['head'], head)
+        self.assertEqual(self.git('rev-parse', branch, cwd=self.origin), head)
+        self.assertEqual(self.git('show', branch + ':note.txt', cwd=self.origin), 'still editing')
+        self.assertCountEqual(self.git('ls-tree', '-r', '--name-only', branch, cwd=self.origin).splitlines(), paths)
+        self.assertEqual(self.git('rev-parse', 'main', cwd=self.origin), self.base)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=sibling), self.base)
+        self.assertEqual((sibling / 'note.txt').read_bytes(), b'other work\n')
+
+    def test_local_recovery_is_explicit_and_never_contacts_origin_or_overwrites_a_ref(self):
+        self.git('switch', '-c', 'work')
+        (self.root / 'note.txt').write_bytes(b'keep\n')
+        with patch.object(git_sync, '_Remote') as remote:
+            for extra in [dict(localOnly='true'), dict(localOnly=1), dict(localOnly=True, force=True)]:
+                with self.assertRaises(ProjectError):
+                    self.tool('git_create_branch', branch=self.branch, head=self.base, **extra)
+            for branch in ['main', 'master', 'work', 'work/other', '--force']:
+                with self.assertRaises(ProjectError):
+                    self.tool('git_create_branch', branch=branch, head=self.base, localOnly=True)
+            with self.assertRaises(ProjectError):
+                self.tool('git_create_branch', branch=self.branch, head='e' * 40, localOnly=True)
+            self.confirm.assert_not_called()
+            result = self.tool('git_create_branch', branch=self.branch, head=self.base, localOnly=True)
+            remote.assert_not_called()
+        self.assertEqual(result['branch'], self.branch)
+        self.assertIn('not checked', result['message'])
+        self.assertIn('local only', self.confirm.call_args.args[1].lower())
+        self.assertEqual(self.git('rev-parse', 'work'), self.base)
+        self.assertEqual((self.root / 'note.txt').read_bytes(), b'keep\n')
+
+    def test_local_recovery_can_anchor_a_dirty_detached_head(self):
+        self.git('switch', '--detach', 'HEAD')
+        head = self.commit('detached work')
+        (self.root / 'note.txt').write_bytes(b'in progress\n')
+        self.git('remote', 'remove', 'origin')
+        result = self.tool('git_create_branch', branch=self.branch, head=head, localOnly=True)
+        self.assertEqual((result['branch'], result['head']), (self.branch, head))
+        self.assertEqual(self.git('rev-parse', 'main'), self.base)
+        self.assertEqual(self.git('show', 'HEAD:note.txt'), 'detached work')
+        self.assertEqual((self.root / 'note.txt').read_bytes(), b'in progress\n')
+
+    def test_missing_origin_explains_local_recovery_without_an_implicit_fallback(self):
+        self.git('remote', 'remove', 'origin')
+        (self.root / 'note.txt').write_bytes(b'in progress\n')
+        with self.assertRaisesRegex(ProjectError, 'localOnly'):
+            self.tool('git_create_branch', branch=self.branch, head=self.base)
+        self.confirm.assert_not_called()
+        self.assertEqual(self.git('branch', '--show-current'), 'main')
+
+    def test_managed_branch_cannot_request_local_only_recovery(self):
+        from devtonic_suite import git_workflow
+
+        args = dict(branch=self.branch, head=self.base)
+        with patch.object(git_sync, '_Remote') as remote, self.assertRaises(ProjectError):
+            git_workflow.perform(self.project, 'git_create_branch', dict(args, localOnly=True),
+                                 self.confirm, self.stopped, self.share, stage_start=True)
+        remote.assert_not_called()
+        self.confirm.assert_not_called()
+        self.assertFalse(self.git('branch', '--list', self.branch))
+        result = git_workflow.perform(self.project, 'git_create_branch', args, self.confirm,
+                                      self.stopped, self.share, stage_start=True)
+        self.assertEqual(result['branch'], self.branch)
+        self.confirm.assert_called_once()
+        self.assertIn('origin', self.confirm.call_args.args[1])
+
+    def test_recovery_only_needs_git_metadata_not_a_complete_file_scan(self):
+        from devtonic_suite import studio_git
+
+        (self.root / 'note.txt').write_bytes(b'partly staged\n')
+        self.git('add', 'note.txt')
+        (self.root / 'note.txt').write_bytes(b'in progress\n')
+        with patch.object(studio_git._Reader, 'changes', side_effect=AssertionError('Unexpected scan')):
+            result = self.tool('git_create_branch', branch=self.branch, head=self.base, localOnly=True)
+        self.assertEqual(result['branch'], self.branch)
+        self.assertEqual(self.git('show', ':note.txt'), 'partly staged')
+        self.assertEqual((self.root / 'note.txt').read_bytes(), b'in progress\n')
+
     def test_real_feature_publication_and_next_stage_start(self):
         # Match a Git for Windows transport default. The isolated checkout
         # checks intentionally don't read machine or user conversion settings.
@@ -112,6 +223,35 @@ class BranchTests(Checkout):
         self.assertEqual(result['head'], landed)
         self.assertEqual((self.root / 'note.txt').read_bytes(), b'landed\r\n')
         self.assertEqual(self.git('status', '--porcelain'), '')
+
+    def test_assisted_pull_never_adds_a_file_inside_an_ignored_worktree(self):
+        sibling = self.root / 'neighbor'
+        exclude = self.root / '.git/info/exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_bytes(b'/neighbor/\n')
+        self.git('worktree', 'add', '-b', 'separate', str(sibling), 'HEAD')
+        (self.peer / 'neighbor').mkdir()
+        upstream = self.commit('new', 'neighbor/added.txt', cwd=self.peer)
+        self.git('push', 'origin', 'main', cwd=self.peer)
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        with self.assertRaises(ProjectError):
+            self.tool('git_pull', branch='main', head=self.base)
+        self.confirm.assert_called_once()
+        self.assertEqual(self.git('rev-parse', 'origin/main'), upstream)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.base)
+        self.assertFalse((sibling / 'added.txt').exists())
+        self.assertEqual(self.git('status', '--porcelain', cwd=sibling), '')
+
+    def test_assisted_pull_still_requires_reviewable_changes(self):
+        (self.peer / '.github').mkdir()
+        self.commit('not part of the editor listing', '.github/CONTRIBUTING.md', cwd=self.peer)
+        self.git('push', 'origin', 'main', cwd=self.peer)
+        with self.assertRaises(ProjectError):
+            self.tool('git_pull', branch='main', head=self.base)
+        self.confirm.assert_called_once()
+        self.assertNotIn('CONTRIBUTING.md', str(self.share.call_args_list))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.base)
+        self.assertFalse((self.root / '.github').exists())
 
     def test_switch_restores_root_gitignore_only_under_setup_grant(self):
         self.feature()
@@ -172,11 +312,15 @@ class BranchTests(Checkout):
             with self.subTest(args=args), self.assertRaises(ProjectError):
                 self.tool('git_create_branch', **{**dict(branch=self.branch, head=self.base), **args})
         (self.root / '.env').write_text('hidden')
-        for name, branch in [('git_create_branch', self.branch), ('git_switch_branch', 'release'), ('git_pull', 'main')]:
+        for name, branch in [('git_switch_branch', 'release'), ('git_pull', 'main')]:
             with self.assertRaises(ProjectError):
                 self.tool(name, branch=branch, head=self.base)
         self.confirm.assert_not_called()
         self.assertEqual(self.git('branch', '--show-current'), 'main')
+        result = self.tool('git_create_branch', branch=self.branch, head=self.base)
+        self.assertEqual(result['branch'], self.branch)
+        self.assertNotIn('.env', repr((result, self.share.call_args_list, self.confirm.call_args_list)))
+        self.assertEqual((self.root / '.env').read_text(), 'hidden')
 
     def test_branch_requires_live_synced_main_and_pull_never_merges_or_accepts_ahead(self):
         self.git('branch', 'local')

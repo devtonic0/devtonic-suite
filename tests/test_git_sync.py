@@ -103,6 +103,192 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), remote)
         self.assertEqual(self.git(self.origin, 'rev-parse', 'main'), remote)
 
+    def push_file(self, path):
+        file = self.peer / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b'upstream\n')
+        self.git(self.peer, 'add', '--', path)
+        self.git(self.peer, 'commit', '-qm', 'Incoming addition')
+        self.git(self.peer, 'push', 'origin', 'main')
+
+    def test_panel_pull_does_not_need_to_preview_every_incoming_path(self):
+        # The transport checks directory boundaries, not editor visibility.
+        self.push_file('.github/CONTRIBUTING.md')
+        self.push_file('src/session.ts')
+        self.action('pull')
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), self.git(self.peer, 'rev-parse', 'HEAD'))
+        self.assertEqual((self.repo / '.github/CONTRIBUTING.md').read_text(), 'upstream\n')
+        self.assertEqual((self.repo / 'src/session.ts').read_text(), 'upstream\n')
+
+    def test_panel_pull_checks_hidden_parents(self):
+        self.check_nested_pull('.github/CONTRIBUTING.md')
+
+    def test_panel_pull_does_not_replace_the_worktree_root_itself(self):
+        self.check_nested_pull('sibling')
+
+    def test_pull_does_not_write_into_an_ignored_nested_worktree(self):
+        self.check_nested_pull('other/added.txt')
+
+    def check_nested_pull(self, target):
+        other = self.repo / Path(target).parts[0]
+        (self.repo / '.git/info').mkdir(exist_ok=True)
+        (self.repo / '.git/info/exclude').write_bytes((other.name + '/\n').encode())
+        self.git(self.repo, 'worktree', 'add', '--detach', str(other), 'HEAD')
+        self.assertFalse(self.git(self.repo, 'status', '--porcelain'))
+        before = self.git(self.repo, 'rev-parse', 'HEAD')
+        index = (self.repo / '.git/index').read_bytes()
+        self.push_file(target)
+        with self.subTest('refused'), self.assertRaisesRegex(ProjectError, 'nested|worktree'):
+            self.action('pull')
+        self.host.confirm_git.assert_called_once()
+        self.assertFalse((self.repo / target).is_file())
+        self.assertEqual(self.git(other, 'rev-parse', 'HEAD'), before)
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), before)
+        self.assertEqual((self.repo / '.git/index').read_bytes(), index)
+        self.assertFalse(self.git(other, 'status', '--porcelain'))
+
+    def test_assisted_pull_checks_the_source_of_a_rename_out_of_a_sibling(self):
+        from devtonic_suite import git_workflow
+
+        other = self.repo / 'other'
+        (self.peer / 'other').mkdir()
+        self.git(self.peer, 'mv', 'note.txt', 'other/note.txt')
+        self.git(self.peer, 'commit', '-qm', 'Move into other')
+        self.git(self.peer, 'push', 'origin', 'main')
+        self.git(self.repo, 'pull', '--ff-only')
+        before = self.git(self.repo, 'rev-parse', 'HEAD')
+        (self.repo / '.git/info').mkdir(exist_ok=True)
+        (self.repo / '.git/info/exclude').write_bytes(b'other/\n')
+        (other / 'note.txt').unlink()
+        self.git(self.repo, 'worktree', 'add', '--detach', str(other), 'HEAD^')
+        self.assertFalse(self.git(self.repo, 'status', '--porcelain'))
+        self.git(self.peer, 'mv', 'other/note.txt', 'renamed.txt')
+        self.git(self.peer, 'commit', '-qm', 'Rename out of other')
+        self.git(self.peer, 'push', 'origin', 'main')
+        confirm = Mock(return_value=True)
+        with self.subTest('refused'), self.assertRaisesRegex(ProjectError, 'nested|worktree'):
+            git_workflow.perform(self.studio.project.for_tools(git_setup=True), 'git_pull',
+                                 dict(branch='main', head=before), confirm, None, Mock())
+        confirm.assert_called_once()
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), before)
+        self.assertEqual((other / 'note.txt').read_text(), 'first\n')
+        self.assertFalse((self.repo / 'renamed.txt').exists())
+
+    def test_sync_rechecks_ancestors_after_the_last_transport_guard(self):
+        from devtonic_suite import git_sync
+
+        before = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.push_file('other/missing/added.txt')
+        marker = self.repo / 'other/.git'
+        call = git_sync._Remote.call
+
+        def late_checkout(remote, *args, **kwargs):
+            if 'merge' in args:
+                self.host.git_guard.side_effect = lambda _: marker.mkdir(parents=True, exist_ok=True)
+            return call(remote, *args, **kwargs)
+
+        with patch.object(git_sync._Remote, 'call', late_checkout), self.assertRaises(ProjectError):
+            self.action('sync')
+        self.assertTrue(marker.is_dir())
+        self.assertFalse((self.repo / 'other/missing').exists())
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), before)
+
+    def test_pull_rejects_a_branch_switch_at_the_same_tip_during_the_path_scan(self):
+        before = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.check_pull_scan_race(lambda: self.git(self.repo, 'switch', '-c', 'other'))
+        self.assertEqual(self.git(self.repo, 'symbolic-ref', 'HEAD'), 'refs/heads/other')
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), before)
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'other'), before)
+
+    def test_pull_rejects_a_moved_tip_on_the_same_branch_during_the_path_scan(self):
+        # A competing update to this intermediate commit still permits a fast-forward.
+        self.git(self.peer, 'commit', '--allow-empty', '-qm', 'Intermediate')
+        moved = self.git(self.peer, 'rev-parse', 'HEAD')
+        self.check_pull_scan_race(lambda: self.git(self.repo, 'update-ref', 'refs/heads/main', moved))
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'main'), moved)
+
+    def check_pull_scan_race(self, change):
+        from devtonic_suite import git_sync
+
+        self.commit(self.peer, 'upstream')
+        self.git(self.peer, 'push', 'origin', 'main')
+        parents = git_sync._checkout_parents
+
+        def race(project, path):
+            parents(project, path)
+            change()
+
+        with patch.object(git_sync, '_checkout_parents', side_effect=race) as scan:
+            self.check_pull_stopped_before_merge()
+        scan.assert_called_once()
+
+    def test_pull_rechecks_metadata_even_for_an_empty_delta(self):
+        from devtonic_suite import git_sync
+
+        before = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.git(self.peer, 'commit', '--allow-empty', '-qm', 'No file changes')
+        self.git(self.peer, 'push', 'origin', 'main')
+        saved = self.user / 'original-metadata'
+        call = git_sync._Remote.call
+
+        def race(remote, *args, **kwargs):
+            if 'merge' not in args:
+                return call(remote, *args, **kwargs)
+            self.assertEqual(kwargs['checkout'], ())
+            verify = remote.verify
+
+            def replace():
+                verify()
+                (self.repo / '.git').rename(saved)
+                shutil.copytree(saved, self.repo / '.git')
+
+            with patch.object(remote, 'verify', replace):
+                return call(remote, *args, **kwargs)
+
+        with patch.object(git_sync._Remote, 'call', race):
+            self.check_pull_stopped_before_merge()
+        self.assertTrue(saved.is_dir())
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), before)
+
+    def check_pull_stopped_before_merge(self):
+        with patch('subprocess.Popen', wraps=subprocess.Popen) as launches:
+            with self.subTest('refused'), self.assertRaisesRegex(ProjectError, 'Repository changed'):
+                self.action('pull')
+        self.host.confirm_git.assert_called_once()
+        with self.subTest('no merge'):
+            self.assertFalse(any('merge' in call.args[0] for call in launches.call_args_list))
+            self.assertFalse((self.repo / '.git/ORIG_HEAD').exists())
+        with self.subTest('working copy and index preserved'):
+            self.assertEqual((self.repo / 'note.txt').read_bytes(), b'first\n')
+            self.assertEqual(self.git(self.repo, 'show', ':note.txt'), 'first')
+
+    def test_pull_requires_a_complete_isolated_delta_and_allows_missing_parents(self):
+        from devtonic_suite import studio_git
+
+        before = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.push_file('new/folder/added.txt')
+        run = studio_git._Reader.run
+
+        def incomplete(reader, *args, **kwargs):
+            raw = run(reader, *args, **kwargs)
+            if args[0] == 'diff-tree':
+                self.assertNotEqual(reader.work, self.repo)
+                self.assertEqual(reader.env['GIT_ALLOW_PROTOCOL'], '')
+                self.assertEqual(raw, b'new/folder/added.txt\0')
+                return malformed
+            return raw
+
+        for malformed in (b'new/folder/added.txt', b'../peer/note.txt\0', b'new/../note.txt\0', b'new//note.txt\0',
+                          b'new/.GiT/HEAD\0', b'C:/outside\0', b'new\\other\0', b'new/./note.txt\0', b'/absolute\0'):
+            with self.subTest(malformed=malformed), patch.object(studio_git._Reader, 'run', incomplete):
+                with self.assertRaises(ProjectError):
+                    self.action('pull')
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), before)
+        self.assertFalse((self.repo / 'new').exists())
+        self.git(self.repo, 'worktree', 'add', '--detach', str(self.user / 'sibling'), 'HEAD')
+        self.action('pull')
+        self.assertEqual((self.repo / 'new/folder/added.txt').read_text(), 'upstream\n')
+
     def test_sync_refuses_divergence_and_never_discards_local_modifications(self):
         upstream = self.commit(self.peer, 'peer')
         self.git(self.peer, 'push', 'origin', 'main')

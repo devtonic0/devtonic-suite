@@ -100,6 +100,7 @@ export function Branches({ git }) {
         <dt>Upstream</dt><dd>{upstream || 'Not set'}</dd>
       </dl>
       {reason && <p className="git-warning">{reason}</p>}
+      {head && <p>Create from HEAD keeps staged, unstaged and untracked changes. Switching to an existing branch requires a clean checkout.</p>}
       <label>Switch branch</label>
       <div className="git-line">
         <select aria-label="Switch to branch" value={target} disabled={waiting || !other.length}

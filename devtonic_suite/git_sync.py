@@ -1,12 +1,14 @@
 """Explicit origin-only synchronization. No implicit merge commits, rebase, stash, or force push."""
 import os
 from pathlib import Path
+import tempfile
 from threading import Event
+import unicodedata
 
 from . import project_command as commands
-from .git_repository import _state, valid_branch
-from .project import ProjectError
-from .studio_git import _OID
+from .git_repository import _ERRORS, _checkout_names, _checkout_parents, _state, valid_branch
+from .project import ProjectError, _RESERVED, _identity
+from .studio_git import _GIT, _OID, _Reader, _folder, _head, _scratch
 
 
 _LABEL = {'fetch': 'Fetch branches from origin', 'pull': 'Pull fast-forward changes',
@@ -16,6 +18,21 @@ _CONNECT = 'Could not verify origin. Check your Git connection and sign-in, then
 _DIRTY = 'Pull and sync need a clean working tree. Commit or set aside your changes first.'
 _DIVERGED = 'The branches diverged. Resolve the differences in a terminal. Suite did not rebase or force push.'
 _PUSH = 'Could not verify the push. Check the branch on origin before retrying.'
+
+
+def _transport_path(name):
+    # Only for local directory checks before a confirmed fast-forward. Git can
+    # update files outside the editor listing (e.g. .github). Never use this to
+    # open or share their contents; assisted pulls have a separate diff review.
+    path = Path(name)
+    if not path.parts or path.anchor or len(name) > 1024 or path.as_posix() != name:
+        raise ProjectError(_CHANGED)
+    for part in path.parts:
+        part = unicodedata.normalize('NFKC', part).casefold()
+        if (part == '.git' or part.endswith(('.', ' ')) or not part.isprintable()
+                or any(c in part for c in '/\\:*?"<>|~') or _RESERVED.match(part)):
+            raise ProjectError(_CHANGED)
+    return path
 
 
 class _Remote:
@@ -59,6 +76,7 @@ class _Remote:
         current, _ = _state(self.repo.project, self.repo.git)
         before = self.before
         if (current.directory != before.directory or current.executable != before.executable
+                or current.worktrees != before.worktrees
                 or current.config != before.config or current.head != (self.branch or None, self.head.encode() or None)):
             raise ProjectError(_CHANGED)
         if self.local:
@@ -66,14 +84,30 @@ class _Remote:
             if self.local[0] != path or not os.path.samestat(self.local[1], path.stat()):
                 raise ProjectError(_CHANGED)
 
-    def call(self, *args, failure=_CONNECT, accept=(0,)):
+    def call(self, *args, failure=_CONNECT, accept=(0,), checkout=None):
         argv = [self.repo.git, '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + os.devnull,
                 '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'submodule.recurse=false',
                 '-c', 'remote.origin.mirror=false', '-c', 'fetch.prune=false', '-c', 'push.followTags=false', *args]
         project = self.repo.project
-        with commands._job(project) as job, commands._launch_folder(project, self.stop, self.verify) as folder:
+
+        def verify():
+            self.verify()
+            if checkout is None:
+                return
+            # The editor/worker guard can block. Check after it, including
+            # immediately before resuming a suspended Windows process.
+            for path in checkout:
+                _checkout_parents(project, path)
+            # Even an empty delta advances a ref. Recheck the merge destination
+            # after the scan without another host wait or full refs walk.
+            with _folder(project, _GIT) as meta:
+                if (_identity(meta.stat('.')) != self.before.directory
+                        or _head(project) != (self.branch, self.head.encode())):
+                    raise ProjectError(_CHANGED)
+
+        with commands._job(project) as job, commands._launch_folder(project, self.stop, verify) as folder:
             if job:
-                code, output = job.run(argv, folder.path, self.env, self.stop, self.verify)
+                code, output = job.run(argv, folder.path, self.env, self.stop, verify)
             else:
                 code, output = commands._posix(argv, folder.fd, self.env, self.stop)
         if code not in accept:
@@ -105,6 +139,22 @@ class _Remote:
                   '--no-write-fetch-head', '--refmap=', 'origin', spec)
         self.verify()
 
+    def incoming(self, target):
+        # Fetch updated tracking refs. Inspect only the two pinned commits in
+        # a fresh isolated view, never via transport config or partial output.
+        self.verify()
+        project = self.repo.project
+        try:
+            with tempfile.TemporaryDirectory(prefix='suite-pull-', dir=_scratch(project)) as work:
+                reader = _Reader(project, self.repo.git, Path(work))
+                if (reader.branch, reader.commit) != (self.branch, self.head.encode()):
+                    raise ProjectError(_CHANGED)
+                paths = tuple(_transport_path(name) for name in _checkout_names(reader, self.head, target))
+                reader.check()
+                return paths
+        except _ERRORS:
+            raise ProjectError(_CHANGED) from None
+
     def pull(self, check_update=None):
         self.clean()
         self.fetch()
@@ -122,9 +172,10 @@ class _Remote:
             # on that pull. Keep repository settings and attributes in effect.
             if 'autocrlf' not in self.repo._conversion:
                 conversion = ('-c', 'core.autocrlf=false')
+        checkout = self.incoming(target)
         self.clean()
         self.call(*conversion, 'merge', '--ff-only', '--no-edit', '--no-stat', '--no-autostash', '--no-overwrite-ignore', target,
-                  failure='Fast-forward failed. Check your saved files and local branch before retrying.')
+                  checkout=checkout, failure='Fast-forward failed. Check your saved files and local branch before retrying.')
         self.head = target
         self.verify()
 
@@ -146,7 +197,8 @@ class _Remote:
             raise ProjectError(message)
         self.call('branch', '--set-upstream-to=' + self.tracking, self.branch, failure=message)
         state, _ = _state(self.repo.project, self.repo.git)
-        if state.head != (self.branch, self.head.encode()) or state.directory != self.before.directory:
+        if (state.head != (self.branch, self.head.encode()) or state.directory != self.before.directory
+                or state.worktrees != self.before.worktrees):
             raise ProjectError(message)
         self.before = state
         if self.call('rev-parse', '--symbolic-full-name', '@{upstream}', failure=message)[1] != self.tracking.encode():

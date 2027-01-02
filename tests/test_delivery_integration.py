@@ -156,7 +156,13 @@ class StageIntegrationTests(Checkout):
 
     def test_saved_queue_publishes_reports_but_never_gate_receipts(self):
         status = self.prepare_queue()
+        sibling = self.home / 'another checkout'
+        head = self.git('rev-parse', 'HEAD')
+        self.git('worktree', 'add', '-b', 'elsewhere', str(sibling), 'HEAD')
+        (sibling / 'note.txt').write_bytes(b'work in progress\n')
         self.exercise(None)
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=sibling), head)
+        self.assertEqual((sibling / 'note.txt').read_bytes(), b'work in progress\n')
         self.assertEqual(sum(c.args[0] == 'gate' for c in self.confirm.call_args_list), 2)
         self.assertEqual(len(list(status.glob('*.gate'))), 2)
         self.assertEqual(self.git('ls-files', '--', 'docs/chain/status').splitlines(), [

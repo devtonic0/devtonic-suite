@@ -688,6 +688,102 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(self.git('status', '--porcelain'), b'')
         self.git('fsck', '--strict')
 
+    def nested_change(self):
+        self.init(commit=False)
+        (self.root / 'note.txt').write_bytes(b'original\n')
+        self.git('add', 'note.txt')
+        self.git('commit', '-qm', 'Sibling baseline')
+        note = self.root / 'other/note.txt'
+        note.parent.mkdir()
+        self.git('mv', 'note.txt', 'other/note.txt')
+        self.git('commit', '-qm', 'Track the same bytes one level down')
+        self.git('switch', '-qc', 'topic')
+        note.write_bytes(b'topic\n')
+        self.git('commit', '-qam', 'Change the nested file')
+        self.git('switch', '-q', 'main')
+        return note
+
+    def test_switch_does_not_read_or_replace_a_tracked_path_in_a_nested_worktree(self):
+        note = self.nested_change()
+        note.unlink()
+        self.git('worktree', 'add', '--detach', str(note.parent), 'HEAD^')
+        self.assertEqual(self.git('status', '--porcelain'), b'')
+        index = (self.root / '.git/index').read_bytes()
+        with patch.object(studio_git, '_metadata', wraps=studio_git._metadata) as reads:
+            with self.subTest('refused'), self.assertRaisesRegex(ProjectError, 'nested|worktree'):
+                self.action('switchBranch', branch='topic')
+        self.assertEqual(note.read_bytes(), b'original\n')
+        self.assertNotIn(note.relative_to(self.root), [call.args[1] for call in reads.call_args_list])
+        self.assertEqual(self.git('-C', str(note.parent), 'status', '--porcelain'), b'')
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+        self.assertEqual((self.root / '.git/index').read_bytes(), index)
+
+    def test_switch_rechecks_nested_metadata_after_staging_a_replacement(self):
+        from devtonic_suite.project import _Folder
+
+        note = self.nested_change()
+        check_stage = _Folder.check_stage
+
+        def occupy(folder, *args, **kwargs):
+            result = check_stage(folder, *args, **kwargs)
+            if folder.path == note.parent:
+                (folder.path / '.git').mkdir(exist_ok=True)
+            return result
+
+        with patch.object(_Folder, 'check_stage', occupy), self.assertRaises(ProjectError):
+            self.action('switchBranch', branch='topic')
+        self.assertTrue((note.parent / '.git').is_dir())
+        self.assertEqual(note.read_bytes(), b'original\n')
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+
+    @unittest.skipUnless(os.name == 'posix', 'pinned directory descriptors')
+    def test_switch_cannot_publish_through_a_folder_moved_into_a_sibling(self):
+        from devtonic_suite.project import _Folder
+
+        self.init()
+        sibling = self.root / 'other'
+        (self.root / '.git/info').mkdir(exist_ok=True)
+        (self.root / '.git/info/exclude').write_bytes(b'other/\n')
+        self.git('worktree', 'add', '--detach', str(sibling), 'HEAD')
+        self.git('switch', '-qc', 'topic')
+        docs = self.root / 'docs'
+        docs.mkdir()
+        (docs / 'added.txt').write_bytes(b'topic\n')
+        self.git('add', 'docs')
+        self.git('commit', '-qm', 'Add docs')
+        self.git('switch', '-q', 'main')
+        check_stage = _Folder.check_stage
+
+        def move(folder, *args, **kwargs):
+            result = check_stage(folder, *args, **kwargs)
+            if folder.path == docs:
+                docs.rename(sibling / 'docs')
+                docs.mkdir()
+            return result
+
+        with patch.object(_Folder, 'check_stage', move), self.assertRaises(ProjectError):
+            self.action('switchBranch', branch='topic')
+        self.assertEqual(list((sibling / 'docs').iterdir()), [])
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+
+    def test_failed_switch_does_not_undo_a_file_now_in_a_nested_checkout(self):
+        note = self.nested_change()
+        replace = os.replace
+
+        def reject_index(src, dst, **kwargs):
+            if Path(dst).name == 'index':
+                self.assertEqual(note.read_bytes(), b'topic\n')
+                (note.parent / '.git').mkdir()
+                raise OSError('cannot publish index')
+            return replace(src, dst, **kwargs)
+
+        with patch.object(os, 'replace', reject_index), self.assertRaises(ProjectError):
+            self.action('switchBranch', branch='topic')
+        self.assertTrue((note.parent / '.git').is_dir())
+        self.assertEqual(note.read_bytes(), b'topic\n')
+        self.assertEqual(self.git('show', ':other/note.txt'), b'original\n')
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+
     def test_unavailable_reflog_does_not_leave_files_or_refs_half_switched(self):
         from devtonic_suite.git_repository import perform
 
@@ -718,16 +814,403 @@ class RepositoryTests(unittest.TestCase):
         self.assertCountEqual(self.git('branch', '--format=%(refname:short)').splitlines(),
                               [b'main', b'feature', b'release/one'])
 
-    def test_create_and_switch_also_requires_a_clean_checkout(self):
+    def test_primary_checkout_respects_sibling_branches_including_unborn_and_detached(self):
         from devtonic_suite.git_repository import perform
 
         self.init()
-        self.file.write_bytes(b'uncommitted')
-        with self.assertRaises(ProjectError):
-            perform(self.repo(), 'createBranch', {'branch': 'other'}, self.confirm, self.check)
+        other = self.home / 'other checkout'
+        self.git('worktree', 'add', '-b', 'topic', str(other), 'HEAD')
+        self.git('worktree', 'add', '--detach', str(self.home / 'detached'), 'HEAD')
+        self.assertEqual(studio_git.GitController(Project(other)).handle('git.status', {}), {'state': 'unavailable'})
+        with self.assertRaisesRegex(ProjectError, 'another worktree'):
+            perform(self.repo(), 'switchBranch', {'branch': 'topic'}, self.fail, self.fail)
+        self.git('-C', str(other), 'symbolic-ref', 'HEAD', 'refs/heads/unborn')
+        for branch in ('unborn', 'Unborn', 'unborn/nested'):
+            with self.subTest(branch=branch), self.assertRaisesRegex(ProjectError, 'another worktree'):
+                perform(self.repo(), 'createBranch', {'branch': branch}, self.fail, self.fail)
+        self.assertFalse(self.git('branch', '--list', 'unborn'))
+        self.action('switchBranch', branch='topic')
+        self.assertEqual(self.git('branch', '--show-current'), b'topic\n')
+        self.assertEqual(self.git('-C', str(other), 'symbolic-ref', 'HEAD'), b'refs/heads/unborn\n')
+
+    def test_sibling_head_changes_invalidate_approval_even_without_new_refs(self):
+        from devtonic_suite.git_repository import perform
+
+        self.init()
+        other = self.home / 'other'
+        self.git('worktree', 'add', '--detach', str(other), 'HEAD')
+        self.file.write_bytes(b'keep me\n')
+
+        def occupy(prompt):
+            self.git('-C', str(other), 'symbolic-ref', 'HEAD', 'refs/heads/reserved')
+            return self.confirm(prompt)
+
+        with self.assertRaisesRegex(ProjectError, 'changed'):
+            perform(self.repo(), 'createBranch', {'branch': 'reserved'}, occupy, self.check)
+        self.assertTrue(self.events)
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+        self.assertFalse(self.git('branch', '--list', 'reserved'))
+        self.assertEqual(self.file.read_bytes(), b'keep me\n')
+        self.git('-C', str(other), 'symbolic-ref', 'HEAD', 'refs/heads/main')
+        self.assertIn('unavailableReason', self.repo().info)
+
+    def test_unsafe_or_ambiguous_linked_metadata_is_never_followed(self):
+        self.init()
+        self.git('worktree', 'add', '--detach', str(self.home / 'sibling'), 'HEAD')
+        linked = next((self.root / '.git/worktrees').iterdir())
+        self.assertNotIn('unavailableReason', self.repo().info)
+        for marker in ('rebase-merge', 'BISECT_START', 'HEAD.lock'):
+            path = linked / marker
+            path.touch()
+            self.assertIn('unavailableReason', self.repo().info)
+            path.unlink()
+        head = linked / 'HEAD'
+        head.write_bytes(b'ref: refs/heads/elsewhere\ninvalid\n')
+        self.assertIn('unavailableReason', self.repo().info)
+        if os.name == 'posix':
+            head.unlink()
+            head.symlink_to(self.root / '.git/HEAD')
+            self.assertIn('unavailableReason', self.repo().info)
+
+    def test_create_from_head_preserves_the_index_and_every_kind_of_local_change(self):
+        from devtonic_suite.git_repository import perform
+
+        self.init()
+        removed = self.root / 'removed.txt'
+        removed.write_bytes(b'remove\n')
+        self.git('add', removed.name)
+        self.git('commit', '-qm', 'Before recovery')
+        base = self.git('rev-parse', 'HEAD')
+        removed.unlink()
+        self.file.write_bytes(b'staged\n')
+        self.git('add', self.file.name)
+        self.file.write_bytes(b'also unstaged\n')
+        (self.root / '.git/info').mkdir(exist_ok=True)
+        (self.root / '.git/info/exclude').write_bytes(b'ignored.txt\n')
+        pending = [self.file, self.root / 'new.txt', self.root / 'image.bin', self.root / 'ignored.txt',
+                   self.root / '.git/index']
+        pending[1].write_bytes(b'new\r\n')
+        pending[2].write_bytes(b'\0binary')
+        pending[3].write_bytes(b'ignored\n')
+        before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in pending]
+        self.action('createBranch', branch='recovery/work')
+        self.assertIn('staged, unstaged and untracked', self.events[0])
+        self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in pending], before)
+        self.assertFalse(removed.exists())
+        self.assertEqual(self.git('show', ':file.txt'), b'staged\n')
+        self.assertEqual(self.git('branch', '--show-current'), b'recovery/work\n')
+        self.assertEqual(self.git('rev-parse', 'main', 'HEAD', 'HEAD@{1}'), base * 3)
+        self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{-1}'), b'refs/heads/main\n')
+        self.assertEqual(self.git('stash', 'list'), b'')
+        with self.assertRaisesRegex(ProjectError, 'clean'):
+            perform(self.repo(), 'switchBranch', {'branch': 'main'}, self.fail, self.fail)
+        self.assertEqual(self.git('branch', '--show-current'), b'recovery/work\n')
+        self.git('fsck', '--strict')
+
+    def test_dirty_branch_creation_rechecks_index_and_preserves_concurrent_edits(self):
+        from devtonic_suite.git_repository import perform
+
+        self.init()
+        self.file.write_bytes(b'uncommitted\n')
+        args = {'branch': 'other'}
+        self.assertIs(perform(self.repo(), 'createBranch', args, lambda _: False, self.fail), False)
+
+        def stage_during_review(prompt):
+            self.git('add', self.file.name)
+            return self.confirm(prompt)
+
+        with self.assertRaisesRegex(ProjectError, 'changed'):
+            perform(self.repo(), 'createBranch', args, stage_during_review, self.check)
         self.assertEqual(self.git('branch', '--show-current'), b'main\n')
         self.assertEqual(self.git('branch', '--list', 'other'), b'')
-        self.assertEqual(self.file.read_bytes(), b'uncommitted')
+        self.assertEqual(self.git('show', ':file.txt'), b'uncommitted\n')
+        before = (self.root / '.git/index').read_bytes()
+
+        def edit_during_review(prompt):
+            self.file.write_bytes(b'newer\n')
+            return self.confirm(prompt)
+
+        perform(self.repo(), 'createBranch', args, edit_during_review, self.check)
+        self.assertEqual(self.file.read_bytes(), b'newer\n')
+        self.assertEqual((self.root / '.git/index').read_bytes(), before)
+        self.assertEqual(self.git('branch', '--show-current'), b'other\n')
+
+    def test_stop_after_creating_ref_rolls_back_branch_and_logs_not_user_changes(self):
+        from threading import Event
+        from devtonic_suite.git_repository import perform
+
+        self.init()
+        self.file.write_bytes(b'keep this\n')
+        self.git('add', self.file.name)
+        meta = self.root / '.git'
+        original = {name: (meta / name).read_bytes() for name in ('index', 'HEAD', 'logs/HEAD')}
+        stop, replace = Event(), os.replace
+
+        def stop_after_ref(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if (meta / 'refs/heads/recover').is_file() and not stop.is_set():
+                self.file.write_bytes(b'late edit\n')
+                stop.set()
+
+        with patch.object(os, 'replace', stop_after_ref), self.assertRaisesRegex(ProjectError, 'stopped'):
+            perform(self.repo(), 'createBranch', {'branch': 'recover'}, self.confirm, self.check, stopped=stop)
+        self.assertTrue(stop.is_set())
+        self.assertEqual(self.file.read_bytes(), b'late edit\n')
+        self.assertEqual({name: (meta / name).read_bytes() for name in original}, original)
+        self.assertFalse((meta / 'refs/heads/recover').exists())
+        self.assertFalse((meta / 'logs/refs/heads/recover').exists())
+        self.assertEqual(list(meta.rglob('*.lock')), [])
+
+    def test_sibling_adopts_new_branch_between_ref_and_head_publication(self):
+        self.check_adoption(at_ref=True)
+
+    def test_sibling_adopts_branch_after_the_final_check_before_writing_head(self):
+        self.check_adoption(at_ref=False)
+
+    def test_create_keeps_checkout_when_sibling_takes_source_after_head_publication(self):
+        self.check_source_reservation('createBranch', 'published')
+
+    def test_switch_detects_sibling_taking_source_during_final_ref_walk(self):
+        self.check_source_reservation('switchBranch', 'verify')
+
+    def test_switch_rechecks_source_after_preparing_the_head_restore(self):
+        self.check_source_reservation('switchBranch', 'restore')
+
+    def test_create_keeps_checkout_when_source_ownership_becomes_uncertain(self):
+        self.check_source_reservation('createBranch', 'busy')
+
+    def test_switch_keeps_checkout_if_source_tip_changed_while_vacant(self):
+        self.check_source_reservation('switchBranch', 'moved')
+
+    def test_switch_does_not_unwind_files_if_a_writer_holds_the_new_head_lock(self):
+        self.check_source_reservation('switchBranch', 'locked')
+
+    def check_source_reservation(self, action, when):
+        self.init()
+        sibling = self.home / 'sibling'
+        self.git('worktree', 'add', '--detach', str(sibling), 'HEAD')
+        if action == 'switchBranch':
+            self.git('switch', '-qc', 'recover')
+            self.file.write_bytes(b'topic contents\n')
+            self.git('commit', '-qam', 'Topic')
+            self.git('switch', '-q', 'main')
+        else:
+            self.file.write_bytes(b'staged\n')
+            self.git('add', self.file.name)
+            self.file.write_bytes(b'also unstaged\n')
+        meta = self.root / '.git'
+        lock = (meta if when == 'locked' else next((meta / 'worktrees').iterdir())) / 'HEAD.lock'
+        files = [self.file, meta / 'index', meta / 'HEAD', meta / 'logs/HEAD',
+                 meta / 'refs/heads/recover', meta / 'logs/refs/heads/recover']
+        claim_at = {'published': Path('.git/HEAD'), 'verify': Path('.git/refs/heads/main'),
+                    'restore': Path('.git/HEAD.lock')}
+        published, claimed, metadata = {}, [], studio_git._metadata
+
+        def claim(project, path, *args, **kwargs):
+            data = metadata(project, path, *args, **kwargs)
+            if path == Path('.git/HEAD') and data == b'ref: refs/heads/recover\n' and not published:
+                published.update((file, file.read_bytes()) for file in files)
+                if when in ('restore', 'locked', 'moved'):
+                    self.git('branch', 'unrelated')  # Fail verification while main is still free.
+                if when in ('busy', 'locked'):
+                    lock.write_bytes(b'other writer')
+            if published and when == 'moved' and path == Path('.git/HEAD.lock'):
+                self.git('branch', '-f', 'main', 'recover')
+            if published and not claimed and path == claim_at.get(when):
+                if when == 'restore':
+                    self.assertEqual(data, b'ref: refs/heads/main\n')
+                self.git('-C', str(sibling), 'switch', '-q', 'main')
+                claimed.append(True)
+            return data
+
+        with patch.object(studio_git, '_metadata', claim), self.assertRaises(ProjectError) as failure:
+            self.action(action, branch='recover')
+        self.assertTrue(published)
+        if when in ('busy', 'locked'):
+            self.assertEqual(lock.read_bytes(), b'other writer')
+        elif when == 'moved':
+            self.assertEqual(self.git('rev-parse', 'main'), self.git('rev-parse', 'recover'))
+        else:
+            self.assertTrue(claimed)
+            self.assertEqual(self.git('-C', str(sibling), 'branch', '--show-current'), b'main\n')
+            self.assertEqual(self.git('-C', str(sibling), 'status', '--porcelain'), b'')
+        self.assertEqual(self.git('branch', '--show-current'), b'recover\n')
+        self.assertEqual({file: file.read_bytes() for file in files}, published)
+        self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{-1}'), b'refs/heads/main\n')
+        self.assertEqual(self.git('status', '--porcelain'), b'' if action == 'switchBranch' else b'MM file.txt\n')
+        self.assertEqual(list(meta.rglob('*.lock')), [lock] if when in ('busy', 'locked') else [])
+        self.assertIn('could not restore', str(failure.exception))
+        self.assertIn('worktree', str(failure.exception))
+
+    def check_adoption(self, *, at_ref):
+        self.init()
+        sibling = self.home / 'sibling'
+        self.git('worktree', 'add', '--detach', str(sibling), 'HEAD')
+        self.file.write_bytes(b'local edits\n')
+        meta = self.root / '.git'
+        original = {name: (meta / name).read_bytes() for name in ('index', 'HEAD', 'logs/HEAD')}
+        ref, log = meta / 'refs/heads/recover', meta / 'logs/refs/heads/recover'
+        adopted, replace = [], os.replace
+
+        def claim(src, dst, **kwargs):
+            if at_ref:
+                replace(src, dst, **kwargs)
+            if ref.exists() and not adopted:
+                self.git('-C', str(sibling), 'switch', '-q', 'recover')
+                adopted.append((ref.read_bytes(), log.read_bytes()))
+            if not at_ref:
+                replace(src, dst, **kwargs)
+
+        with patch.object(os, 'replace', claim), self.assertRaises(ProjectError) as failure:
+            self.action('createBranch', branch='recover')
+        self.assertTrue(adopted)
+        self.assertEqual({name: (meta / name).read_bytes() for name in original}, original)
+        self.assertEqual(self.file.read_bytes(), b'local edits\n')
+        self.assertTrue(ref.is_file() and log.is_file(), 'the sibling needs its branch and reflog')
+        self.assertEqual((ref.read_bytes(), log.read_bytes()), adopted[0])
+        self.assertEqual(self.git('-C', str(sibling), 'branch', '--show-current'), b'recover\n')
+        self.assertEqual(self.git('-C', str(sibling), 'rev-parse', 'HEAD'), self.git('rev-parse', 'main'))
+        self.assertEqual(list(meta.rglob('*.lock')), [])
+        self.assertIn('could not restore', str(failure.exception))
+
+    def test_creation_keeps_ref_and_log_when_sibling_reservation_becomes_uncertain(self):
+        self.init()
+        self.git('worktree', 'add', '--detach', str(self.home / 'sibling'), 'HEAD')
+        meta = self.root / '.git'
+        lock = next((meta / 'worktrees').iterdir()) / 'HEAD.lock'
+        before = (meta / 'logs/HEAD').read_bytes()
+        ref, replace = meta / 'refs/heads/recover', os.replace
+
+        def busy(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if ref.exists() and not lock.exists():
+                lock.write_bytes(b'other writer')
+
+        with patch.object(os, 'replace', busy), self.assertRaises(ProjectError) as failure:
+            self.action('createBranch', branch='recover')
+        self.assertEqual(lock.read_bytes(), b'other writer')
+        self.assertEqual((meta / 'logs/HEAD').read_bytes(), before)
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+        self.assertTrue(ref.is_file() and (meta / 'logs/refs/heads/recover').is_file())
+        self.assertIn('could not restore', str(failure.exception))
+
+    def test_creation_preserves_the_branch_log_if_another_writer_locks_the_new_ref(self):
+        from threading import Event
+        from devtonic_suite.git_repository import perform
+
+        self.init()
+        meta = self.root / '.git'
+        ref = meta / 'refs/heads/recover'
+        lock = ref.with_suffix('.lock')
+        stop, replace = Event(), os.replace
+
+        def busy(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if ref.exists() and not stop.is_set():
+                lock.write_bytes(b'other writer')
+                stop.set()
+
+        with patch.object(os, 'replace', busy), self.assertRaises(ProjectError) as failure:
+            perform(self.repo(), 'createBranch', {'branch': 'recover'}, self.confirm, self.check, stopped=stop)
+        self.assertEqual(lock.read_bytes(), b'other writer')
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+        self.assertTrue(ref.is_file() and (meta / 'logs/refs/heads/recover').is_file())
+        self.assertIn('could not restore', str(failure.exception))
+
+    def test_stop_rechecks_sibling_ownership_under_the_reacquired_ref_lock(self):
+        from threading import Event
+        from devtonic_suite.git_repository import perform
+
+        self.init()
+        sibling = self.home / 'sibling'
+        self.git('worktree', 'add', '--detach', str(sibling), 'HEAD')
+        meta = self.root / '.git'
+        ref = meta / 'refs/heads/recover'
+        stop, replace, open_file = Event(), os.replace, os.open
+
+        def cancel(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if ref.exists():
+                stop.set()
+
+        def adopt(path, flags, *args, **kwargs):
+            fd = open_file(path, flags, *args, **kwargs)
+            if stop.is_set() and flags & os.O_EXCL and Path(path).name == 'recover.lock' and ref.exists():
+                self.git('-C', str(sibling), 'switch', '-q', 'recover')
+            return fd
+
+        with patch.object(os, 'replace', cancel), patch.object(os, 'open', adopt), self.assertRaises(ProjectError):
+            perform(self.repo(), 'createBranch', {'branch': 'recover'}, self.confirm, self.check, stopped=stop)
+        self.assertEqual(self.git('-C', str(sibling), 'symbolic-ref', 'HEAD'), b'refs/heads/recover\n')
+        self.assertTrue(ref.is_file() and (meta / 'logs/refs/heads/recover').is_file())
+        self.assertEqual(list(meta.rglob('*.lock')), [])
+
+    def test_stop_preserves_branch_adopted_during_the_rollback_ref_walk(self):
+        self.check_late_adoption(during_walk=True)
+
+    def test_stop_preserves_branch_adopted_during_the_rollback_byte_check(self):
+        self.check_late_adoption(during_walk=False)
+
+    def check_late_adoption(self, *, during_walk):
+        from threading import Event
+        from devtonic_suite import git_repository as local
+
+        self.init()
+        sibling = self.home / 'sibling'
+        self.git('worktree', 'add', '--detach', str(sibling), 'HEAD')
+        meta = self.root / '.git'
+        ref, log = meta / 'refs/heads/recover', meta / 'logs/refs/heads/recover'
+        original = (meta / 'logs/HEAD').read_bytes()
+        stop, adopted = Event(), []
+        refs, metadata = local._refs, studio_git._metadata
+
+        def adopt():
+            if stop.is_set() and ref.with_suffix('.lock').exists() and not adopted:
+                self.git('-C', str(sibling), 'switch', '-q', 'recover')
+                adopted.append((ref.read_bytes(), log.read_bytes()))
+
+        def walk(*args):
+            result = refs(*args)
+            if during_walk:
+                adopt()
+            return result
+
+        def read(project, path, limit, **kwargs):
+            data = metadata(project, path, limit, **kwargs)
+            if path == Path('.git/refs/heads/recover') and data and limit == len(data):
+                if not during_walk:
+                    adopt()
+                stop.set()  # The first exact read verifies publication, the next checks rollback ownership.
+            return data
+
+        with patch.object(local, '_refs', walk), patch.object(studio_git, '_metadata', read), \
+                self.assertRaises(ProjectError) as failure:
+            local.perform(self.repo(), 'createBranch', {'branch': 'recover'}, self.confirm, self.check, stopped=stop)
+        self.assertTrue(adopted)
+        self.assertEqual(self.git('branch', '--show-current'), b'main\n')
+        self.assertEqual((meta / 'logs/HEAD').read_bytes(), original)
+        self.assertTrue(ref.is_file() and log.is_file(), 'the sibling needs its branch and reflog')
+        self.assertEqual((ref.read_bytes(), log.read_bytes()), adopted[0])
+        self.assertEqual(self.git('-C', str(sibling), 'branch', '--show-current'), b'recover\n')
+        self.assertEqual(self.git('-C', str(sibling), 'rev-parse', 'HEAD'), self.git('rev-parse', 'main'))
+        self.assertEqual(list(meta.rglob('*.lock')), [])
+        self.assertIn('could not restore', str(failure.exception))
+
+    def test_consumed_lock_is_not_ours_even_if_another_writer_reuses_the_inode(self):
+        self.init()
+        ref = self.root / '.git/refs/heads/recover'
+        lock, replace = ref.with_suffix('.lock'), os.replace
+
+        def take_lock(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if ref.exists() and not lock.exists():
+                ref.rename(lock)
+                lock.write_bytes(b'other writer')
+
+        with patch.object(os, 'replace', take_lock), self.assertRaises(ProjectError):
+            self.action('createBranch', branch='recover')
+        self.assertTrue(lock.is_file())
+        self.assertEqual(lock.read_bytes(), b'other writer')
 
     def test_switch_never_overwrites_an_ignored_collision_or_post_approval_edit(self):
         from devtonic_suite.git_repository import perform

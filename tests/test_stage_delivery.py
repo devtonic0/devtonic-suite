@@ -91,8 +91,9 @@ class StageDeliveryTests(Checkout):
     def remote_tip(self, remote):
         return self.remote if remote.branch == 'main' else self.pushed
 
-    def workflow(self, project, name, args, confirm, stopped, check_share, *, review=None):
+    def workflow(self, project, name, args, confirm, stopped, check_share, *, review=None, stage_start=False):
         # Double only the new workflow adapter. Every returned checkout is real.
+        self.assertIs(stage_start, name == 'git_create_branch')
         self.assertEqual(project.root, self.root)
         self.assertEqual(args['head'], self.git('rev-parse', 'HEAD'))
         detail = self.git('diff', self.base, self.pushed) if name == 'github_review_pr' else 'Fixture action'
@@ -635,6 +636,15 @@ class StageDeliveryTests(Checkout):
         self.assertEqual(self.names().count('git_push'), 2)
         self.assertFalse(self.git('diff', '--cached'))
 
+    def test_sibling_claiming_main_prevents_merge_before_publication(self):
+        self.publish()
+        review = self.delivery.inspect()
+        self.git('worktree', 'add', str(self.home / 'other'), 'main')
+        with self.assertRaisesRegex(ProjectError, 'another worktree'):
+            self.delivery.finish(review)
+        self.assertNotIn('github_merge_pr', self.names())
+        self.assertEqual(self.git('branch', '--show-current'), self.branch)
+
     def test_moved_main_refuses_fast_forward_even_after_verified_merge(self):
         self.publish()
         review = self.delivery.inspect()
@@ -711,6 +721,20 @@ class StageDeliveryTests(Checkout):
 
 
 class NativeWorkflowTests(Checkout):
+    def test_new_work_during_origin_check_never_becomes_part_of_a_managed_stage(self):
+        def late_edit(remote, branch, *, creating):
+            self.assertTrue(creating)
+            self.file.write_bytes(b'unrelated edit\n')
+            return self.base
+
+        with patch.object(git_sync._Remote, 'check_origin'), patch('devtonic_suite.git_workflow._live_main', late_edit):
+            with self.assertRaisesRegex(ProjectError, 'clean'):
+                self.delivery.begin()
+        self.assertEqual(self.file.read_bytes(), b'unrelated edit\n')
+        self.assertEqual(self.git('branch', '--show-current'), 'main')
+        self.assertEqual(self.git('branch', '--format=%(refname:short)'), 'main')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.base)
+
     def test_file_only_origin_and_native_workflow_on_both_feature_heads(self):
         # Exercise the actual branch, push, pull and working-tree transactions.
         # Only the origin's GitHub display identity and the PR service are doubles.

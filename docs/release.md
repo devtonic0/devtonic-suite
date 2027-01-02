@@ -50,7 +50,7 @@ Open the same project folder you use in Devtonic Desktop. **Mission** reads `dev
 
 Use **Config** for task planning, personalities and opt-in Auto model selection. **F9** shows the current checklist. **F10** opens Browser controls on supported systems. Enter requested project variables only in Suite’s masked field, not in chat. Protected variable writes are currently Linux-only.
 
-**Workspace → Git** (F8) now supports local diffs, staging, commits, recent history, branch creation and switching, and synchronization with `origin`. Pulls are fast-forward only. GitHub accounts and pull requests use the optional GitHub CLI. Review a recorded chat or worker comparison separately from the live checkout. Git must be installed locally.
+**Workspace → Git** (F8) and desktop Chat can now create a local branch at HEAD without losing staged, unstaged or untracked work. Use **Branches → Create from HEAD** or ask Chat for a local recovery branch. This works in the primary checkout even with other worktrees registered. Switching to an existing branch and starting a managed stage still require a clean checkout. Pulls are fast-forward only. GitHub accounts and pull requests use the optional GitHub CLI. Git must be installed locally.
 
 Rename or find a chat, edit and reorder waiting prompts, and follow the active turn in Agents. Search and focus the project Map, write Markdown beside its preview in Notes, or open a system terminal at the project folder.
 

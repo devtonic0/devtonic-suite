@@ -17,7 +17,7 @@ const messages = {
   empty: ['Open a project', 'Choose a local repository to inspect its changes.'],
   'no-repo': ['Not a Git repository', 'Initialize this folder or open the root of a local checkout.'],
   'missing-git': ['Git not found', 'This panel needs Git on your system path. Restart Suite after installing Git.'],
-  unavailable: ['Repository unavailable', 'Open a standalone local checkout. Linked, shared or very large repositories may not be supported.'],
+  unavailable: ['Repository unavailable', 'Open the primary checkout with its own .git directory. Linked folders, shared object stores or very large repositories may not be supported.'],
   failed: ['Could not read changes', 'Refresh to take a new snapshot of this project.'],
 };
 

@@ -1,4 +1,4 @@
-"""One confirmed stage operation on the selected standalone checkout, never a shell."""
+"""One confirmed Git operation on the selected primary checkout, never a shell."""
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
@@ -9,7 +9,7 @@ from .project import MAX_BYTES, ProjectError, _check_stopped, _local_stop
 
 
 _CHANGED = 'The checkout, branch or origin changed. Check Git status before continuing.'
-_MAIN = 'Start from a clean main matching origin/main. Pull main before creating a new feature branch.'
+_MAIN = 'This workflow needs main matching origin/main. Check Git status before updating main.'
 _FEATURE = 'Select a feature branch, not main, master or the default branch.'
 _UNSAFE = 'Cannot verify the entire change safely. Review it in Git on the computer.'
 _FAILED = 'Could not verify the Git action. Check Git and GitHub on the computer before retrying.'
@@ -37,12 +37,19 @@ _MERGED = _IDENTITY + '''
 '''
 
 
-def _checkout(project):
+def _checkout(project, *, keep_changes=False):
     controller = panel.GitController(project)
-    controller.handle('git.status', {})
-    repo = controller.repository
-    _require(repo and local.valid_branch(repo.branch) and repo.head, _CHANGED)
-    _clean(repo)
+    if keep_changes:
+        repo = controller.branch_source()
+        _require(repo.head, 'Make your first commit before creating a branch.')
+        _require(not repo.branch or local.valid_branch(repo.branch), _CHANGED)
+        _require(repo._state, repo.info.get('unavailableReason', _CHANGED))
+        repo.check()
+    else:
+        controller.handle('git.status', {})
+        repo = controller.repository
+        _require(repo and local.valid_branch(repo.branch) and repo.head, _CHANGED)
+        _clean(repo)
     return repo
 
 
@@ -143,10 +150,11 @@ class _Review:
 
 
 class _Request:
-    def __init__(self, project, args, confirm, stopped, check_share):
+    def __init__(self, project, args, confirm, stopped, check_share, *, keep_changes):
         self.project, self.confirm, self.stopped, self.share = project, confirm, stopped, check_share
+        self.keep_changes = keep_changes
         self.guard()
-        self.repo = _checkout(project)
+        self.repo = _checkout(project, keep_changes=keep_changes)
         _require(self.repo.head == github._oid(args['head']), _CHANGED)
         check_share(self.repo.branch)
         self.current()
@@ -167,8 +175,9 @@ class _Request:
         self.current()
         _require(self.confirm(summary, detail) is True, 'Git action declined. Do not retry.')
         self.current()
-        _clean(self.repo)
-        self.current()
+        if not self.keep_changes:
+            _clean(self.repo)
+            self.current()
         return True
 
     def remote(self):
@@ -195,7 +204,11 @@ class _Request:
         repo, branch = self.repo, args['branch']
         _require(local.valid_branch(branch), local._INVALID)
         self.share(branch)
-        if name != 'git_switch_branch':
+        local_only = args.get('localOnly', False)
+        if self.keep_changes and not local_only:
+            _require(repo.origin and repo.branch == 'main', 'For recovery at the current HEAD without checking '
+                     'origin, request git_create_branch with localOnly=true.')
+        if name != 'git_switch_branch' and not local_only:
             _origin(repo)
         if name in ('git_push', 'git_pull'):
             _require(branch == repo.branch, _CHANGED)
@@ -209,10 +222,11 @@ class _Request:
         else:
             create = name == 'git_create_branch'
             if create:
-                _require(repo.branch == 'main', _MAIN)
+                _require(local_only or repo.branch == 'main', _MAIN)
                 _feature(repo, branch)
                 target = repo.head
-                remote = self.remote()
+                if not local_only:
+                    remote = self.remote()
             else:
                 target = repo._state.refs.get('refs/heads/' + branch)
                 _require(target and branch != repo.branch, local._INVALID)
@@ -221,22 +235,36 @@ class _Request:
 
             def approve(prompt):
                 prompt += f'\nCurrent HEAD: {repo.head}\nTarget: {target}'
-                if create:
+                if local_only:
+                    prompt += '\nLocal only. No network access. The remote branch name and origin/main are not checked.'
+                elif create:
                     prompt += (f'\nVerify main and the new branch name on origin: {repo.origin}\n'
                                'Uses your configured Git transport. No commits will be pushed.')
                 self.approve(prompt)
-                if create:
+                if create and not local_only:
                     remote.check_origin()
                     _require(_live_main(remote, branch, creating=True) == target, _MAIN)
                     self.current()
                 return True
 
+            def check():
+                self.current()
+                if create and not self.keep_changes:
+                    # A managed stage must not adopt edits that arrived during
+                    # the remote check. Also runs under the index and HEAD locks.
+                    _clean(repo)
+                    _local_stop(self.stopped)
+
             result = local.perform(repo, 'createBranch' if create else 'switchBranch', {'branch': branch},
-                                   approve, self.current, stopped=self.stopped)
+                                   approve, check, stopped=self.stopped)
+            if local_only:
+                result['message'] += ' Local only; origin was not checked.'
         self.guard()
-        after = _checkout(self.project)
+        after = _checkout(self.project, keep_changes=self.keep_changes)
         _require(after.draft_identity[:2] == repo.draft_identity[:2] and (after.branch, after.head) == (branch, target),
                  _CHANGED)
+        if self.keep_changes:
+            _require(after._state.index == repo._state.index, _CHANGED)
         return dict(branch=after.branch, head=after.head, message=result['message'])
 
 
@@ -481,7 +509,7 @@ def _github(request, name, args, reviewed):
         return result
 
 
-def perform(project, name, args, confirm, stopped, check_share, *, review=None):
+def perform(project, name, args, confirm, stopped, check_share, *, review=None, stage_start=False):
     """Pass a fresh host-only dict on review and the same dict on the one merge attempt."""
     try:
         reviewed = None
@@ -497,8 +525,15 @@ def perform(project, name, args, confirm, stopped, check_share, *, review=None):
             else:
                 _require(not review, _REVIEW)
         fields = {'branch', 'head'} if name in _LOCAL else _FIELDS.get(name)
-        _require(isinstance(args, dict) and fields and args.keys() == fields, local._INVALID)
-        request = _Request(project, args, confirm, stopped, check_share)
+        _require(isinstance(args, dict) and fields, local._INVALID)
+        # Only an interactive create can carry existing work. A managed stage
+        # always verifies a clean synchronized main; no model field can opt out.
+        keep_changes = name == 'git_create_branch' and not stage_start
+        if keep_changes and 'localOnly' in args:
+            _require(type(args['localOnly']) is bool, local._INVALID)
+            fields = fields | {'localOnly'}
+        _require(args.keys() == fields, local._INVALID)
+        request = _Request(project, args, confirm, stopped, check_share, keep_changes=keep_changes)
         result = request.git(name, args) if name in _LOCAL else _github(request, name, args, reviewed)
         check_share(result)
         request.guard()

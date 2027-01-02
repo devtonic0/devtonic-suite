@@ -90,6 +90,28 @@ class GitSetupTests(unittest.TestCase):
         self.success('git_stage', paths=['app.py'])
         return self.success('git_commit', message='Initial import')['head']
 
+    def test_desktop_agent_recovers_uncommitted_work_without_a_remote(self):
+        head = self.initial()
+        self.file.write_bytes(b'first revision\n')
+        self.success('git_stage', paths=[self.file.name])
+        self.file.write_bytes(b'latest revision\n')
+        (self.root / 'extra.txt').write_bytes(b'new\n')
+        before = self.success('git_status')
+        self.approve.reset_mock()
+        args = dict(head=head, branch='recovery/changes', localOnly=True)
+        self.assertIn('error', self.call('git_switch_branch', **args))
+        self.assertIn('error', self.call('git_create_branch', **(args | {'localOnly': 1})))
+        result = self.success('git_create_branch', **args)
+        self.approve.assert_called_once()
+        self.assertEqual(self.approve.call_args.args[1], 'git_setup')
+        self.assertEqual((result['branch'], result['head']), (args['branch'], head))
+        after = self.success('git_status')
+        self.assertEqual(after, before | {'branch': args['branch']})
+        self.assertEqual(self.git('show', ':app.py'), b'first revision\n')
+        self.assertEqual(self.file.read_bytes(), b'latest revision\n')
+        self.assertNotIn('revision', repr(result))
+        self.assertTrue(self.ws.plan.may_have_written)
+
     def test_local_setup_uses_exact_files_and_private_native_reviews(self):
         (self.root / '.env').write_bytes(b'never share\n')
         (self.root / 'other.txt').write_bytes(b'not selected\n')

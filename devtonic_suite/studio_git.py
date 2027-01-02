@@ -503,18 +503,37 @@ class GitController:
                 return _diff(args['path'], *pair)
         raise ProjectError(_INVALID)
 
-    def _status(self):
+    def _git(self):
         with self.project._folder(Path()) as folder:
             meta = _stat(folder, '.git')
             if meta is None:
-                self._draft_identity = self._draft_scope = None
-                return {'state': 'no-repo'}
+                return None, 'no-repo'
             if not stat.S_ISDIR(meta.st_mode) or _link(meta) or meta.st_dev != self.project.identity[0]:
-                return {'state': 'unavailable'}
+                return None, 'unavailable'
         git = shutil.which('git.exe' if os.name == 'nt' else 'git')
         if (not git or not Path(git).is_absolute() or Path(git).is_relative_to(self.project.root)
                 or Path(git).resolve().is_relative_to(self.project.root)):
-            return {'state': 'missing-git'}
+            return None, 'missing-git'
+        return git, None
+
+    def branch_source(self):
+        """Pin HEAD and index without reading working files or issuing a panel snapshot."""
+        from .git_repository import Repository
+        git, _ = self._git()
+        if not git:
+            raise ProjectError('Open the primary checkout with Git installed to create a branch.')
+        with tempfile.TemporaryDirectory(prefix='suite-git-', dir=_scratch(self.project)) as tmp:
+            reader = _Reader(self.project, git, Path(tmp))
+            repo = Repository(reader, {})
+            reader.check()
+            return repo
+
+    def _status(self):
+        git, problem = self._git()
+        if problem:
+            if problem == 'no-repo':
+                self._draft_identity = self._draft_scope = None
+            return {'state': problem}
         with tempfile.TemporaryDirectory(prefix='suite-git-', dir=_scratch(self.project)) as tmp:
             from .git_repository import Repository
             reader = _Reader(self.project, git, Path(tmp))

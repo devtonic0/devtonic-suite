@@ -6,6 +6,7 @@ index or ref through Git's regular lockfile protocol.
 """
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import unicodedata
 from time import monotonic
 
 from .project import (MAX_BYTES, ProjectError, _identity, _link, _local_stop, _relative, _safe, _version, _write_guard,
@@ -25,11 +27,12 @@ from . import studio_git as panel
 _CHANGED = 'Git state changed or is unavailable. Refresh the Git panel.'
 _INVALID = 'Choose a listed change or a valid local branch.'
 _PARTIAL = 'Review all staged changes in Git before committing. Some changes are hidden or incomplete.'
-_DIRTY = 'Switching branches requires a clean working tree and index.'
+_DIRTY = 'This Git action requires a clean working tree and index. Create from HEAD keeps local changes.'
 _IDENTITY = 'Configure your Git user.name and user.email before committing.'
 _FAILED = 'Could not verify the Git operation. Refresh and check the repository before retrying.'
 _RECOVERY = 'Git could not restore every change. Check the working tree and index before retrying.'
 _LARGE = 'Use a separate Git client to switch branches with large changes.'
+_NESTED = 'This change would affect a nested Git worktree. Use a separate Git client.'
 _ATTRIBUTES = 'These Git attributes need a separate Git client. No changes were staged.'
 _META = Path('.git')
 _ZERO = '0' * 40
@@ -213,6 +216,42 @@ def _refs(project, packed):
     return refs
 
 
+def _overlaps(left, right):
+    # Also protect parent/child conflicts in packed refs and unborn branches.
+    a, b = (unicodedata.normalize('NFC', value).casefold() + '/' for value in (left, right))
+    return a.startswith(b) or b.startswith(a)
+
+
+def _worktrees(project, expected_directory):
+    """Snapshot sibling reservations in the primary .git, never follow gitdir paths."""
+    with panel._folder(project, _META) as meta:
+        _require(_identity(meta.stat('.')) == expected_directory)
+        if panel._stat(meta, 'worktrees') is None:
+            return {}
+    registry = _META / 'worktrees'
+    heads = {}
+    with panel._folder(project, registry) as folder:
+        with os.scandir(folder.fd if folder.fd is not None else folder.path) as entries:
+            for entry in entries:
+                _require(len(heads) < 256)
+                directory = registry / entry.name
+                with panel._folder(project, directory) as linked:
+                    # A rebase or bisect can hide an occupied branch behind a
+                    # detached HEAD. Do not guess while ownership is uncertain.
+                    for marker in ('HEAD.lock', 'rebase-apply', 'rebase-merge', 'BISECT_START', 'sequencer'):
+                        _require(panel._stat(linked, marker) is None)
+                    _require(panel._metadata(project, directory / 'commondir', 32) in (b'../..\n', b'../..\r\n'))
+                    raw = panel._metadata(project, directory / 'HEAD', 1024) or b''
+                    raw = raw.removesuffix(b'\n').removesuffix(b'\r')
+                    if raw.startswith(b'ref: refs/heads/'):
+                        ref = raw[5:].decode()
+                        _require(ref.removeprefix('refs/heads/') and ref.isprintable() and ' ' not in ref)
+                    else:
+                        ref = _oid(raw)
+                    heads[entry.name, _identity(linked.stat('.'))] = ref
+    return heads
+
+
 @dataclass(frozen=True)
 class _State:
     directory: tuple
@@ -223,6 +262,12 @@ class _State:
     packed: bytes
     config: bytes
     exclude: bytes
+    worktrees: dict
+
+    def require_available(self, branch, *, live_project=None):
+        reservations = self.worktrees if live_project is None else _worktrees(live_project, self.directory)
+        for ref in reservations.values():
+            _require(not _overlaps('refs/heads/' + branch, ref), 'That branch is reserved by another worktree.')
 
 
 def _binary(project, git):
@@ -234,18 +279,22 @@ def _binary(project, git):
 def _state(project, git):
     with panel._folder(project, _META) as folder:
         directory = _identity(folder.stat('.'))
-        # Don't treat an in-progress operation, linked checkout or different
-        # storage backend as a standalone branch ready for local writes.
-        for name in ('commondir', 'worktrees', 'rebase-apply', 'rebase-merge', 'MERGE_HEAD', 'REVERT_HEAD',
+        # Only the primary checkout owns the local metadata and object store.
+        for name in ('commondir', 'rebase-apply', 'rebase-merge', 'MERGE_HEAD', 'REVERT_HEAD',
                      'CHERRY_PICK_HEAD', 'sequencer', 'BISECT_START', 'config.worktree', 'reftable'):
             _require(panel._stat(folder, name) is None)
         exclude = panel._metadata(project, _META / 'info/exclude', MAX_BYTES) if panel._stat(folder, 'info') else None
     packed = panel._metadata(project, _META / 'packed-refs', panel._OUTPUT) or b''
     config = panel._metadata(project, _META / 'config', MAX_BYTES) or b''
-    return _State(directory, _binary(project, git), panel._head(project),
-                  panel._metadata(project, _META / 'index', panel._OUTPUT, with_mtime=True),
-                  _refs(project, packed), hashlib.sha256(packed).digest(), hashlib.sha256(config).digest(),
-                  hashlib.sha256(exclude or b'').digest()), config
+    # Switching to an existing branch needs no ref lock. Read sibling HEADs
+    # last, so switches during the index read or ref walk invalidate verification.
+    state = _State(directory, _binary(project, git), panel._head(project),
+                   panel._metadata(project, _META / 'index', panel._OUTPUT, with_mtime=True),
+                   _refs(project, packed), hashlib.sha256(packed).digest(), hashlib.sha256(config).digest(),
+                   hashlib.sha256(exclude or b'').digest(), _worktrees(project, directory))
+    if state.head[0]:
+        state.require_available(state.head[0])
+    return state, config
 
 
 def _entries(reader, tree=None):
@@ -348,7 +397,8 @@ class Repository:
         except _ERRORS:
             # Unusable optional metadata must not hide a perfectly good diff.
             if self._state is None:
-                self.info['unavailableReason'] = 'Git actions need a standalone checkout with no operation in progress.'
+                self.info['unavailableReason'] = ('Open the primary checkout and check for Git operations in progress '
+                                                  'or conflicting worktrees.')
 
     def check(self):
         try:
@@ -468,8 +518,11 @@ def _lock(project, path):
                      0o600, dir_fd=folder.fd)
         with os.fdopen(fd, 'wb') as stream:
             created = os.fstat(fd)
+            consumed = False
 
-            def publish(data, *, undo=None, mtime=None, append=False, stopped=None):
+            def publish(data, *, undo=None, check_undo=None, mtime=None, append=False, stopped=None,
+                        before_replace=None):
+                nonlocal consumed
                 old = panel._metadata(project, path, panel._OUTPUT, with_mtime=True)
                 if append:
                     previous = old[0] if old else b''
@@ -488,9 +541,12 @@ def _lock(project, path):
                              and panel._metadata(project, path.with_name(name), len(data)) == data)
                 _require(panel._metadata(project, path, panel._OUTPUT, with_mtime=True) == old)
                 _local_stop(stopped)
+                if before_replace:
+                    before_replace()
                 os.replace(folder.child(name), folder.child(path.name), src_dir_fd=folder.fd, dst_dir_fd=folder.fd)
+                consumed = True  # Any subsequent lock belongs to another writer, even on inode reuse.
                 if undo is not None:
-                    undo.callback(_restore_metadata, project, path, created, data, old)
+                    undo.callback(_restore_metadata, project, path, created, data, old, check_undo)
                 _require(panel._metadata(project, path, len(data)) == data, _FAILED)
 
             try:
@@ -498,19 +554,24 @@ def _lock(project, path):
             finally:
                 stream.close()
                 with suppress(FileNotFoundError):
-                    if os.path.samestat(created, folder.stat(name)):
+                    if not consumed and os.path.samestat(created, folder.stat(name)):
                         os.unlink(folder.child(name), dir_fd=folder.fd)
 
 
-def _restore_metadata(project, path, created, data, old):
+def _restore_metadata(project, path, created, data, old, check_undo):
     # Publication consumed our lock. Take it again and only undo our own bytes.
     with _lock(project, path) as restore, panel._folder(project, path.parent) as folder:
+        # Check the repository first, but defer the last reservation read
+        # until after the ownership checks and any lockfile write/fsync.
+        before_write = check_undo(path) if check_undo else None
         _require(os.path.samestat(created, folder.stat(path.name))
                  and panel._metadata(project, path, len(data)) == data, _RECOVERY)
         if old is None:
+            if before_write:
+                before_write()
             os.unlink(folder.child(path.name), dir_fd=folder.fd)
         else:
-            restore(old[0], mtime=old[1])
+            restore(old[0], mtime=old[1], before_replace=before_write)
 
 
 def _metadata_lock(stack, project, path):
@@ -640,14 +701,50 @@ def _clean(reader):
     _require(not reader.run('status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=all'), _DIRTY)
 
 
+def _checkout_names(reader, source, target):
+    # Use the complete, bounded plumbing output, not the panel's filtered list.
+    # Disabling rename detection gives us both the deleted and the added path.
+    names = reader.run('diff-tree', '-r', '-z', '--name-only', '--no-commit-id', '--no-renames',
+                       '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', source, target, '--').split(b'\0')
+    _require(names.pop() == b'' and len(names) <= panel.MAX_FILES, _FAILED)
+    return (name.decode() for name in names)
+
+
+def _checkout_parents(project, path, *, mkdir_undo=None):
+    """Return the parent identity or None for missing ancestors; never cross a nested checkout."""
+    _require(not project._in_profile(project.root / path))
+    parent = Path()
+    for part in path.parts:
+        with project._folder(parent) as folder:
+            if parent.parts:
+                _require(panel._stat(folder, '.git') is None, _NESTED)
+            if parent == path.parent:
+                # A new blob may replace a directory, including the root of a
+                # nested worktree. That root is not one of the path's parents.
+                info = panel._stat(folder, part)
+                if info and stat.S_ISDIR(info.st_mode):
+                    with project._folder(path) as target:
+                        _require(panel._stat(target, '.git') is None, _NESTED)
+                return _identity(folder.stat('.'))
+            if panel._stat(folder, part) is None:
+                if mkdir_undo is None:
+                    return  # A missing ancestor, not an inaccessible or linked one.
+                os.mkdir(folder.child(part), dir_fd=folder.fd)
+                mkdir_undo.callback(_remove_empty, project, parent / part, folder.stat(part))
+        parent /= part
+
+
 def _checkout_file(project, path, before, after, undo=None):
     """Swap one checked regular file. Rollback must not destroy a later edit."""
+    parent = _checkout_parents(project, path, mkdir_undo=undo if after is not None else None)
     with project._folder(path.parent) as folder, _write_guard(folder), ExitStack() as stage:
+        _require(parent == _identity(folder.stat('.')))
         if after is not None:
             raw, mode = after
             tmp, written = stage.enter_context(folder.stage(raw, mode))
             folder.check_stage(tmp, written, raw, reviewed=False, stopped=None)
             written = folder.stat(tmp)
+            _require(_checkout_parents(project, path) == parent)
         current = panel._stat(folder, path.name)
         if before is None:
             _require(current is None, _DIRTY)
@@ -659,6 +756,7 @@ def _checkout_file(project, path, before, after, undo=None):
                      and current.st_mtime_ns == info.st_mtime_ns
                      and panel._metadata(project, path, panel._OUTPUT) == original,
                      _DIRTY if undo is not None else _RECOVERY)
+            _require(_checkout_parents(project, path) == parent)
         name = folder.child(path.name)
         if after is None:
             os.unlink(name, dir_fd=folder.fd)
@@ -672,6 +770,7 @@ def _checkout_file(project, path, before, after, undo=None):
 
 def _remove_empty(project, path, created):
     with project._folder(path.parent) as folder, suppress(OSError):
+        _require(_checkout_parents(project, path) == _identity(folder.stat('.')))
         if os.path.samestat(folder.stat(path.name), created):
             os.rmdir(folder.child(path.name), dir_fd=folder.fd)
 
@@ -684,7 +783,45 @@ def _checkout_ref(repo, reader, branch, target):
     reader.run('symbolic-ref', '-m', f'checkout: moving from {repo.branch or repo.head} to {branch}', 'HEAD', ref)
 
 
-def _publish_logs(repo, reader, stack, undo, action, ref, oid):
+def _check_head_undo(repo, _path):
+    # Only the source must be free: a sibling taking the target may be the
+    # very reason we need to leave it. A detached source has no reservation.
+    def check_source():
+        packed = panel._metadata(repo.project, _META / 'packed-refs', panel._OUTPUT) or b''
+        _require(_refs(repo.project, packed).get('refs/heads/' + repo.branch) == repo.head)
+        repo._state.require_available(repo.branch, live_project=repo.project)
+
+    return check_source if repo.branch else None
+
+
+def _undo_checkout(head, checkout):
+    # ExitStack normally runs every callback even on failure. The published
+    # files, index, refs and logs must stay together if HEAD cannot go back.
+    try:
+        head.close()
+    except _ERRORS:
+        raise ProjectError('Git could not restore the prior checkout. Check the branch, worktrees and index.') from None
+    checkout.close()
+
+
+def _check_creation_undo(repo, ref, path):
+    # A sibling can adopt the ref without changing its bytes. Check under
+    # each reacquired lock, after restoring the primary HEAD (if published).
+    try:
+        current, _ = _state(repo.project, repo.git)
+        _require(current.directory == repo._state.directory and current.head == repo._state.head)
+        branch = ref.removeprefix('refs/heads/')
+        current.require_available(branch)
+        if path == _META / 'logs' / ref:
+            # Ref rollback runs first. Keep its log if a competing writer
+            # locked, changed or recreated the branch.
+            _require(ref not in current.refs)
+        return partial(current.require_available, branch, live_project=repo.project)
+    except _ERRORS:
+        raise ProjectError('Git could not restore the new branch safely. Check the branch and worktrees.') from None
+
+
+def _publish_logs(repo, reader, stack, undo, action, ref, oid, check_undo):
     previous = repo.head or _ZERO
     logs = {'HEAD': previous}
     if action != 'switchBranch':
@@ -695,7 +832,7 @@ def _publish_logs(repo, reader, stack, undo, action, ref, oid):
         _require(record.startswith(f'{old} {oid} '.encode()) and record.endswith(b'\n')
                  and record.count(b'\n') == 1 and len(record) <= 8192, _FAILED)
         publish = _metadata_lock(stack, repo.project, path)
-        publish(record, undo=undo, append=True)
+        publish(record, undo=undo, check_undo=check_undo if name == ref else None, append=True)
 
 
 def _switch(repo, reader, branch, target, check, undo):
@@ -710,12 +847,13 @@ def _switch(repo, reader, branch, target, check, undo):
     size = 0
     for name in changes:
         path = _public_path(name.decode(), project if project._git_setup else None)
-        _require(not project._in_profile(project.root / path))
+        parent = _checkout_parents(project, path)
         for entry in (before.get(name), after.get(name)):
             _require(not entry or entry[0] in (b'100644', b'100755'))
         paths[name] = path
         if name in before:
             with project._folder(path.parent) as folder:
+                _require(parent == _identity(folder.stat('.')))
                 info = folder.stat(path.name)
                 _require(not info.st_mode & 0o7000)
                 raw = panel._metadata(project, path, panel._OUTPUT, with_mtime=True)
@@ -752,13 +890,6 @@ def _switch(repo, reader, branch, target, check, undo):
             info = source.lstat()
             _require(stat.S_ISREG(info.st_mode) and info.st_size <= panel._OUTPUT, _LARGE)
             new = source.read_bytes(), info
-            for directory in reversed(path.parents):
-                if not directory.parts:
-                    continue
-                with project._folder(directory.parent) as parent:
-                    if panel._stat(parent, directory.name) is None:
-                        os.mkdir(parent.child(directory.name), dir_fd=parent.fd)
-                        undo.callback(_remove_empty, project, directory, parent.stat(directory.name))
         _checkout_file(project, path, originals.get(name), new, undo)
     _clean(reader)
 
@@ -802,11 +933,14 @@ def _apply(repo, reader, action, args, author, check, stopped):
                 _approved_document(repo, reader, path)
         if author:
             _require(_author(reader) == author)
+        check_undo = None
         if action == 'createBranch':
-            _clean(reader)
+            # Same commit: publish refs and reflogs only. The locked index is
+            # checked byte-for-byte in _state below, never rebuilt from HEAD.
             _checkout_ref(repo, reader, branch, oid)
+            check_undo = partial(_check_creation_undo, repo, ref)
         if action not in ('stage', 'unstage'):
-            _publish_logs(repo, reader, stack, undo, action, ref, oid)
+            _publish_logs(repo, reader, stack, undo, action, ref, oid, check_undo)
         if action in ('stage', 'unstage', 'switchBranch'):
             data = (reader.work / '.git/index').read_bytes()
             _require(0 < len(data) <= panel._OUTPUT)
@@ -816,10 +950,15 @@ def _apply(repo, reader, action, args, author, check, stopped):
             expected = replace(expected, index=current)
         if action not in ('stage', 'unstage'):
             if action != 'switchBranch':
-                update_ref(oid.encode() + b'\n', undo=undo, stopped=stopped)
+                update_ref(oid.encode() + b'\n', undo=undo, check_undo=check_undo, stopped=stopped)
                 expected = replace(expected, refs={**expected.refs, ref: oid})
+                if action == 'createBranch':
+                    _require(_state(project, repo.git)[0] == expected)
             if action != 'commit':
-                head(b'ref: ' + ref.encode() + b'\n', undo=undo)
+                checkout_undo, head_undo = undo.pop_all(), ExitStack()
+                undo.callback(_undo_checkout, head_undo, checkout_undo)
+                head(b'ref: ' + ref.encode() + b'\n', undo=head_undo, check_undo=partial(_check_head_undo, repo),
+                     stopped=stopped)
             expected = replace(expected, head=(branch, oid.encode()))
         _require(_state(project, repo.git)[0] == expected, _FAILED)
         undo.pop_all()
@@ -875,19 +1014,20 @@ def perform(repo, action, args, confirm, check, *, selected=None, stopped=None):
             _require(args.keys() == {'branch'} and valid_branch(args['branch']) and repo.head, _INVALID)
             branch = args['branch']
             ref = 'refs/heads/' + branch
-            _require(not repo._visible, _DIRTY)
-            _clean(reader)
+            repo._state.require_available(branch)
             if action == 'createBranch':
-                # Packed refs don't occupy filesystem paths, so mkdir cannot
-                # catch a branch with a parent/child name conflict.
-                proposed = ref.casefold() + '/'
                 for key in repo._state.refs:
-                    existing = key.casefold() + '/'
-                    _require(not existing.startswith(proposed) and not proposed.startswith(existing), _INVALID)
+                    _require(not _overlaps(ref, key), _INVALID)
                 target = repo.head
-                question, result = 'Create and switch to a new local branch?', 'Created and switched branches.'
+                question = 'Create and switch to a new local branch at HEAD?'
+                result = 'Created and switched branches. Your files and staging are unchanged.'
             else:
+                _require(not repo._visible, _DIRTY)
                 _require(branch != repo.branch and branch in repo.info['branches'] and ref in repo._state.refs, _INVALID)
+                target = repo._state.refs[ref]
+                for name in _checkout_names(reader, repo.head, target):
+                    _checkout_parents(repo.project, _public_path(name, repo.project))
+                _clean(reader)
                 if not repo.branch:
                     # Only local branches guarantee a durable way back. Feed
                     # verified IDs, not names, to the isolated revision walk.
@@ -895,9 +1035,10 @@ def perform(repo, action, args, confirm, check, *, selected=None, stopped=None):
                     revisions = repo.head + '\n' + ''.join('^' + tip + '\n' for tip in tips)
                     _require(not reader.run('rev-list', '--max-count=1', '--stdin', data=revisions.encode()),
                              'Detached commits need a local branch. Use Create from HEAD before switching.')
-                target = repo._state.refs[ref]
                 question, result = 'Switch local branches?', 'Switched branches.'
             details = f'From: {repo.branch or repo.head[:12]}\nTo: {branch} at {target[:12]}'
+            if action == 'createBranch':
+                details += '\nKeep all staged, unstaged and untracked changes in place. Nothing will be committed or pushed.'
         else:
             raise ProjectError(_INVALID)
         if confirm(f'{question}\n\nFolder: {repo.project.root}\n{details}') is not True:

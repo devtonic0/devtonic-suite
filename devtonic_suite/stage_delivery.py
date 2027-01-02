@@ -120,7 +120,11 @@ class Delivery:
         repo = controller.repository
         _require(repo and repo.draft_identity and repo.info['github'] and repo.branch == branch
                  and repo.head and (head is None or repo.head == head), _CHANGED)
-        _require(changes or not repo._visible, 'Stage delivery requires a clean working tree and index.')
+        # A sibling may have claimed main since we left it. Check before
+        # publishing or merging, not just when switching back after a squash.
+        repo._state.require_available('main')
+        _require(changes or not repo._visible, 'Stage delivery requires a clean working tree and index. '
+                 'Use Chat or Git → Branches → Create from HEAD to recover prior work and integrate it first.')
         # A push by URL can leave origin/main stale even when live main agrees.
         # Detect it before creating the branch or authorizing a remote squash.
         refs = repo._state.refs
@@ -207,7 +211,9 @@ class Delivery:
 
             stopped = _ScopedStop(self._stopped, current)
         options = {}
-        if name == 'github_review_pr':
+        if name == 'git_create_branch':
+            options['stage_start'] = True
+        elif name == 'github_review_pr':
             self._binding = {}
             options['review'] = self._binding
         elif name == 'github_merge_pr':

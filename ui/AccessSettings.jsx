@@ -168,7 +168,9 @@ export function AccessSettings({ saving }) {
       <AccessHint id={fullHint} reason={fullReason} />
       {failure?.name === 'access.full' && <p role="alert">{failure.message}</p>}
       <p>Desktop chats and custom workers started here can run shell commands without asking. They run as you and can change files outside the project. Only enter a sudo password in the system prompt, never in Chat.</p>
-      <p>Also approves file edits, checked output and saved context. Phone project work and saved queues can run builds including Make, but cannot request a general shell. Full gates and native Git setup still require approval.</p>
+      <p>Worker chains can start, accept changes and run full gates without asking. Workers and reviews may incur charges.</p>
+      <p>Git actions can commit, push, publish to GitHub and merge pull requests without asking. Required checks and reviews still apply. GitHub account changes still ask.</p>
+      <p>Also approves file edits, checked output and saved context. Phone project work can use Git setup. Phone work and saved queues can run builds including Make, but cannot request a general shell.</p>
       <p>Full access stays with this tab, even in the background. Changing its folder or closing it turns this off. Saved rules remain until you forget them. Chat only stays off-limits.</p>
     </section>
   </>;

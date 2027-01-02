@@ -225,6 +225,7 @@ test('Full access stays explicit while locked, and phone and Chat only limits st
   assert.match(active, /data-full="true".*aria-label="Project tools"[^>]*disabled/);
   assert.match(active.replace(/<[^>]*>/g, ''), /Full access.*Tools run without asking.*Settings/);
   assert.match(active, /title="[^"]*Turn off Full access[^"]*Settings/);
+  assert.match(active, /title="Full access[^"\n]*worker chains[^"\n]*Git/i);
   assert.match(show(Chat, { projectTools: true, remoteTurn: true }, { access }), /Phone turn · chat only/);
   const remoteWork = show(Chat, { projectTools: true, remoteTurn: true, remoteWork: true }, { access });
   assert.match(remoteWork, /Phone turn · project work/);

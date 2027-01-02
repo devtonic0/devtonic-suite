@@ -64,6 +64,7 @@ function PullForm({ git, login }) {
         <Sparkles size={14}/>Draft with AI
       </GitAction>
       <small>{!model ? 'Choose a specific model with project access in Chat.' : pr.title || pr.body ? 'Clear both fields to generate new text.'
+        : git.full ? <span>Draft with AI immediately sends branch names, commit subjects and file statistics to <bdi>{chat.provider} / {chat.model}</bdi>. Charges may apply.</span>
         : <span>Preview what goes to <bdi>{chat.provider} / {chat.model}</bdi> first. You can edit the result.</span>}</small>
     </div>
     <label className="git-check"><input type="checkbox" aria-label="Draft pull request" disabled={waiting}

@@ -60,6 +60,7 @@ class ProjectTabTests(unittest.TestCase):
         a = self.first
         a.permissions = Mock()
         a.permissions.allows.return_value = False
+        a.permissions.full_access.return_value = False
         chat = ChatController(factory=Mock(), approve=a.approve_project)
         chat.default_route = ('local', 'fixture')
         studio = a.worker.studio = Studio(chat)
@@ -260,8 +261,39 @@ class ProjectTabTests(unittest.TestCase):
         chat = state['chat']
         self.assertFalse(request('stop', id=chat['id'], version=chat['version'])['chat']['canStop'])
 
+    def test_hidden_project_can_start_its_own_chain_only_with_its_live_full_access(self):
+        a = self.first
+        chains = self.chain_turn(['Private stage'])
+        a.permissions.full_access.return_value = True
+        with patch('devtonic_suite.desktop.sheets.decision') as decision:
+            try:
+                self.events.get(timeout=2)()
+                self.assertNotIn(a, self.tabs.waiting)
+                run = self.launch.result(timeout=2)
+                self.assertEqual(self.store.rows()[0]['id'], run)
+                self.assertIs(self.tabs.active, self.second)
+                a.permissions.full_access.assert_called_with(self.store.project)
+                chains.spawn.assert_called_once()
+                decision.assert_not_called()
+            finally:
+                if not self.launch.done():
+                    a.worker.studio.chat.workspace.stop()
+
+    def test_full_access_cannot_launch_after_the_originating_turn_is_replaced(self):
+        a = self.first
+        self.tabs.select(a)
+        chains = self.chain_turn(['Private stage'])
+        ws = a.worker.studio.chat.workspace
+        a.permissions.full_access.side_effect = lambda project: setattr(ws, 'plan', TurnPlan()) or True
+        with patch('devtonic_suite.desktop.sheets.decision', return_value=True) as decision:
+            self.events.get(timeout=2)()
+            self.assert_no_launch(chains)
+            decision.assert_not_called()
+
     def test_model_chain_hidden_phone_state_and_stop_do_not_need_reselection(self):
         chains = self.chain_turn(['Private stage'])
+        self.second.permissions = Mock()
+        self.second.permissions.full_access.return_value = True
         with patch('devtonic_suite.desktop.sheets.decision') as decision:
             self.events.get(timeout=2)()
             self.assertIn(self.first, self.tabs.waiting)

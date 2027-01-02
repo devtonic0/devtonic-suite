@@ -272,6 +272,22 @@ function mount(t) {
   return app;
 }
 
+test('Full access labels immediate launches without promising a second review', () => {
+  const idle = { ...chat, busy: false, pending: [], provider: 'local', model: 'fixture' };
+  const context = { access: { full: true } };
+  const full = render(Workers, [], idle, context);
+  assert.match(full, /Start chain/);
+  assert.match(full, /Start saved queue/);
+  assert.match(full, /Full access.*without asking/i);
+  assert.match(full, /verified receipt/);
+  assert.doesNotMatch(full, /Nothing starts until|Review chain|Review saved queue|Suite asks before|With your approval/);
+  for (const html of [render(Workers, [], idle), render(Workers, [], { ...idle, projectTools: false }, context)]) {
+    assert.match(html, /Review chain/);
+    assert.match(html, /Review saved queue/);
+    assert.doesNotMatch(html, /Start saved queue/);
+  }
+});
+
 test('Review remaining stages fills a dirty editable draft; only Review chain asks to start', async t => {
   const app = mount(t);
   assert.deepEqual(app.calls, []);

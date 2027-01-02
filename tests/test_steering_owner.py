@@ -124,6 +124,20 @@ class SteeringOwnerTests(unittest.TestCase):
         self.assertIn('error', self.reply())
         self.assertFalse(self.runner.checkpoint(self.run_id, 1))
 
+    def test_full_access_applies_a_live_edit_without_a_sheet_but_still_checks_revision(self):
+        self.first.permissions.full_access.return_value = True
+        with patch('devtonic_suite.desktop.sheets.decision', return_value=False) as decision:
+            self.send(self.first, 'workers.steer', **self.args)
+            self.events.get(timeout=2)()
+            reply = self.reply()
+            self.assertNotIn('error', reply)
+            self.assertTrue(reply['data']['ok'])
+            self.send(self.first, 'workers.steer', **self.args)
+            self.assertIn('error', self.reply())
+            decision.assert_not_called()
+        self.assertIn(self.args['text'], self.runner.checkpoint(self.run_id, 1))
+        self.assertFalse(self.runner.checkpoint(self.run_id, 1))
+
     def test_approved_change_applies_once_and_refreshes_reply_on_owner(self):
         owners = []
         for target, name in ((self.chains, 'poll'), (self.chains.store, 'steer'), (self.studio.review, 'state')):

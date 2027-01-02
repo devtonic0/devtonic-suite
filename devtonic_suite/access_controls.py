@@ -45,7 +45,16 @@ class AccessControls:
     _phone_unavailable = False
     _project_decision = False
 
-    def approve_project(self, project, chat, provider, model, kind, summary, detail, *, project_access=True, queue=False):
+    def _full_access(self, project):
+        """Check the live tab grant, never a saved edit/command rule or renderer state."""
+        from .tool_permissions import MissingBirth
+        try:
+            return self.permissions.full_access(project) is True
+        except MissingBirth:
+            return False  # This folder only supports one-time decisions.
+
+    def approve_project(self, project, chat, provider, model, kind, summary, detail, *, project_access=True,
+                        queue=False, worker_gate=False):
         from .home import current_profile
         from .project_command import routine_command
         from .tool_permissions import MissingBirth, require_grant
@@ -87,9 +96,14 @@ class AccessControls:
                 return False
             studio = getattr(getattr(self, 'worker', None), 'studio', None)
             scope = project, provider, model, kind, detail
-            once = project_access is not True or kind in ('gate', 'remove_progress', 'git_setup',
-                                                         'learning', 'learning_global', 'steer')
-            if once:
+            # These requests never offer Always allow. Only the owning worker
+            # channel can identify a chain gate, not a standalone Chat command.
+            scoped = kind in ('git_setup', 'steer') or (kind == 'gate' and worker_gate is True)
+            once = scoped or project_access is not True or kind in ('gate', 'remove_progress', 'learning', 'learning_global')
+            if scoped:
+                if self._full_access(project):
+                    return current()  # Stop, editor and owner can change during permission I/O.
+            elif once:
                 self.permissions.check_once(project)
             else:
                 try:
@@ -258,18 +272,19 @@ class AccessControls:
                         self.pair_phone()
                     elif self.confirm(
                         f'Enable Full access for this window?\n\n{project.root}\n\n'
-                        'All models in project-enabled chats can read and change files and share checked output '
-                        'and saved context without asking. Desktop chats can also share this project’s worker status. '
-                        'Desktop chats and locally started custom workers can '
-                        'run arbitrary shell commands as your OS user without asking. '
-                        'Only enter a sudo password in the system prompt, never in chat. '
-                        'Full gates and native Git setup still require a separate decision. '
-                        'Code can delete data, use the network or access files outside this project. '
-                        'Only enable this in a trusted project.\n\nApplies only to this tab, even in the background. '
-                        'Ends when you change its folder or close it. '
-                        'Phones with Allow project work and saved queues can run builds, including Make, '
-                        'without asking. They cannot request a general shell. '
-                        'Chat-only links stay chat only. This does not grant administrator rights.') is True:
+                        'All models with project tools in this tab can read and edit files, share checked output, '
+                        'saved context and worker status, and start or change worker chains without asking. '
+                        'Workers can run full gates, incur charges and continue after you close Suite.\n\n'
+                        'Git actions in Chat, Workers and the Git panel can commit, push, share changes with models, '
+                        'publish to GitHub and merge pull requests without another prompt. Required checks and '
+                        'reviews still apply. GitHub account changes still ask.\n\n'
+                        'Desktop Chat and local custom workers can run arbitrary shell commands as you, including '
+                        'deleting files outside the project or using the network. Phones with Allow project work '
+                        'can use Git setup and start workers. '
+                        'Phone work and saved queues can run builds but not a general shell. '
+                        'Chat only stays restricted. Enter sudo passwords only in the system prompt.\n\n'
+                        'Trust this project and its models before enabling. Applies in the background until you '
+                        'turn it off, change folders or close this tab.') is True:
                         if (not self._idle() or studio.epoch != request.epoch
                                 or studio.project is not project or self.closed):
                             raise ProjectError(_BUSY)

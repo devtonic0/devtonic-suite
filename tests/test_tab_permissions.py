@@ -21,9 +21,13 @@ class TabPermissionTests(unittest.TestCase):
         h.decision = Mock(return_value=True)
         self.scope = self.project, 'First', 'local', 'fixture'
 
-    def test_git_setup_requires_an_explicit_one_time_desktop_decision_even_with_full_access(self):
+    def test_saved_rules_do_not_authorize_git_and_revoking_full_access_restores_review(self):
         h = self.host
         h.permissions.allows.return_value = True
+        h.permissions.full_access.return_value = True
+        self.assertTrue(h.approve_project(*self.scope, 'git_setup', 'Initialize?', 'Review changes'))
+        h.decision.assert_not_called()
+        h.permissions.full_access.return_value = False
         for answer in (True, False, 'always'):
             h.decision.return_value = answer
             self.assertIs(h.approve_project(*self.scope, 'git_setup', 'Initialize?', 'Review changes'), answer is True)
@@ -31,6 +35,7 @@ class TabPermissionTests(unittest.TestCase):
             self.assertIn('Review changes', h.decision.call_args.args[1])
         h.permissions.allows.assert_not_called()
         h.permissions.remember.assert_not_called()
+        h.permissions.full_access.return_value = True
         h.code_dirty = True
         with self.assertRaises(ProjectError):
             h.approve_project(*self.scope, 'git_setup', 'Initialize?', 'Review changes')

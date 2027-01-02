@@ -7,7 +7,7 @@ import {
 // Replace only the button, not the field being edited or the scroll container.
 export function GitAction({ git, name, fields = {}, disabled, className = 'tb-btn', ...props }) {
   const blocked = !!(disabled || git.locked);
-  const target = [git.data.snapshot, name, fields, blocked, name === 'draftPr' && git.route];
+  const target = [git.data.snapshot, name, fields, blocked, git.full, name === 'draftPr' && git.route];
   return <button key={JSON.stringify(target)} type="button" className={className} {...props}
     data-action={name} disabled={blocked} onClick={() => { if (!blocked) git.run(name, fields); }} />;
 }

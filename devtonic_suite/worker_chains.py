@@ -459,9 +459,11 @@ class Chains:
                                 or kind == 'learning' and learning is True) or not all(
                                 isinstance(item, str) for item in (kind, summary, detail)):
                             break
-                        # Only the host knows this is a reviewed queue launch.
-                        # The child also pins its selector throughout the run.
+                        # The host supplies the scope, never the model or renderer.
+                        # Full access itself stays in the tab and is checked per request.
                         options = {'queue': True} if steps is None and kind == 'terminal' else {}
+                        if kind == 'gate':
+                            options['worker_gate'] = True
                         try:
                             allowed = self.store is store and approve_for(
                                 lambda: current(kind == 'git_setup'), self.approve, store.project, 'Worker ' + run[:8], provider, model,

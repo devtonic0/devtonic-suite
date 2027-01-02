@@ -251,6 +251,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), before)
 
     def check_pull_stopped_before_merge(self):
+        # The fixture uses native line endings. Even a newline-only rewrite is a change.
+        note = self.repo / 'note.txt'
+        before = note.read_bytes()
         with patch('subprocess.Popen', wraps=subprocess.Popen) as launches:
             with self.subTest('refused'), self.assertRaisesRegex(ProjectError, 'Repository changed'):
                 self.action('pull')
@@ -259,7 +262,7 @@ class SyncTests(unittest.TestCase):
             self.assertFalse(any('merge' in call.args[0] for call in launches.call_args_list))
             self.assertFalse((self.repo / '.git/ORIG_HEAD').exists())
         with self.subTest('working copy and index preserved'):
-            self.assertEqual((self.repo / 'note.txt').read_bytes(), b'first\n')
+            self.assertEqual(note.read_bytes(), before)
             self.assertEqual(self.git(self.repo, 'show', ':note.txt'), 'first')
 
     def test_pull_requires_a_complete_isolated_delta_and_allows_missing_parents(self):

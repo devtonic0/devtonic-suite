@@ -66,7 +66,7 @@ async function mount(t, status = repo) {
     return app.reply[args.action] ?? { message: 'Done' };
   };
   app.show = () => act(async () => {
-    const value = { state, call, dirty, writing, visible: app.visible || ['git'], gitReview: app.review,
+    const value = { state, call, dirty, writing, access: app.access, visible: app.visible || ['git'], gitReview: app.review,
       openGitReview: review => { app.review = review; }, act: (...args) => links.push(args),
       markDirty: (id, flag) => { dirty[id] = flag; },
       markWriting: (id, flag) => { writing[id] = flag; events.push([id, flag]); } };
@@ -101,6 +101,23 @@ async function mount(t, status = repo) {
   await app.show();
   return app;
 }
+
+test('Git shows when actions take effect immediately but never sends a grant to the host', async t => {
+  const ui = await mount(t, { state: 'no-repo' });
+  ui.access = { full: true };
+  ui.state.chat.projectTools = false;
+  await ui.show();
+  assert.doesNotMatch(ui.text(), /Full access/);
+  ui.state.chat.projectTools = true;
+  await ui.show();
+  assert.match(ui.text(), /Full access/);
+  assert.match(ui.get('git-access').title, /push.*merge.*without asking/i);
+  await ui.click('init');
+  assert.deepEqual(ui.actions(), [{ action: 'init', snapshot: '' }]);
+  ui.access = { full: false };
+  await ui.show();
+  assert.doesNotMatch(ui.text(), /Full access/);
+});
 
 test('a plain folder offers native init only on request, dispatching before the writing guard', async t => {
   const ui = await mount(t, { state: 'no-repo' });
@@ -262,6 +279,31 @@ test('GitHub is opt-in, account changes use only public logins and cannot reuse 
   assert.deepEqual(ui.actions(), ['github', 'login', 'github', 'switchAccount', 'github', 'logout'].map(action => ({
     action, snapshot: 'a', ...(action === 'switchAccount' ? { login: 'two' } : action === 'logout' ? { login: 'one' } : {}),
   })));
+});
+
+test('Draft with AI discloses immediate sharing only while Full access applies', async t => {
+  const ui = await mount(t);
+  ui.state.chat.projectTools = true;
+  await ui.click('github');
+  await ui.click('New PR');
+  assert.match(ui.text(), /Preview what goes to/);
+  const previewButton = ui.find('draftPr');
+  ui.access = { full: true };
+  await ui.show();
+  assert.notEqual(ui.find('draftPr'), previewButton);
+  assert.doesNotMatch(ui.text(), /Preview what goes to/);
+  assert.match(ui.text(), /immediately sends branch names, commit subjects and file statistics/i);
+  assert.match(ui.text(), /charges may apply/i);
+  assert.ok(!ui.get('draftPr').disabled);
+  ui.state.chat.projectTools = false;
+  await ui.show();
+  assert.ok(ui.get('draftPr').disabled);
+  assert.doesNotMatch(ui.text(), /immediately sends/i);
+  ui.state.chat.projectTools = true;
+  ui.access = { full: false };
+  await ui.show();
+  assert.match(ui.text(), /Preview what goes to/);
+  assert.deepEqual(ui.actions().map(({ action }) => action), ['github']);
 });
 
 test('AI drafts reject late chat replies and become copy-only on a different checkout', async t => {

@@ -1,4 +1,5 @@
 """Version-bound, desktop-only Git actions. No executable or arbitrary argv from the page."""
+from functools import partial
 from pathlib import Path
 import re
 
@@ -18,6 +19,9 @@ _SHAPES = {
 }
 _STALE = 'Repository changed. Refresh Git and review the changes again.'
 _BUSY = 'Finish the current turn, queue, worker or file review before using Git actions.'
+_LOCAL = {'stage', 'unstage', 'stageAll', 'unstageAll', 'commit', 'switchBranch', 'createBranch'}
+_SYNC = {'fetch', 'pull', 'push', 'sync'}
+_PROJECT_ACTIONS = _LOCAL | _SYNC | {'init', 'draftPr', 'createPr', 'mergePr'}
 
 
 def valid_request(name, args):
@@ -133,13 +137,17 @@ def perform(studio, payload):
 
     check()
     confirm = host.confirm_git
+    # Bind only project operations to the tab grant. GitHub sign-in, account
+    # switching and sign-out affect other clients and always need a decision.
+    if action in _PROJECT_ACTIONS and studio.chat.workspace.project_access is True:
+        confirm = partial(confirm, project=project)
     if action == 'init':
         return git_repository.initialize(project, confirm, check)
     if action in ('stage', 'unstage') and (args['group'], args['path']) not in panel.changes:
         raise ProjectError(_STALE)
-    if action in ('stage', 'unstage', 'stageAll', 'unstageAll', 'commit', 'switchBranch', 'createBranch'):
+    if action in _LOCAL:
         return git_repository.perform(repo, action, args, confirm, check)
-    if action in ('fetch', 'pull', 'push', 'sync'):
+    if action in _SYNC:
         from .git_sync import synchronize
         return synchronize(repo, action, confirm, check, guard)
     if action == 'draftPr':

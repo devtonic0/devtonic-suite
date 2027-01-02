@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStudio } from './bridge.js';
 
-export const workflowHelp = 'Start from clean main. With your approval, Suite publishes a branch and PR for each stage. ' +
+export const workflowHelp = full => 'Start from clean main. ' +
+  (full ? 'Full access lets Suite publish a branch and PR for each stage without asking. '
+    : 'With your approval, Suite publishes a branch and PR for each stage. ') +
   'Suite merges only after diff review, required checks and approvals, then verifies main before continuing. No automatic overrides.';
 
 const modes = { append: 'Add instruction', remaining: 'All remaining stages', replace: 'Replace stage' };
@@ -9,7 +11,7 @@ const modes = { append: 'Add instruction', remaining: 'All remaining stages', re
 // Only the selected journal head gets this editor. Keep the draft and the request
 // in ChainPanel, which survives a change of report, revision or availability.
 export default function WorkerSteering({ run, state, update }) {
-  const { call, state: { chat, review } } = useStudio();
+  const { call, state: { chat, review }, access } = useStudio();
   const { draft, reply } = state;
   const { id, revision, steering, status } = run || {};
   const [open, setOpen] = useState(!!draft?.text);
@@ -127,7 +129,7 @@ export default function WorkerSteering({ run, state, update }) {
         <div className="chain-workflow-edit">
           <h3>Branch &amp; PR per stage</h3>
           <p id="chain-workflow-help">{steering.phase ? 'Wait for the current Git step to finish before changing the workflow.'
-            : next > last ? 'No unstarted stages left.' : next < first ? 'The next stage is closed for edits.' : workflowHelp}</p>
+            : next > last ? 'No unstarted stages left.' : next < first ? 'The next stage is closed for edits.' : workflowHelp(chat.projectTools && access?.full)}</p>
           <button className="tb-btn" data-action="steer-workflow" aria-describedby="chain-workflow-help"
             key={`${next}-${steering.workflow}`} disabled={workflowBlocked} onClick={() => send(true)}>
             {steering.workflow ? 'Disable' : 'Enable'}{next <= last ? ` from stage ${next}` : ' workflow'}</button>

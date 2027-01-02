@@ -46,6 +46,10 @@ test('Full access spells out shell authority and the separate OS prompt', () => 
   assert.match(full, /[Pp]hone.*[Mm]ake/);
   assert.match(full, /outside the project/);
   assert.match(full, /sudo.*password/);
+  assert.match(full, /worker chains/i);
+  assert.match(full, /full gates/i);
+  assert.match(full, /Git.*push.*merge/i);
+  assert.doesNotMatch(full, /native Git setup still require approval/);
 });
 
 test('both settings explain their own lock and offer the right way back, even far down Settings', () => {

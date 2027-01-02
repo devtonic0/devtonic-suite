@@ -20,6 +20,7 @@
 .studio-git .git-head { flex:none; flex-wrap:nowrap; gap:8px; color:var(--accent); padding:6px 10px }
 .git-branch, .git-preview strong, .git-file span, .git-file small, .git-tracking > * { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .git-branch { font:600 12px var(--mono); min-width:0; flex:1 }
+.git-access { flex:none; color:var(--warn); font-size:11px; font-weight:600 }
 .git-counts { flex:none; gap:5px; font:550 11px var(--mono) }
 .git-counts span { gap:2px; border-radius:5px; padding:3px 5px; color:var(--ok); background:#25a57518 }
 .git-counts span + span { color:var(--warn); background:#dba00016 }

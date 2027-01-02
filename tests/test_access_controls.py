@@ -47,7 +47,7 @@ class AccessControlTests(unittest.TestCase):
             self.assertIs(h.approve_project(*self.scope, 'edit', 'Edit', 'private diff'), answer is True)
             h.permissions.remember.assert_not_called()
 
-    def test_learning_worker_edits_and_git_are_never_inherited_from_file_or_full_access(self):
+    def test_learning_worker_edits_and_git_are_never_inherited_from_saved_rules(self):
         h = self.host
         h.permissions.allows.return_value = True
         for kind in ('learning', 'learning_global', 'steer', 'git_setup'):
@@ -58,6 +58,33 @@ class AccessControlTests(unittest.TestCase):
                 self.assertIn('Preview', h.decision.call_args.args[1])
         h.permissions.remember.assert_not_called()
         h.permissions.allows.assert_not_called()
+
+    def test_full_access_skips_git_and_steering_but_not_learning_or_chat_only(self):
+        h = self.host
+        h.permissions.full_access.return_value = True
+        for kind in ('git_setup', 'steer'):
+            with self.subTest(kind=kind):
+                self.assertTrue(h.approve_project(*self.scope, kind, 'Review', 'Preview'))
+                self.assertFalse(h.approve_project(*self.scope, kind, 'Review', 'Preview', project_access=False))
+        h.decision.assert_not_called()
+        for kind in ('learning', 'learning_global'):
+            self.assertFalse(h.approve_project(*self.scope, kind, 'Review', 'Preview'))
+        self.assertEqual(h.decision.call_count, 2)
+        h.permissions.allows.assert_not_called()
+        h.permissions.remember.assert_not_called()
+
+    def test_full_access_rechecks_worker_stop_and_editor_after_checking_permissions(self):
+        from devtonic_suite.access_controls import approve_for
+        h = self.host
+        running = Event()
+        running.set()
+        h.permissions.full_access.side_effect = lambda project: running.clear() or True
+        h.decision.return_value = True
+        self.assertFalse(approve_for(running.is_set, h.approve_project, *self.scope, 'git_setup', 'Push', 'Preview'))
+        h.permissions.full_access.side_effect = lambda project: setattr(h, 'code_dirty', True) or True
+        with self.assertRaises(ProjectError):
+            h.approve_project(*self.scope, 'steer', 'Edit', 'Preview')
+        h.decision.assert_not_called()
 
     def test_tracker_removal_is_always_a_single_local_decision(self):
         h = self.host
@@ -120,6 +147,9 @@ class AccessControlTests(unittest.TestCase):
         h.permissions.set_full_access.assert_not_called()
         h.confirm.assert_called_once()
         self.assertIn('demo', str(h.confirm.call_args))
+        description = h.confirm.call_args.args[0].lower()
+        for term in ('worker chains', 'charges', 'gate', 'push', 'merge', 'github', 'phone'):
+            self.assertIn(term, description)
         h.confirm.return_value = True
         h.state['chat']['busy'] = True
         h.access_request(enable)

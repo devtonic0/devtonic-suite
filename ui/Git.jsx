@@ -112,7 +112,7 @@ const local = new Set(['init', 'stage', 'unstage', 'stageAll', 'unstageAll', 'co
   'fetch', 'pull', 'push', 'sync']);
 
 function Repository({ project }) {
-  const { call, act, pick, state, visible = [], dirty, writing, markDirty, markWriting, gitReview, openGitReview } = useStudio();
+  const { call, act, pick, state, access, visible = [], dirty, writing, markDirty, markWriting, gitReview, openGitReview } = useStudio();
   const { chat, workers, review } = state;
   const seconds = useWorkspaceSettings('diffPollSec');
   const active = visible.includes('git') && !gitReview;
@@ -148,7 +148,8 @@ function Repository({ project }) {
   const update = fields => setPanel(previous => ({ ...previous, ...fields }));
   const canEdit = () => current.current === git && active && !waiting && !inFlight.current;
   const edit = fields => { if (canEdit()) update(fields); };
-  const git = { data, panel, edit, waiting, route, chat, locked, prDirty, run, link: url => act('ui.link', { url }) };
+  const full = !!project && chat.projectTools === true && access?.full === true;
+  const git = { data, panel, edit, waiting, route, chat, full, locked, prDirty, run, link: url => act('ui.link', { url }) };
 
   function archive(items) {
     if (!items.length) return;
@@ -277,6 +278,8 @@ function Repository({ project }) {
     <div className="panel-body studio-git" hidden={!!gitReview}>
     <div className="studio-bar git-head">
       <GitBranch size={16}/><strong className="git-branch" title={data.branch}>{data.branch || 'Git'}</strong>
+      {full &&
+        <span className="git-access" title="Git actions including push and merge run without asking. Account changes still require confirmation.">Full access</span>}
       {data.upstream && <div className="git-counts" title={`Compared with ${data.upstream}`}>
         <span aria-label={`${data.ahead} ahead`} title="Ahead"><ArrowUp size={12}/>{data.ahead}</span>
         <span aria-label={`${data.behind} behind`} title="Behind"><ArrowDown size={12}/>{data.behind}</span>

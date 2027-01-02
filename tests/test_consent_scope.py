@@ -247,7 +247,7 @@ class ConsentScopeTests(unittest.TestCase):
             self.assertFalse(h.approve_project(self.project, 'Worker', 'local', 'fixture', 'terminal',
                                                'Selector', '["/system/node","other.mjs","--list"]', queue=True))
 
-    def test_full_verification_always_needs_a_fresh_local_decision(self):
+    def test_standalone_full_verification_still_needs_a_fresh_local_decision(self):
         h = self.host
         h.permissions.set_full_access(self.project, True)
         for answer in (False, 'always', True):
@@ -257,6 +257,51 @@ class ConsentScopeTests(unittest.TestCase):
             self.assertFalse(h.decision.call_args.kwargs.get('always'))
         self.assertEqual(h.decision.call_count, 3)
         self.assertEqual(h.permissions.count(self.project), 0)
+
+    def test_chain_and_git_use_the_live_grant_not_a_saved_rule_or_a_rendered_status(self):
+        from devtonic_suite.studio import Studio
+        from devtonic_suite.worker_chains import Chains
+
+        h = self.host
+        home.save()
+        h.code_dirty = False
+        chat = ChatController(factory=Mock(), approve=h.approve_project)
+        chat.default_route = ('local', 'fixture')
+        chains = Chains(self.project.root.parent, h.confirm_chain, h.approve_project)
+        chains.spawn = Mock()
+        studio = h.worker.studio = Studio(chat, chains=chains)
+        self.addCleanup(studio.close)
+        studio.choose(self.project)
+        h.permissions.remember(*self.scope, 'edit')
+        def start():
+            return studio.handle(studio.epoch, 'workers.start', dict(id=chat.active, version=chat.state()['version'],
+                                  provider=chat.provider, model=chat.model, steps=['Test changes'], workflow=True))
+
+        with self.assertRaisesRegex(ProjectError, 'declined'):
+            start()
+        chains.spawn.assert_not_called()
+        h.decision.assert_called_once()
+        h.decision.reset_mock()
+        h.permissions.set_full_access(self.project, True)
+        self.assertTrue(self.approve('git_setup'))
+        run = start()
+        chains.spawn.assert_called_once()
+        self.assertTrue(chains.spawn.call_args.kwargs['workflow'])
+        self.assertEqual(chat.pending_workers(), [run])
+        h.decision.assert_not_called()
+        h.permissions.set_full_access(None, False)
+        self.assertFalse(self.approve('git_setup'))
+        h.decision.assert_called_once()
+        self.assertEqual(h.permissions.count(self.project), 1)
+
+    def test_missing_folder_birth_never_auto_approves_git(self):
+        h = self.host
+        h.permissions.set_full_access(self.project, True)
+        with patch.object(workspace_store, '_birth', return_value=0):
+            self.assertFalse(self.approve('git_setup'))
+        h.decision.assert_called_once()
+        self.assertIsNone(h.decision.call_args.kwargs['always'])
+        self.assertFalse(h.permissions.full_access(self.project))
 
     def test_missing_birth_allows_only_a_validated_once_decision(self):
         h = self.host

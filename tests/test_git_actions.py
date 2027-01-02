@@ -58,6 +58,7 @@ class GitActionTests(unittest.TestCase):
                              state={'epoch': 2, 'chat': {'busy': False, 'pending': []}, 'review': {'locked': False}},
                              view=Mock(), token='test', worker=Mock(), pending=set(), send=Mock())
         host.worker.studio.project = self.project
+        host.worker.studio.epoch = 2
         host.view.GetCurrentURL.return_value = host.entry.as_uri()
         host._native = lambda task: task()
         raw = self.request(action='push', snapshot=self.snap)
@@ -67,6 +68,14 @@ class GitActionTests(unittest.TestCase):
         host.code_dirty = False
         host.message(NS(GetString=lambda: raw))
         host.worker.jobs.put.assert_called_once()
+        host.git_guard(self.project)
+        host.permissions = Mock()
+        host.permissions.full_access.return_value = False
+        host.permissions.count.return_value = 0
+        host.phone = None
+        host.message(NS(GetString=lambda: json.dumps(dict(name='access.full', token='test', id=6,
+                                                         epoch=2, args={'enabled': False}))))
+        host.permissions.set_full_access.assert_called_once_with(self.project, False)
         host.git_guard(self.project)
         host.code_dirty = True
         with self.assertRaises(ProjectError):
@@ -79,6 +88,59 @@ class GitActionTests(unittest.TestCase):
         host.worker.jobs.put.assert_called_once()
         host.reply(id=4, data=False)
         self.assertFalse(host.pending)
+
+    def test_panel_full_access_covers_git_and_pr_actions_but_not_accounts_or_chat_only(self):
+        from devtonic_suite import git_github, git_repository, git_sync, home
+        from devtonic_suite.studio_chat import ChatController
+        from devtonic_suite.tool_permissions import ToolPermissions
+
+        self.enterContext(patch.object(home, '_bound', None))
+        home.initialize()
+        host = Desktop.__new__(Desktop)
+        host.__dict__.update(closed=False, modal=False, switching=None, restarting=False, code_dirty=False,
+                             writing=True, signing_in=None, pending={4}, _git_pending=4, _native=lambda fn: fn(),
+                             permissions=ToolPermissions(), frame=Mock(), wx=Mock())
+        studio = Studio(ChatController(approve=host.approve_project), git_host=host)
+        host.worker = NS(studio=studio)
+        self.addCleanup(studio.close)
+        studio.choose(self.project)
+        host.permissions.set_full_access(self.project, True)
+        decision = self.enterContext(patch('devtonic_suite.desktop.sheets.decision', return_value=False))
+        studio.git.repository = Mock()
+        studio.git.snapshot = self.snap
+
+        def ask(confirm, check):
+            check()
+            return confirm('Fixture action?\n\nDetails')
+
+        def panel(action, **args):
+            from devtonic_suite.git_actions import perform
+            return perform(studio, dict(action=action, snapshot=self.snap, **args))
+
+        self.enterContext(patch.object(git_repository, 'perform', lambda repo, op, args, confirm, check: ask(confirm, check)))
+        self.enterContext(patch.object(git_sync, 'synchronize', lambda repo, op, confirm, check, guard: ask(confirm, check)))
+        self.enterContext(patch.object(git_github, 'perform', lambda repo, op, args, confirm, check, device: ask(confirm, check)))
+        for action in ('stageAll', 'unstageAll', 'fetch', 'pull', 'push', 'sync'):
+            self.assertIs(panel(action), True, action)
+        self.assertTrue(panel('commit', message='Fixture'))
+        self.assertTrue(panel('createBranch', branch='work'))
+        self.assertTrue(panel('switchBranch', branch='main'))
+        self.assertTrue(panel('createPr', title='Title', body='Change', base='main', draft=False, login='fixture'))
+        self.assertTrue(panel('mergePr', number=1, oid='a' * 40, base='main', login='fixture'))
+        decision.assert_not_called()
+        with patch.object(host.permissions, 'full_access', side_effect=lambda _: host.pending.clear() or True):
+            self.assertFalse(panel('push'))
+        host.pending.add(4)
+        decision.assert_not_called()
+        self.assertFalse(panel('login'))
+        self.assertFalse(panel('switchAccount', login='fixture'))
+        self.assertFalse(panel('logout', login='fixture'))
+        studio.chat.workspace.project_access = False
+        self.assertFalse(panel('push'))
+        studio.chat.workspace.project_access = True
+        host.permissions.set_full_access(None, False)
+        self.assertFalse(panel('push'))
+        self.assertEqual(decision.call_count, 5)
 
     def test_replaced_workspace_and_invalid_destination_never_dispatch(self):
         studio = Studio()

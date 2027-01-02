@@ -58,7 +58,9 @@ export function WorkerSummary() {
 }
 
 function ChainPanel({ run, busy, error }) {
-  const { state: { epoch, chat, review, workers }, call, notify, markDirty, openWorker, confirm, draft, setDraft, open } = useStudio();
+  const { state: { epoch, chat, review, workers }, access, call, notify, markDirty, openWorker, confirm, draft, setDraft, open } = useStudio();
+  const full = chat.projectTools && access?.full === true;
+  const queueAction = full ? 'Start saved queue' : 'Review saved queue';
   const { id, version, provider, model } = chat;
   const scope = JSON.stringify([id, version, provider, model]);
   const [bound, setBound] = useState('');
@@ -148,7 +150,7 @@ function ChainPanel({ run, busy, error }) {
         }}>Draft recovery in Chat <ArrowUpRight size={13} /></button>
       <p>{draft || bound ? 'Finish or clear your draft first. It won’t be overwritten.'
         : 'Review and send the draft to have the agent verify progress and propose next steps.'}</p>
-      {run.queueUnselected ? <p>Check the saved queue before choosing Review saved queue again.</p> : offered ? <>
+      {run.queueUnselected ? <p>Check the saved queue before choosing {queueAction} again.</p> : offered ? <>
         <button className="tb-btn" data-action="recover-chain" key={scope + source}
           disabled={disabled || !!bound || !source} onClick={recover}>Review remaining stages</button>
         {!source ? <p>Return to {original.name} and choose {run.provider} / {run.model}.</p>
@@ -156,7 +158,7 @@ function ChainPanel({ run, busy, error }) {
           : reason ? <p>{reason}</p>
           : <p>Review from stage {run.results.length + 1} in Custom stages below. Nothing starts yet.</p>}
       </> : <p>Original instructions unavailable here. Enter only the remaining custom stages after checking stage {run.results.length + 1}.
-        Only if this project uses a saved queue, choose Review saved queue to start at the first unverified stage.</p>}
+        Only if this project uses a saved queue, choose {queueAction} to start at the first unverified stage.</p>}
     </>}
   </Report>;
   return <>{report}{!run && (!latest || error) && editor}<section className="chain-launch">
@@ -167,13 +169,13 @@ function ChainPanel({ run, busy, error }) {
       <label className="chain-workflow"><input key={scope} type="checkbox" data-action="launch-workflow"
         aria-describedby="launch-workflow-help" checked={workflow} disabled={pending}
         onChange={event => setWorkflow(event.target.checked)} />Branch &amp; PR per stage</label>
-      <p id="launch-workflow-help">{workflowHelp}</p>
+      <p id="launch-workflow-help">{workflowHelp(full)}</p>
     </div>
     <div className="chain-source">
       <h3>Saved project queue</h3>
-      <p>Requires <code>scripts/chain/queue.mjs</code>. Custom stages don’t need this file. Start at the first unverified stage, even if blocked. Suite asks before running a full gate on this computer. Only a verified receipt unlocks the next stage.</p>
-      <button key={'queue-' + scope} className="tb-btn" data-action="review-queue" disabled={disabled}
-        onClick={() => reviewChain(true)}><Workflow size={14} /> Review saved queue</button>
+      <p>Requires <code>scripts/chain/queue.mjs</code>. Custom stages don’t need this file. Start at the first unverified stage, even if blocked. {full ? 'Full gates run without asking.' : 'Suite asks before running a full gate on this computer.'} Only a verified receipt unlocks the next stage.</p>
+      <button key={'queue-' + scope + full} className="tb-btn" data-action="review-queue" disabled={disabled}
+        onClick={() => reviewChain(true)}><Workflow size={14} /> {queueAction}</button>
     </div>
     <div className="chain-source">
       <h3>Custom stages</h3>
@@ -195,11 +197,11 @@ function ChainPanel({ run, busy, error }) {
       <div className="chain-actions">
         <button className="tb-btn" data-action="add-stage" disabled={retired || pending || steps.length >= 32}
           onClick={() => edit([...steps, ''])}><Plus size={14} /> Add stage</button>
-        <button key={'review-' + scope + (origin?.source || '')} className="tb-btn active" data-action="review-chain"
-          disabled={disabled || stale || steps.some(text => !text.trim())} onClick={() => reviewChain(false)}>Review chain</button>
+        <button key={'review-' + scope + full + (origin?.source || '')} className="tb-btn active" data-action="review-chain"
+          disabled={disabled || stale || steps.some(text => !text.trim())} onClick={() => reviewChain(false)}>{full ? 'Start chain' : 'Review chain'}</button>
       </div>
     </div>
-    <p>Nothing starts until you approve the chain in Suite. Keep this window open for edits and commands. Closing a tab does not stop a worker.</p>
+    <p>{full ? 'Full access starts and changes chains without asking. Model charges may apply.' : 'Nothing starts until you approve the chain in Suite.'} Keep this tab open for edits and commands. Closing a tab does not stop a worker.</p>
   </section></>;
 }
 

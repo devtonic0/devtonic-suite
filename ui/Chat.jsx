@@ -566,10 +566,10 @@ function ChatAccess({ disabled }) {
   const review = !!config?.['suite.review_tools'];
   const mode = accessLabel(enabled, access, review);
   const detail = access?.count === null ? 'Saved rules and Full access are unavailable.'
-    : access?.full ? 'Full gates still require approval.' : review ? 'Ask before sharing files, edits and output unless allowed.'
+    : full ? 'Worker chains, their gates and Git actions run without asking.' : review ? 'Ask before sharing files, edits and output unless allowed.'
       : 'Reads, edits and checked output are automatic. Review commands that run project code or discard work.';
   const title = enabled ? `${mode}. ${detail} Desktop Chat can read and update shared tasks and phases. Switch to Chat only.`
-    : `Chat only. Turn on project tools for this chat. ${access?.full ? 'Full access is on for this window. ' : ''}${detail}`;
+    : `Chat only. Turn on project tools for this chat. ${access?.full ? 'Full access applies only to project-enabled chats in this tab.' : detail}`;
   const settings = access?.full ? 'Turn off Full access in Settings → Danger zone'
     : access?.count === null || access?.count ? 'Manage permissions in Settings → Agent permissions' : '';
   const phone = chat.busy && chat.remoteTurn;

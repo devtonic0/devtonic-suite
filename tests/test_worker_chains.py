@@ -349,6 +349,49 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([c.args[4] for c in approve.call_args_list], requests)
         child.wait.assert_called_once()
 
+    def test_worker_pipe_checks_full_access_for_each_gate_and_git_action(self):
+        from devtonic_suite import desktop, worker_chains
+        from devtonic_suite.tool_permissions import ToolPermissions
+
+        host = desktop.Desktop.__new__(desktop.Desktop)
+        host.closed = host.modal = host.writing = host.code_dirty = False
+        host.signing_in = host.switching = None
+        host._native = lambda fn: fn()
+        host.permissions = ToolPermissions()
+        host.permissions.set_full_access(self.project, True)
+        host.worker = SimpleNamespace(studio=SimpleNamespace(project=self.project))
+        host.decision = Mock(return_value=False)
+        chains = worker_chains.Chains(self.user, Mock(), host.approve_project)
+        chains.bind(self.project)
+        store = chains.store
+        run = self.create(store)
+        replies = []
+
+        def write(data):
+            if data in (b'yes\n', b'no\n'):
+                replies.append(data)
+                if len(replies) == 2:
+                    host.permissions.set_full_access(None, False)
+            return len(data)
+
+        child = Mock()
+        child.stdin = Mock(__enter__=Mock(), __exit__=Mock())
+        child.stdin.write.side_effect = write
+        requests = [['gate', 'Run gate?', '["bash", "scripts/gate.sh"]'], ['git_setup', 'Commit?', 'details']]
+        child.stdout = BytesIO(b''.join(json.dumps(item).encode() + b'\n' for item in requests * 2))
+        with store.claim(run):
+            store.enable_steering(run, queue=False, workflow=True)
+            store.begin_stage(run, 1, self.steps[0])
+            store.delivery_phase(run, 1, 'preparing', 'Preparing', '')
+            with patch('subprocess.Popen', return_value=child), patch.object(worker_chains, 'Thread') as thread:
+                chains.spawn(store, run, 'custom', 'demo', self.steps, revision=home.revision(),
+                             desktop_commands=True, steerable=True, workflow=True)
+                thread.call_args.kwargs['target']()
+        self.assertEqual(replies, [b'yes\n', b'yes\n', b'no\n', b'no\n'])
+        self.assertEqual([c.args[0] for c in host.decision.call_args_list],
+                         ['Run full project verification?', 'Review this Git action'])
+        self.assertEqual(host.permissions.count(self.project), 0)
+
     def test_stop_during_worker_review_cannot_persist_permission_or_reply_yes(self):
         from devtonic_suite import desktop, worker_chains
         host = desktop.Desktop.__new__(desktop.Desktop)

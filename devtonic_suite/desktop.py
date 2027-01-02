@@ -490,18 +490,30 @@ class Desktop(AccessControls):
         return (self.worker is worker and self._active() and not self.closed and not self.restarting
                 and self.switching is None and self.signing_in is None and not self.writing and not self.code_dirty)
 
+    def _git_current(self, project):
+        # Git marks its own write as pending, so the Chat writing guard does not apply.
+        return (not self.closed and self.switching is None and not self.restarting
+                and not self.code_dirty and self.signing_in is None and self.worker.studio.project is project
+                and getattr(self, '_git_pending', None) in self.pending)
+
     def git_guard(self, project):
-        def valid():
-            return (not self.closed and not self.modal and self.switching is None and not self.restarting
-                    and not self.code_dirty and self.signing_in is None and self.worker.studio.project is project
-                    and getattr(self, '_git_pending', None) in self.pending)
-        if self._native(valid) is not True:
+        if self._native(lambda: not self.modal and self._git_current(project)) is not True:
             raise ProjectError('Save the editor and review Git in the current workspace again.')
 
-    def confirm_git(self, message):
+    def confirm_git(self, message, *, project=None):
         title, _, details = message.partition('\n\n')
-        return self._exclusive(lambda: sheets.decision(self.wx, self.frame, title, details or message,
-                                                        'Confirm', section='Git')) is True
+
+        def prompt():
+            if project is not None:
+                if not self._git_current(project):
+                    return False
+                studio, request = self.worker.studio, self._git_pending
+                if studio.chat.workspace.project_access is True and self._full_access(project):
+                    return (self._git_current(project) and self._git_pending == request and self.worker.studio is studio
+                            and studio.chat.workspace.project_access is True)
+            return sheets.decision(self.wx, self.frame, title, details or message, 'Confirm', section='Git')
+
+        return self._exclusive(prompt) is True
 
     def github_device(self, code):
         # No login URL, code or response supplied by the renderer.
@@ -517,19 +529,31 @@ class Desktop(AccessControls):
 
     def confirm_chain(self, description):
         origin = approval_origin.get()
+        studio = self.worker.studio
+        project = studio.project
+
+        def current():
+            self.check_editor(project)
+            return (self.worker.studio is studio and studio.chat.workspace.project_access is True
+                    and (origin is None or origin()))
 
         def prompt():
-            if self.writing or self.code_dirty or self.switching is not None or self.restarting:
-                raise ProjectError('Finish saving changes before starting workers.')
-            if origin is not None and not origin():
+            if not current():
                 return False
+            full = self._full_access(project)
+            if not current():
+                return False
+            if full:
+                return True
             # Only a live turn has a cancellable decision. Panel starts stay modal.
             self._project_decision = origin or False
             try:
                 return self.decision('Start this worker chain?', description, 'Start worker chain')
             finally:
                 self._project_decision = False
-        return self._exclusive(prompt)
+        # A background project can use its own grant. decision() still waits
+        # for this tab to become active if a human needs to review the launch.
+        return self._exclusive(prompt, background=True)
 
     def launch_chain(self, plan, steps):
         # Keep the turn waiting on its own decision, not the queue serving Stop.
@@ -688,7 +712,7 @@ class Desktop(AccessControls):
             return
         name, args = request.name, request.args
         locked = self.modal or getattr(self, 'switching', None) is not None
-        if (getattr(self, '_git_pending', None) is not None
+        if (getattr(self, '_git_pending', None) is not None and not (name == 'access.full' and args['enabled'] is False)
                 and name not in ('ui.guard', 'ui.theme', 'workspace.view', 'browser.place', 'browser.close',
                                  'access.status', 'app.updates', 'chat.stop', 'workers.stop')):
             self.reply(id=request.id, error='Wait for the Git action to finish.')

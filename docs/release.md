@@ -1,8 +1,10 @@
 ## Devtonic Suite developer preview
 
-**Edit an active chain:** In Workers or desktop Chat, add instructions to the current or remaining stages, or replace an unstarted custom stage. Confirm the exact change on the computer. New desktop workers pick it up at a checkpoint without restarting. Existing actions and saved-queue gates are unchanged.
+**Full access for Workers and Git:** In a trusted project, enable **Settings → Danger zone → Full access**. This tab can start and change chains, run worker gates, commit, push, publish and merge without repeated Suite prompts. With project tools on, **Review chain** and **Review saved queue** become **Start chain** and **Start saved queue**. GitHub account changes still ask. Required reviews, checks and queue receipts still apply. Switch it off to restore prompts for subsequent actions.
 
-**Pull requests:** Desktop Chat can now work with feature branches and PRs in existing GitHub repositories. Opt into a branch and PR per stage at launch or from the next unstarted stage. Review and approve Git actions on the computer. Each stage waits for diff review, successful checks, required approvals and verified `main` before the next begins.
+**Edit an active chain:** In Workers or desktop Chat, add instructions to the current or remaining stages, or replace an unstarted custom stage. Check the exact change before sending. New desktop workers pick it up at a checkpoint without restarting. Existing actions and saved-queue gates are unchanged.
+
+**Pull requests:** Desktop Chat can work with feature branches and PRs in existing GitHub repositories. Opt into a branch and PR per stage at launch or from the next unstarted stage. Each stage waits for diff review, successful checks, required approvals and verified `main` before the next begins.
 
 **Skills & Tools:** Open Workspace → Skills & Tools and enable learning for a trusted project. Desktop Chat and locally started workers can reuse and improve procedures, remember preferences and save tested commands. Review or remove entries in the panel. Global sharing is separate. Automatic review may add a billed model request; turn it off to learn only during normal turns.
 
@@ -10,7 +12,7 @@
 
 **Workers on your phone:** The Android and browser apps show the current stage and checklist counts when available. On the linked computer, choose **Settings → Mobile companion → Share worker titles** to also see a short description and the current task. Sharing is off by default. Existing links with Workers don’t need a new pairing for this option.
 
-**Git setup from Chat:** Ask Suite to initialize Git, write a root `.gitignore`, stage named files or create the first commit. For a new private GitHub repository, specify the owner and name. Confirm each change on the computer, even with Full access. GitHub publication needs GitHub CLI sign-in and a separately reviewed initial commit on `main`.
+**Git setup from Chat:** Ask Suite to initialize Git, write a root `.gitignore`, stage named files or create the first commit. For a new private GitHub repository, specify the owner and name. GitHub publication needs GitHub CLI sign-in and a checked initial commit on `main`.
 
 **New project** creates a folder with `devtonic.config.json` and opens it. For an existing folder, choose **Scan project** to preview Mission phases and Progress tasks locally before saving. Scan again in Mission to add suggestions without replacing existing work. Desktop Chat with **Project access** can now read and update saved tasks and phase status. Use **Chat only** to disable tools.
 
@@ -32,7 +34,7 @@ The sidebar starts with **Workspace** expanded and **Google** and **Project** co
 
 **Project access** now handles non-private reads, text edits, selected inspections and sharing checked output automatically. Commands that run project code or discard work still use desktop permissions. Enable **Config → Agent → Review routine tools** to ask first, or **Chat only** to disable tools.
 
-**Workers → Review saved queue** starts with the first unverified assignment, including a blocked one. On Linux and macOS, Suite can request a full diagnostic or repair gate on the computer. Only approve trusted scripts. A ready handoff skips a duplicate worker turn. Each full gate needs a local decision, and the next stage still requires a verified receipt.
+**Workers → Saved project queue** starts with the first unverified assignment, including a blocked one. On Linux and macOS, Suite can request a full diagnostic or repair gate on the computer. Only run trusted scripts. A ready handoff skips a duplicate worker turn. The next stage still requires a verified receipt.
 
 **Workers → Current chain** stays visible while you look through old reports. Select **View current chain** to get back to the live stage. Chat launch messages show the status of the matching run. A missing `scripts/chain/queue.mjs` no longer creates an empty failed attempt. It isn’t required for custom chains.
 
